@@ -7,16 +7,13 @@ use integration_test::ClientType;
 fn a_parked_custom_chunk_cannot_change_after_registration() {
     run(
         integration_test::scenario_id!(),
-        [
-            ParkedChunkReplay::PeerChanged,
-            ParkedChunkReplay::PeerChanged,
-        ],
+        [ParkedChunkReplay::NoVector, ParkedChunkReplay::PeerChanged],
     );
 }
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
-fn a_parked_first_block_replays_its_vector_as_a_live_merge_takes_it() {
+fn a_parked_vector_replays_as_a_peer_vector_merges() {
     run(
         integration_test::scenario_id!(),
         [ParkedChunkReplay::Vector, ParkedChunkReplay::Vector],
@@ -25,19 +22,19 @@ fn a_parked_first_block_replays_its_vector_as_a_live_merge_takes_it() {
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
-fn a_parked_vector_under_a_later_composite_cannot_change() {
+fn a_parked_vector_replaces_the_vector_of_an_existing_chunk() {
     run(
         integration_test::scenario_id!(),
         [
-            ParkedChunkReplay::VectorUnderHeads,
-            ParkedChunkReplay::VectorUnderHeads,
+            ParkedChunkReplay::VectorOnExisting,
+            ParkedChunkReplay::VectorOnExisting,
         ],
     );
 }
 
 #[test]
 #[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
-fn a_relinked_parked_vector_stays_a_first_block() {
+fn a_relinked_parked_vector_writes_one_record() {
     run(
         integration_test::scenario_id!(),
         [
@@ -56,6 +53,15 @@ fn an_encrypted_partial_chunk_replays_when_checked_fields_agree() {
             ParkedChunkReplay::PeerComposite,
             ParkedChunkReplay::PeerLinked,
         ],
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.chunk.replicate.parked_guard")]
+fn a_parked_vector_that_skips_the_merge_check_is_refused_at_replay() {
+    run(
+        integration_test::scenario_id!(),
+        [ParkedChunkReplay::OpsNoVector, ParkedChunkReplay::Vector],
     );
 }
 

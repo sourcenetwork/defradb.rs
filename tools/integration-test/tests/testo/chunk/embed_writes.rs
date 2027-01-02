@@ -3,11 +3,13 @@
 //! `defra.chunk.embed.upsert`).
 
 use integration_test::actions::{AddDoc, Request};
+use integration_test::m;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::embed_support::{
     add_embedded_collection, chunks_have_vectors, chunks_of, embedding_input, model_embedded,
+    vectors_written,
 };
 use super::support::{body, gql};
 
@@ -31,8 +33,18 @@ fn an_encrypted_article_gets_its_chunk_vectors() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         model_embedded(&inputs(&chunks)),
         chunks_have_vectors(&chunks, None),
+        // The chunks' vectors are equal, so plain deltas would be too.
+        Request {
+            request: r#"query { _commits(filter: {fieldName: {_eq: "body_v"}}) { delta } }"#.into(),
+            expected_data: json!({
+                "_commits": vec![json!({ "delta": m::unique("delta") }); PARAGRAPHS],
+            }),
+            ..Default::default()
+        }
+        .into(),
     ])
     .execute();
 }
@@ -53,6 +65,7 @@ fn an_upsert_embeds_the_chunks_it_creates() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         model_embedded(&inputs(&chunks)),
         chunks_have_vectors(&chunks, None),
     ])

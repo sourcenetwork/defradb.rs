@@ -15,6 +15,7 @@ use testo::prelude::*;
 
 use crate::test_case::State;
 
+mod existing;
 mod peer;
 mod under_heads;
 mod vector;
@@ -30,10 +31,14 @@ type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 pub enum ParkedChunkReplay {
     #[default]
     Vector,
+    NoVector,
+    /// [`NoVector`](Self::NoVector) of a type that replicates operations, whose
+    /// merge never reaches the state merge's own vector check.
+    OpsNoVector,
     PeerChanged,
     PeerComposite,
     PeerLinked,
-    VectorUnderHeads,
+    VectorOnExisting,
     /// A later composite links the same parked vector block again.
     VectorRelinked,
 }
@@ -41,14 +46,39 @@ pub enum ParkedChunkReplay {
 impl ParkedChunkReplay {
     fn field(self) -> &'static str {
         match self {
-            Self::Vector | Self::VectorUnderHeads | Self::VectorRelinked => "body_v",
+            Self::Vector
+            | Self::NoVector
+            | Self::OpsNoVector
+            | Self::VectorOnExisting
+            | Self::VectorRelinked => "body_v",
             Self::PeerChanged => schema::CHUNK_SOURCE_CID_FIELD,
             Self::PeerComposite | Self::PeerLinked => "probeValue",
         }
     }
 
     fn rejects(self) -> bool {
-        matches!(self, Self::PeerChanged)
+        matches!(self, Self::NoVector | Self::OpsNoVector | Self::PeerChanged)
+    }
+
+    fn reason(self) -> String {
+        match self {
+            Self::NoVector | Self::OpsNoVector => {
+                "a chunk's vector must be a list of numbers. Field: body_v".into()
+            }
+            _ => format!(
+                "a chunk cannot change after it is created. Field: {}",
+                self.field()
+            ),
+        }
+    }
+
+    fn vector(self) -> bool {
+        matches!(self, Self::Vector | Self::NoVector | Self::OpsNoVector)
+    }
+
+    /// Whether the fixture's vector type replicates operations.
+    fn ops(self) -> bool {
+        matches!(self, Self::OpsNoVector)
     }
 }
 
@@ -57,7 +87,7 @@ impl Action for ParkedChunkReplay {
 
     fn execute(&self, state: &mut State) {
         match self {
-            Self::VectorUnderHeads => state.block_on(under_heads::replay()),
+            Self::VectorOnExisting => state.block_on(existing::replay()),
             Self::VectorRelinked => state.block_on(under_heads::relinked()),
             fixture => state.block_on(replay(*fixture)),
         }
@@ -76,12 +106,17 @@ async fn replay(fixture: ParkedChunkReplay) {
         .unwrap();
     let blocks = Arc::new(DefraBlockstore::new(store.clone(), false));
     let handler = DbMergeHandler::new(database.clone(), blocks.clone());
-    let collection = if matches!(fixture, ParkedChunkReplay::Vector) {
+    let collection = if fixture.vector() {
         install_custom_vector_fixture(&database).await
     } else {
         peer::install(&database, &blocks, &handler, fixture.field()).await
     };
-    let incoming = if matches!(fixture, ParkedChunkReplay::Vector) {
+    let incoming = if matches!(
+        fixture,
+        ParkedChunkReplay::NoVector | ParkedChunkReplay::OpsNoVector
+    ) {
+        document::NormalValue::Float64Array(Vec::new())
+    } else if fixture.vector() {
         vector::value(2.0)
     } else {
         document::NormalValue::String("candidate".into())
@@ -93,7 +128,7 @@ async fn replay(fixture: ParkedChunkReplay) {
             priority: 2,
             nonce: None,
             collection_version_id: collection.version_id().into(),
-            data: crdt::FieldCrdt::encode(&vector::Vector, &incoming).unwrap(),
+            data: vector::encode(fixture.ops(), &incoming).unwrap(),
         }),
         vec![],
         vec![],
@@ -163,12 +198,12 @@ async fn replay(fixture: ParkedChunkReplay) {
         RegolithStore::open_with_options(
             dir.path(),
             RegolithStoreOptions::default()
-                .with_crdts(crdt::Crdts::new([crdt::Registration::new(vector::Vector)]).unwrap()),
+                .with_crdts(crdt::Crdts::new([vector::registration(fixture.ops())]).unwrap()),
         )
         .unwrap(),
     );
     let database = Arc::new(db::DB::open_from_arc(store.clone()).await.unwrap());
-    if matches!(fixture, ParkedChunkReplay::Vector) {
+    if fixture.vector() {
         install_custom_vector_fixture(&database).await;
     }
     let blocks = Arc::new(DefraBlockstore::new(store, false));
@@ -197,10 +232,7 @@ async fn replay(fixture: ParkedChunkReplay) {
         );
         let record: serde_json::Value = serde_json::from_slice(&failed[0].1).unwrap();
         assert_eq!(record["cid"], cid.to_string());
-        let reason = format!(
-            "a chunk cannot change after it is created. Field: {}",
-            fixture.field()
-        );
+        let reason = fixture.reason();
         assert!(
             record["error"].as_str().unwrap().contains(&reason),
             "{record}"

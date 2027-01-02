@@ -29,6 +29,8 @@ use integration_test::ClientType;
 use serde_json::json;
 use testo::action::ActionInstance;
 
+use crate::chunk::embed_support::vectors_written_as;
+
 /// Go's parity pin has no `create-collection` permission, so go-http is left
 /// out, as it is from the collection scope scenarios beside this file.
 const CLIENTS: &[ClientType] = &[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli];
@@ -1225,6 +1227,7 @@ fn the_owner_scores_a_similarity_over_its_own_chunked_field() {
             ..Default::default()
         }
         .into(),
+        vectors_written_as(Some(1), None).into(),
         // The embedding model answers the chunk's vector, which the owner
         // then scores through its own collection's `@chunk` field.
         EmbeddingModel {

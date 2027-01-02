@@ -111,7 +111,14 @@ impl Task {
 
     async fn pass(&mut self, scope: Scope, steps: &[Step]) -> Passed {
         self.script.steps.store(steps.iter().cloned().collect());
-        pass(&self.db, &self.kinds, &mut self.health, scope).await
+        pass(
+            &self.db,
+            &self.db.owed,
+            &self.kinds,
+            &mut self.health,
+            scope,
+        )
+        .await
     }
 
     /// The retry a timer of `passed` fires.

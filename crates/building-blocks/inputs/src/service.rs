@@ -301,7 +301,11 @@ where
                 .map(|answer| answer.map_err(Error::Source))
                 .collect(),
             Err(error) => {
-                self.core.record_failure(self.source.name(), count, &error);
+                let text = match &error {
+                    Error::Source(error) => self.source.log_text(error),
+                    error => error.to_string(),
+                };
+                self.core.record_failure(self.source.name(), count, &text);
                 (0..count).map(|_| Err(error.clone())).collect()
             }
         }
@@ -609,7 +613,7 @@ where
 
     fn format_retry_error(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(Err(Error::Source(error))) = &self.outcome {
-            fmt::Display::fmt(error, f)
+            fmt::Display::fmt(&self.source.log_text(error), f)
         } else {
             Ok(())
         }

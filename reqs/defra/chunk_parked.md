@@ -1,23 +1,24 @@
-# `defra.chunk.replicate.parked_guard`: Parked custom chunk fields stay immutable
+# `defra.chunk.replicate.parked_guard`: Parked chunk fields get a live merge's checks
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::parked_replay::a_parked_custom_chunk_cannot_change_after_registration", "chunk::parked_replay::a_parked_first_block_replays_its_vector_as_a_live_merge_takes_it", "chunk::parked_replay::a_parked_vector_under_a_later_composite_cannot_change", "chunk::parked_replay::a_relinked_parked_vector_stays_a_first_block", "chunk::parked_replay::an_encrypted_partial_chunk_replays_when_checked_fields_agree"]
+- **Scenarios:** ["chunk::parked_replay::a_parked_custom_chunk_cannot_change_after_registration", "chunk::parked_replay::a_parked_vector_replays_as_a_peer_vector_merges", "chunk::parked_replay::a_parked_vector_replaces_the_vector_of_an_existing_chunk", "chunk::parked_replay::a_parked_vector_that_skips_the_merge_check_is_refused_at_replay", "chunk::parked_replay::a_relinked_parked_vector_writes_one_record", "chunk::parked_replay::an_encrypted_partial_chunk_replays_when_checked_fields_agree"]
 
 A chunk field block parked because its custom CRDT type is missing receives
 the same chunk validation as a live merge after the type is registered.
 Replay uses the encryption status of the admitting composite, including
 encryption links on any of its linked fields. If the checked fields are
 unchanged, missing text and hash do not block replay of an encrypted chunk.
-An encrypted partial chunk may initially lack its vector. Replay cannot fill
-in that vector or change an existing vector, except from a first block: a
-block admitted by a composite with no heads may carry another node's vector,
-as a live merge of a first block may, so every node settles on one vector. A
-field block with no heads under a composite that has heads is not a first
-block, unless a composite with no heads admitted the same block too. A replayed block that changes its document records an update in
-`_documentUpdates`, named by the field block's CID. Replay cannot fill in
-a missing `sourceCID`. The failure reason contains
-`a chunk cannot change after it is created. Field: body_v` or
-`a chunk cannot change after it is created. Field: sourceCID`, respectively.
+An encrypted partial chunk may initially lack its vector. Replay takes a
+vector as a peer's vector delta is taken
+(`defra.chunk.embed.deferred.peer_vector`): one of the declared length fills
+in or replaces the chunk's vector, and any other is refused with that
+requirement's reason, such as
+`a chunk's vector must be a list of numbers. Field: body_v`. A block a
+second composite links again keeps one parked record, and replay merges it
+once. A replayed block that changes its document records an update in
+`_documentUpdates`, named by the field block's CID. Replay cannot fill in a
+missing `sourceCID`. The failure reason contains
+`a chunk cannot change after it is created. Field: sourceCID`.
 The stored document, field heads and indexes stay unchanged; the block moves
 to a failed record with that reason rather than being retried forever.
 

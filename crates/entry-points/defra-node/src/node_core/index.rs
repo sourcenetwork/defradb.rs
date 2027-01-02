@@ -158,6 +158,20 @@ impl NodeCore<'_> {
         })
     }
 
+    /// How many chunks of `collection` still wait for their vectors.
+    pub(crate) async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+    ) -> Result<db::chunk::embed::EmbeddingStatus> {
+        let database = Arc::clone(self.node.database());
+        let context = self.node.admitted_caller(context)?;
+        let collection = collection.to_owned();
+        run_on_pool!(self.node.pool(), async move {
+            Ok(database.embedding_status_as(&context, &collection).await?)
+        })
+    }
+
     /// Delete index `name` of collection `collection`. Go's
     /// `Collection.DropIndex`.
     pub(crate) async fn delete_index(

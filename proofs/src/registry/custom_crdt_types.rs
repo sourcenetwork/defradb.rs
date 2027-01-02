@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "crdt, schema, db-merge, p2p (#2183)";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "Custom CRDT types",
-        name: "INV_ChangedRefused / INV_EqualMerged / INV_FirstMerges: a changed chunk from a later composite rolls back; an equal checked value can publish a head; a first block stays first when parked again",
+        name: "INV_ChangedRefused / INV_EqualMerged: a changed chunk from a parked replay rolls back, a malformed vector delta is refused, and a vector of the declared length publishes its head",
         axis: Tla,
-        anchor: "crates/database/db/src/merge/merge_handler/parked.rs park, replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge",
-        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg / MC_ParkedChunkGuard_Red_FieldDecides.cfg / MC_ParkedChunkGuard_Red_RelinkOverwrites.cfg",
+        anchor: "crates/database/db/src/merge/merge_handler/parked.rs park, replay_in_txn, replay_page; crates/database/db/src/chunk/guard.rs check_chunk_merge, check_vector_delta",
+        model_ref: "MC_ParkedChunkGuard_Green.cfg / MC_ParkedChunkGuard_Red_NoGuard.cfg / MC_ParkedChunkGuard_Red_VectorRefused.cfg",
         tiers: &[Contract],
-        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, a_parked_vector_under_a_later_composite_cannot_change, a_relinked_parked_vector_stays_a_first_block, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+        bound_by: "tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, a_parked_vector_replays_as_a_peer_vector_merges, a_parked_vector_replaces_the_vector_of_an_existing_chunk, a_relinked_parked_vector_writes_one_record, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
     },
     Property {
         family: "Custom CRDT types",
@@ -20,7 +20,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/database/db/src/chunk/guard.rs check_chunk_merge",
         model_ref: "ParkedChunkGuard (lake build)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/chunk/guard.rs; tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
+        bound_by: "crates/database/db/tests/chunk/guard.rs; tools/integration-test/tests/testo/chunk/parked_replay.rs a_parked_custom_chunk_cannot_change_after_registration, a_parked_vector_replays_as_a_peer_vector_merges, an_encrypted_partial_chunk_replays_when_checked_fields_agree",
     },
     Property {
         // Custom CRDT types (#2183). A node without a registered type merges

@@ -9,7 +9,7 @@ use integration_test::USER_ACP_POLICY;
 use serde_json::{json, Value};
 
 use super::access_support::{ALICE, BOB};
-use super::embed_support::{article_schema, model_embedded};
+use super::embed_support::{article_schema, model_embedded, vectors_written};
 use super::rank_support::{add_article, body_about, score};
 
 const AUTHOR: &str = "type Author { name: String articles: [Article] }";
@@ -87,6 +87,7 @@ fn a_nested_ranking_scores_only_the_articles_the_reader_may_read() {
             None,
             None,
         ),
+        vectors_written(None),
         authors(
             "[1, 0, 0]",
             json!({ "Author": [
@@ -124,6 +125,7 @@ fn a_nested_ranking_scores_only_the_articles_the_reader_may_read() {
         // A readable article with chunks is scored, so the same vector fails for Bob there.
         author("open").into(),
         add_article(article_by("visible", "engines", "open"), None, None),
+        vectors_written(None),
         Request {
             request: r#"query { Author(filter: {name: {_eq: "open"}}) {
                 name
@@ -178,6 +180,7 @@ fn three_articles() -> Vec<integration_test::actions::Actions> {
             None,
             Some("half"),
         ),
+        vectors_written(None),
     ]
 }
 

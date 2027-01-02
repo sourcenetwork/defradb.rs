@@ -357,6 +357,11 @@ macro_rules! standalone_ops {
             /// Every action the node runs or has run, such as index builds.
             fn list_actions() -> crate::Result<Vec<defra_core::ActionExecution>>;
 
+            /// How many chunks of `collection` still wait for their vectors.
+            fn embedding_status(
+                collection: &str,
+            ) -> crate::Result<db::chunk::embed::EmbeddingStatus>;
+
             /// A block backup of `options.collections` (every collection
             /// when empty), read a chunk at a time as it is written
             /// (`defra.backup.car.export`). Every refusal comes here,

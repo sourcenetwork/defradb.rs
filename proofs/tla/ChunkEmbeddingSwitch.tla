@@ -13,6 +13,15 @@
 \* arrived. Later the slow peer activates generation 1 and switches its own
 \* local chunks ("cA" and "cB") too.
 \*
+\* A late chunk can arrive as two blocks of ONE batch: first the write's create,
+\* which carries the chunk's text, and then the vector write that follows that
+\* write's commit, which carries only the vector. A node already on generation
+\* 1 must judge each block by the chunk it belongs to, never on its own: the
+\* vector-only block is superseded and merges as a no-op, because the
+\* generation-1 replacement already carries that chunk's text and vector. The
+\* same rule lets the block arrive first: judged by the chunk's earlier
+\* revisions, it stores the very same replacement.
+\*
 \* Because a chunk's DocID comes from (collection, generation, parent, source,
 \* text hash) and never from its vector:
 \*   - generation-1 replacements never collide with deleted generation-0 DocIDs;
@@ -45,6 +54,9 @@
 \*     (INV_OneChunkPerText);
 \*   - a generation-1 node handles a late generation-0 chunk without writing its
 \*     generation-1 replacement immediately (INV_LateChunkReplacedOnArrival);
+\*   - a node refuses a block of a late generation-0 chunk because that one
+\*     block does not restate the chunk's text, and so takes down the batch that
+\*     carried its sibling's replacement (INV_LateBlockNotRefused);
 \*   - once both nodes have switched to generation 1 and delivered every
 \*     message, they disagree on their chunks, DocIDs or vectors, or miss "cA"
 \*     or any late-written "cB" (INV_SettledConvergence).
@@ -77,9 +89,10 @@ CONSTANTS             \* each constant enables one guard (TRUE) or plants its bu
   GenInId,            \* TRUE: chunk DocID includes the embedding generation
   ReplaceLateOnMerge, \* TRUE: a gen-1 node replaces an arriving late gen-0 chunk
   FenceOldOnMerge,    \* TRUE: a gen-1 node never stores an arriving gen-0 chunk as gen-0
-  TakeSecondFirst,    \* TRUE: merge guard accepts a second first block's vector via LWW
+  TakeSecondFirst,    \* TRUE: merge guard accepts a later block's vector (a second first block's included) via LWW
   HoldActiveDelete,   \* TRUE: delete guard holds a gen-0 delete while still on gen-0
-  DeferFutureGen      \* TRUE: a gen-0 node defers an arriving gen-1 chunk until it switches
+  DeferFutureGen,     \* TRUE: a gen-0 node defers an arriving gen-1 chunk until it switches
+  JudgeLateBlockMerged \* TRUE: a late chunk's later block is judged by the chunk, not on its own
 
 VARIABLES             \* state of both nodes and every replicated message between them
   gen,                \* gen[p]: active embedding generation on node p (0 or 1)
@@ -96,10 +109,11 @@ VARIABLES             \* state of both nodes and every replicated message betwee
   flips,              \* how many storeside NAC changes have committed, to keep the model finite
   read_grant,         \* read_grant[p]: the authority node p's decision established
   decided,            \* decided[p]: the NAC status node p's switch decision read
-  leak                \* TRUE once a protected switch committed on a status or grant its transaction did not read
+  leak,               \* TRUE once a protected switch committed on a status or grant its transaction did not read
+  refused             \* refused[p]: blocks node p refused to merge (a refused block fails its batch)
 
 vars == <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled,
-          enabled, cached, granted, flips, read_grant, decided, leak>> \* all state variables for stuttering
+          enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* all state variables for stuttering
 
 Peers == {"p1", "p2"} \* the two nodes in the cluster
 
@@ -123,6 +137,15 @@ DocRecord == [chunk : Chunks, gen : AllGens, vec : AllVectors] \* shape of each 
 
 InitId(p) == DocId("cA", 0, Vec(p)) \* initial generation-0 DocID of "cA" on node p
 
+LateCreateOf(q) == \* the late chunk's create block as q's write sends it: it restates the chunk's text
+  [kind |-> "create", restates |-> "text", from |-> q, chunk |-> "cB", gen |-> 0, vec |-> Vec(q), id |-> DocId("cB", 0, Vec(q))]
+
+LateVectorOf(q) == \* the vector write that follows that commit: it restates only the chunk's vector
+  [kind |-> "create", restates |-> "vector", from |-> q, chunk |-> "cB", gen |-> 0, vec |-> Vec(q), id |-> DocId("cB", 0, Vec(q))]
+
+RepCreate(p, c) == \* the active-generation replacement node p broadcasts for chunk c
+  [kind |-> "create", restates |-> "text", from |-> p, chunk |-> c, gen |-> 1, vec |-> Vec(p), id |-> DocId(c, 1, Vec(p))]
+
 Init == \* both nodes start on gen 0 holding the shared article "cA"
   /\ gen = [p \in Peers |-> 0]                                         \* both start at gen 0
   /\ ready = [p \in Peers |-> FALSE]                                   \* neither prepared yet
@@ -139,6 +162,7 @@ Init == \* both nodes start on gen 0 holding the shared article "cA"
   /\ read_grant = [p \in Peers |-> TRUE]                              \* no decision yet
   /\ decided = [p \in Peers |-> TRUE]                                 \* no decision yet: the status it would read
   /\ leak = FALSE                                                     \* nothing committed on an unread status
+  /\ refused = [p \in Peers |-> {}]                                    \* no block refused yet
 
 \* The NAC status gate p's decision passes: the transaction's snapshot when the
 \* decision is bound to it, else the manager's copy, which can lag the store.
@@ -164,7 +188,7 @@ Prepare(p) == \* node p authorizes and prepares gen-1 vectors outside its transa
   /\ ready' = [ready EXCEPT ![p] = TRUE]             \* vectors are now memoized locally
   /\ read_grant' = [read_grant EXCEPT ![p] = Authority] \* the authority this attempt established
   /\ decided' = [decided EXCEPT ![p] = enabled]      \* the status the transaction's grant check read
-  /\ UNCHANGED <<gen, docs, tombstones, wroteLate, creates, deletes, handled, enabled, cached, granted, flips, leak>> \* only readiness changes
+  /\ UNCHANGED <<gen, docs, tombstones, wroteLate, creates, deletes, handled, enabled, cached, granted, flips, leak, refused>> \* only readiness changes
 
 WriteLate(p) == \* a peer still on gen 0 writes a new article "cB" after the other switched
   /\ ~wroteLate                                      \* write the late article at most once
@@ -172,12 +196,18 @@ WriteLate(p) == \* a peer still on gen 0 writes a new article "cB" after the oth
   /\ \E other \in Peers \ {p} : gen[other] = 1       \* the other peer already switched
   /\ LET id == DocId("cB", 0, Vec(p))                \* gen-0 DocID of the new chunk
          rec == [chunk |-> "cB", gen |-> 0, vec |-> Vec(p)] \* the gen-0 chunk document
-         msg == [kind |-> "create", from |-> p, chunk |-> "cB", gen |-> 0, vec |-> Vec(p), id |-> id] \* replicated create
+         msg == LateCreateOf(p)                    \* the write's create block, replicated to the peer
      IN /\ id \notin tombstones[p]                   \* never resurrect a tombstone
         /\ docs' = [docs EXCEPT ![p] = (id :> rec) @@ @] \* store gen-0 chunk locally
         /\ creates' = creates \cup {msg}             \* replicate it to peers
         /\ wroteLate' = TRUE                         \* mark late article written
-  /\ UNCHANGED <<gen, ready, tombstones, deletes, handled, enabled, cached, granted, flips, read_grant, decided, leak>> \* gen, readiness, tombstones, deletes, handled and NAC stay put
+  /\ UNCHANGED <<gen, ready, tombstones, deletes, handled, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* gen, readiness, tombstones, deletes, handled, NAC and refused stay put
+
+WriteLateVector(q) == \* the late writer's vector write commits right after its chunk's own write
+  /\ LateCreateOf(q) \in creates            \* only after the chunk's create committed
+  /\ LateVectorOf(q) \notin creates         \* the vector write happens once
+  /\ creates' = creates \cup {LateVectorOf(q)} \* its block replicates on its own commit
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, deletes, handled, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* only the message set changes
 
 RemoveKeys(f, ks) == [k \in (DOMAIN f \ ks) |-> f[k]] \* helper: drop a set of keys from map f
 
@@ -201,7 +231,7 @@ Switch(p) == \* node p atomically switches from gen 0 to gen 1 in one transactio
                            gen |-> 1,                \* belongs to the new generation 1
                            vec |-> Vec(p)]]          \* vector answered by node p's new model
          delMsgs == {[kind |-> "delete", from |-> p, chunk |-> docs[p][i].chunk, gen |-> 0, id |-> i] : i \in oldIds} \* gen-0 deletes to replicate
-         creMsgs == {[kind |-> "create", from |-> p, chunk |-> newEntries[id].chunk, gen |-> 1, vec |-> Vec(p), id |-> id] : \* gen-1 creates to replicate
+         creMsgs == {[kind |-> "create", restates |-> "text", from |-> p, chunk |-> newEntries[id].chunk, gen |-> 1, vec |-> Vec(p), id |-> id] : \* gen-1 creates to replicate
                        id \in DOMAIN newEntries}     \* one replicated create per new gen-1 chunk
      IN /\ gen' = [gen EXCEPT ![p] = 1]              \* activate generation 1
         /\ tombstones' = [tombstones EXCEPT ![p] = newTombs] \* record deleted gen-0 DocIDs
@@ -216,7 +246,7 @@ Switch(p) == \* node p atomically switches from gen 0 to gen 1 in one transactio
         /\ deletes' = deletes \cup (IF RemoveOld THEN delMsgs ELSE {}) \* broadcast gen-0 deletes
         /\ creates' = creates \cup creMsgs           \* broadcast gen-1 replacements
         /\ leak' = (leak \/ ~(enabled /\ granted))  \* committed without the snapshot's authority
-  /\ UNCHANGED <<ready, wroteLate, handled, enabled, cached, granted, flips, read_grant, decided>> \* readiness, late flag, handled and NAC stay put
+  /\ UNCHANGED <<ready, wroteLate, handled, enabled, cached, granted, flips, read_grant, decided, refused>> \* readiness, late flag, handled, NAC and refused stay put
 
 ReceiveCreate(p, m) == \* node p receives a replicated chunk create message m from the other peer
   /\ m \in creates                                   \* message was sent
@@ -226,23 +256,39 @@ ReceiveCreate(p, m) == \* node p receives a replicated chunk create message m fr
             /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], m.id, \* merge into local docs via LWW
                           [chunk |-> m.chunk, gen |-> m.gen, vec |-> m.vec])] \* incoming chunk record
             /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark create message processed
-            /\ UNCHANGED <<creates>>                 \* no new create messages emitted
+            /\ UNCHANGED <<creates, refused>>        \* no new create emitted, nothing refused
        [] m.gen < gen[p] ->                          \* late old-gen chunk arriving on a gen-1 node
             /\ IF ~FenceOldOnMerge THEN              \* bug mode: store old-gen chunk directly in gen-1
                  /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], m.id, \* bypass old-gen fence
                                [chunk |-> m.chunk, gen |-> m.gen, vec |-> m.vec])] \* stale gen-0 record
                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark processed without replacing
-                 /\ UNCHANGED <<creates>>            \* no replacement emitted
-               ELSE IF ReplaceLateOnMerge THEN       \* fix: prepare gen-1 embedding and write replacement
-                 LET repId == DocId(m.chunk, 1, Vec(p)) \* deterministic gen-1 DocID
-                     repRec == [chunk |-> m.chunk, gen |-> 1, vec |-> Vec(p)] \* gen-1 replacement doc
-                     repMsg == [kind |-> "create", from |-> p, chunk |-> m.chunk, gen |-> 1, vec |-> Vec(p), id |-> repId] \* replicate gen-1 replacement
-                 IN /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], repId, repRec)] \* store replacement locally
-                    /\ creates' = creates \cup {repMsg} \* broadcast replacement to peer
-                    /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark late gen-0 create handled
+                 /\ UNCHANGED <<creates, refused>>   \* no replacement emitted, nothing refused
+               ELSE IF ReplaceLateOnMerge THEN       \* fix: prepare the gen-1 embedding and write the replacement
+                  /\ IF JudgeLateBlockMerged THEN    \* fix: judge the block by the chunk it belongs to
+                       LET repId == DocId(m.chunk, 1, Vec(p)) \* deterministic gen-1 DocID of that chunk
+                           repRec == [chunk |-> m.chunk, gen |-> 1, vec |-> Vec(p)] \* gen-1 replacement doc
+                           repMsg == RepCreate(p, m.chunk) \* replicate the gen-1 replacement
+                       IN /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], repId, repRec)] \* store the chunk's replacement
+                          /\ creates' = creates \cup {repMsg} \* broadcasting it twice adds nothing (a set)
+                          /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* a vector-only block merges as a superseded no-op
+                          /\ UNCHANGED <<refused>>       \* the block is never refused
+                     ELSE                            \* bug mode: read the block alone, as if it were the whole chunk
+                          /\ IF m.restates = "text" THEN \* this block carries everything the replacement needs
+                               LET repId == DocId(m.chunk, 1, Vec(p)) \* deterministic gen-1 DocID
+                                   repRec == [chunk |-> m.chunk, gen |-> 1, vec |-> Vec(p)] \* gen-1 replacement doc
+                                   repMsg == RepCreate(p, m.chunk) \* replicate gen-1 replacement
+                               IN /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], repId, repRec)] \* store replacement locally
+                                  /\ creates' = creates \cup {repMsg} \* broadcast replacement to peer
+                                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark late gen-0 create handled
+                                  /\ UNCHANGED <<refused>>       \* a text-carrying block is never refused
+                             ELSE                        \* a block that restates only the vector lacks the text
+                                  /\ refused' = [refused EXCEPT ![p] = @ \cup {m}] \* so it is refused for the missing fields
+                                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* and never retried
+                                  /\ docs' = [docs EXCEPT ![p] = RemoveKeys(@, {DocId(m.chunk, 1, Vec(p))})] \* the refusal fails its batch, so a sibling's stored replacement goes with it
+                                  /\ creates' = creates \ {RepCreate(p, m.chunk)} \* and its broadcast is withdrawn
                ELSE                                  \* bug mode: drop late old-gen chunk without replacing
-                 /\ UNCHANGED <<docs, creates>>      \* nothing written or broadcast
-                 /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* late chunk silently dropped
+                  /\ UNCHANGED <<docs, creates, refused>> \* nothing written, broadcast or refused
+                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* late chunk silently dropped
        [] m.gen > gen[p] ->                          \* newer gen-1 chunk arriving while p is still on gen 0
             /\ IF DeferFutureGen THEN                \* fix: defer until p activates generation 1
                  FALSE                               \* stays unhandled until gen[p] = 1
@@ -250,7 +296,7 @@ ReceiveCreate(p, m) == \* node p receives a replicated chunk create message m fr
                  /\ docs' = [docs EXCEPT ![p] = PutDoc(@, tombstones[p], m.id, \* mix gen-1 into gen-0
                                [chunk |-> m.chunk, gen |-> m.gen, vec |-> m.vec])] \* future-gen record
                  /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark processed early
-                 /\ UNCHANGED <<creates>>            \* no new create emitted
+                 /\ UNCHANGED <<creates, refused>>   \* no new create emitted, nothing refused
   /\ UNCHANGED <<gen, ready, tombstones, wroteLate, deletes, enabled, cached, granted, flips, read_grant, decided, leak>> \* gen, readiness, tombstones, late flag, deletes and NAC stay put
 
 ReceiveDelete(p, m) == \* node p receives a replicated chunk delete message m from the other peer
@@ -264,7 +310,7 @@ ReceiveDelete(p, m) == \* node p receives a replicated chunk delete message m fr
        /\ tombstones' = [tombstones EXCEPT ![p] =    \* record tombstone if DocID was live
             IF m.id \in DOMAIN docs[p] THEN @ \cup {m.id} ELSE @] \* leave tombstones unchanged if already gone
        /\ handled' = [handled EXCEPT ![p] = @ \cup {m}] \* mark delete message handled
-  /\ UNCHANGED <<gen, ready, wroteLate, creates, deletes, enabled, cached, granted, flips, read_grant, decided, leak>> \* gen, readiness, late flag, creates, deletes and NAC stay put
+  /\ UNCHANGED <<gen, ready, wroteLate, creates, deletes, enabled, cached, granted, flips, read_grant, decided, leak, refused>> \* gen, readiness, late flag, creates, deletes, NAC and refused stay put
 
 \* A NAC change commits in the store while a manager's copy may still lag it:
 \* NAC is turned off or back on, and the caller's `bypass-dac` is revoked or
@@ -273,35 +319,36 @@ Disable ==
   /\ enabled /\ flips < 2                            \* from on, at most twice
   /\ enabled' = FALSE                               \* the store's status is off
   /\ flips' = flips + 1                             \* count the change
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak>> \* nothing else moves
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak, refused>> \* nothing else moves
 
 Enable ==
   /\ ~enabled /\ flips < 2                          \* from off, at most twice
   /\ enabled' = TRUE                                \* the store's status is on again
   /\ flips' = flips + 1                             \* count the change
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak>> \* nothing else moves
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, granted, read_grant, decided, leak, refused>> \* nothing else moves
 
 Revoke ==
   /\ granted /\ flips < 2                           \* the caller holds it
   /\ granted' = FALSE                               \* a revoke commits
   /\ flips' = flips + 1                             \* count the change
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak>> \* nothing else moves
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak, refused>> \* nothing else moves
 
 Grant ==
   /\ ~granted /\ flips < 2                          \* the caller lacks it
   /\ granted' = TRUE                                \* a grant commits
   /\ flips' = flips + 1                             \* count the change
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak>> \* nothing else moves
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, cached, enabled, read_grant, decided, leak, refused>> \* nothing else moves
 
 \* The manager finally reloads, and its copy matches the store.
 Reload ==
   /\ cached # enabled                                \* a copy that lags
   /\ cached' = enabled                               \* the reload reads the store
-  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, enabled, granted, flips, read_grant, decided, leak>> \* nothing else moves
+  /\ UNCHANGED <<gen, ready, docs, tombstones, wroteLate, creates, deletes, handled, enabled, granted, flips, read_grant, decided, leak, refused>> \* nothing else moves
 
 Next == \* any enabled action on either peer may step next
   \/ \E p \in Peers : Prepare(p)                     \* authorize and prepare vectors
   \/ \E p \in Peers : WriteLate(p)                   \* late switcher writes new gen-0 article
+  \/ \E q \in Peers : WriteLateVector(q)             \* its chunk's vector write follows that commit
   \/ \E p \in Peers : Switch(p)                      \* atomically switch to generation 1
   \/ \E p \in Peers, m \in creates : ReceiveCreate(p, m) \* deliver a replicated chunk create
   \/ \E p \in Peers, m \in deletes : ReceiveDelete(p, m) \* deliver a replicated chunk delete
@@ -343,6 +390,9 @@ INV_LateChunkReplacedOnArrival == \* a gen-1 node handling a late gen-0 chunk ho
         (m.kind = "create" /\ m.gen = 0) => \* if it was a late gen-0 chunk create
           \E id \in DOMAIN docs[p] : docs[p][id].chunk = m.chunk /\ docs[p][id].gen = 1 \* a gen-1 replacement is live now
 
+INV_LateBlockNotRefused == \* no node ever refuses a block of a late gen-0 chunk
+  \A p \in Peers : refused[p] = {} \* a refusal would fail the whole batch, sibling's stored replacement included
+
 INV_SettledConvergence == \* once settled, both nodes agree on all DocIDs, vectors, and expected chunks
   Settled => \* after both switch and process all messages
     /\ docs["p1"] = docs["p2"] \* identical live chunk maps (DocIDs and vectors)
@@ -362,5 +412,6 @@ TypeOK == \* every state variable stays inside its declared domain
   /\ read_grant \in [Peers -> BOOLEAN] \* each decision's authority is a flag
   /\ decided \in [Peers -> BOOLEAN] \* each decision's status is a flag
   /\ leak \in BOOLEAN \* the unread-status flag
+  /\ \A p \in Peers : refused[p] \subseteq creates \* every refused block was a real create message
 
 ====

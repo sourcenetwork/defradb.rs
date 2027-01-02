@@ -5,7 +5,7 @@ use integration_test::actions::AddCollection;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{article_schema, model_embedded};
+use super::embed_support::{article_schema, model_embedded, vectors_written};
 use super::rank_support::{
     add_article_about, explained, ranked, score, ARTICLE_FIELDS, CHUNK_FIELDS, CHUNK_VECTOR_INDEX,
 };
@@ -29,6 +29,7 @@ fn a_routed_article_reads_only_the_chunks_the_index_returned() {
         .into(),
         add_article_about("long", &topics, None),
         add_article_about("half", &["rivers and engines"], None),
+        vectors_written(None),
         ranked(
             ", limit: 1",
             json!([{ "title": "long", "sim": score([1.0, 0.0, 0.0]) }]),

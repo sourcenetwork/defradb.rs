@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use schema::{DistanceMetric, VectorAlgorithm};
 use serde_json::Value;
 
-use super::embedding::{run, setup, Runner};
+use super::embedding::{embedded, run, started, Runner};
 use crate::common::http::HttpServer;
+
+/// The collection a chunked `body` splits into.
+const CHUNKS: &str = "Article__body_chunk";
 
 /// Each article and its paragraphs' vectors. COSINE indexes no `[0, 0]` and no
 /// `[1e-16, 0]`, though both score.
@@ -65,7 +68,7 @@ fn sdl(provider: &HttpServer, vector: &str) -> String {
 }
 
 async fn library(provider: &HttpServer, vector: &str) -> Runner {
-    let (_db, runner) = setup(&sdl(provider, vector)).await;
+    let (db, runner, task) = started(&sdl(provider, vector)).await;
     for (title, vectors) in ARTICLES {
         let body: Vec<String> = vectors
             .iter()
@@ -83,6 +86,9 @@ async fn library(provider: &HttpServer, vector: &str) -> Runner {
         )
         .await;
     }
+    // The rankings read vectors, so every chunk needs its own first.
+    embedded(&db, CHUNKS).await;
+    task.abort();
     runner
 }
 
@@ -108,22 +114,28 @@ async fn ranked(runner: &Runner, arguments: &str) -> BTreeMap<String, Option<f64
 #[test]
 #[mantra_macros::req_test("defra.chunk.rank.unindexed")]
 fn a_search_that_gave_up_scores_every_article_as_an_exhaustive_ranking_does() {
-    workers::block_on(async {
-        let provider = provider();
-        for (algorithm, name, options) in ALGORITHMS {
-            for metric in DistanceMetric::ALL {
-                if !algorithm.supports_metric(*metric) {
-                    continue;
+    // Owed work and its waits need a pool worker.
+    let done = workers::spawn(
+        Some(crate::common::worker_io::pool()),
+        "test",
+        move || async move {
+            let provider = provider();
+            for (algorithm, name, options) in ALGORITHMS {
+                for metric in DistanceMetric::ALL {
+                    if !algorithm.supports_metric(*metric) {
+                        continue;
+                    }
+                    let vector = format!("{name}: {{metric: {}{options}}}", metric.as_str());
+                    let runner = library(&provider, &vector).await;
+                    let exhaustive = ranked(&runner, "").await;
+                    assert_eq!(exhaustive["empty"], None, "{vector}");
+                    assert_eq!(ranked(&runner, ", limit: 50").await, exhaustive, "{vector}");
                 }
-                let vector = format!("{name}: {{metric: {}{options}}}", metric.as_str());
-                let runner = library(&provider, &vector).await;
-                let exhaustive = ranked(&runner, "").await;
-                assert_eq!(exhaustive["empty"], None, "{vector}");
-                assert_eq!(ranked(&runner, ", limit: 50").await, exhaustive, "{vector}");
             }
-        }
-    })
-    .unwrap()
+        },
+    )
+    .unwrap();
+    workers::block_on(done).unwrap().unwrap();
 }
 
 /// The first `scanNode` of an explain answer.
@@ -141,21 +153,27 @@ fn scan_node(plan: &Value) -> Option<&Value> {
 #[mantra_macros::req_test("defra.chunk.rank.ran_out")]
 fn one_index_read_confirms_the_chunks_of_any_number_of_articles() {
     const COUNT: usize = 300;
-    workers::block_on(async {
-        let provider = provider();
-        let (_db, runner) = setup(&sdl(&provider, "flat: {metric: COSINE}")).await;
-        let articles: Vec<String> = (1..=COUNT)
-            .map(|n| format!(r#"{{title: "{n}", body: "A paragraph of its own: (1, {n})."}}"#))
-            .collect();
-        run(
-            &runner,
-            &format!(
-                "mutation {{ add_Article(input: [{}]) {{ _docID }} }}",
-                articles.join(", ")
-            ),
-        )
-        .await;
-        let plan = run(
+    // Owed work and its waits need a pool worker.
+    let done = workers::spawn(
+        Some(crate::common::worker_io::pool()),
+        "test",
+        move || async move {
+            let provider = provider();
+            let (db, runner, task) = started(&sdl(&provider, "flat: {metric: COSINE}")).await;
+            let articles: Vec<String> = (1..=COUNT)
+                .map(|n| format!(r#"{{title: "{n}", body: "A paragraph of its own: (1, {n})."}}"#))
+                .collect();
+            run(
+                &runner,
+                &format!(
+                    "mutation {{ add_Article(input: [{}]) {{ _docID }} }}",
+                    articles.join(", ")
+                ),
+            )
+            .await;
+            // The chunks' vectors come from owed work, not from the write.
+            embedded(&db, CHUNKS).await;
+            let plan = run(
             &runner,
             "query @explain(type: execute) { Article(order: {_alias: {sim: DESC}}, limit: 400) {
                 title
@@ -163,11 +181,14 @@ fn one_index_read_confirms_the_chunks_of_any_number_of_articles() {
             } }",
         )
         .await;
-        let scan = scan_node(&plan).unwrap();
-        // Each chunk once, its article, and the scan of every article.
-        assert_eq!(scan["docFetches"], 3 * COUNT, "{scan}");
-        // The vector index, and the chunks' own index once.
-        assert_eq!(scan["indexFetches"], 2, "{scan}");
-    })
-    .unwrap()
+            let scan = scan_node(&plan).unwrap();
+            // Each chunk once, its article, and the scan of every article.
+            assert_eq!(scan["docFetches"], 3 * COUNT, "{scan}");
+            // The vector index, and the chunks' own index once.
+            assert_eq!(scan["indexFetches"], 2, "{scan}");
+            task.abort();
+        },
+    )
+    .unwrap();
+    workers::block_on(done).unwrap().unwrap();
 }

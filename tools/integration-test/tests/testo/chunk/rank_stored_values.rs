@@ -6,7 +6,7 @@ use integration_test::scenario::Common;
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::article_schema;
+use super::embed_support::{article_schema, vectors_written};
 use super::rank_support::{add_article, body_about, ranked};
 use super::support::CHUNKS;
 
@@ -37,6 +37,7 @@ fn chunk_similarity_scores_stored_float32_values() {
             None,
             None,
         ),
+        vectors_written(None),
         ranked(
             ", limit: 1",
             json!([{ "title": "tenth", "sim": STORED_TENTH }]),

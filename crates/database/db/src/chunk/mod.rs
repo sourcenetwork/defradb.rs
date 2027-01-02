@@ -12,6 +12,7 @@ pub use user_writes::ensure_admin_changeable;
 
 pub mod access;
 mod config;
+pub mod embed;
 #[cfg(feature = "p2p")]
 pub(crate) mod follow;
 pub mod guard;

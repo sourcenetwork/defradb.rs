@@ -213,6 +213,8 @@ fn a_bypass_holder_switches_when_the_database_manager_never_loaded_nac() {
         // `is_enabled` answers from the status it was built with.
         let database_nac = manager(&store, enabled());
         let node = node(&store, database_nac).await;
+        // On this branch the article's chunk vector is owed, so count only the switch's requests.
+        let before = node.requests();
 
         let switched = node
             .db
@@ -224,7 +226,7 @@ fn a_bypass_holder_switches_when_the_database_manager_never_loaded_nac() {
         );
         assert!(node.switched(), "the switch replaced the embedding");
         assert!(
-            node.requests() > 1,
+            node.requests() > before,
             "the switch asked the model for the replacement vectors"
         );
     })

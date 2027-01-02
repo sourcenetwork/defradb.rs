@@ -13,6 +13,7 @@ use serde_json::json;
 use super::embed_failure::model_fails;
 use super::embed_support::{
     chunks_have_vectors, chunks_of, embedded_schema, embedding_input, model_embedded,
+    vectors_written,
 };
 use super::support::{add_article_on, body, chunk_texts_are, on, update_article_on};
 
@@ -44,6 +45,7 @@ fn an_article() -> Vec<Actions> {
     }
     actions.extend([
         add_article_on(&body(PARAGRAPHS, "rivers"), "article", Some("db0")),
+        vectors_written(Some("db0")),
         model_embedded(&inputs),
     ]);
     actions

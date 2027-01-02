@@ -21,6 +21,17 @@ pub(crate) trait Kind: MaybeSend + MaybeSync + 'static {
     /// visits them all.
     async fn targets(&self, db: &DB) -> Result<Vec<(String, Target)>, Self::Error>;
 
+    /// The label of `target` if it is there now. Kinds with many targets
+    /// override this so a lane does not list them all.
+    async fn target(&self, db: &DB, target: Target) -> Result<Option<String>, Self::Error> {
+        Ok(self
+            .targets(db)
+            .await?
+            .into_iter()
+            .find(|(_, listed)| *listed == target)
+            .map(|(label, _)| label))
+    }
+
     /// The next page of `target`'s waiting list, read on a snapshot. Work
     /// owed after it stays owed.
     async fn plan(
@@ -53,6 +64,8 @@ pub(crate) struct Page {
     pub(crate) size: PageSize,
     /// Items to carry forward untried: they failed and wait for a retry.
     pub(crate) skip: RapidHashSet<u64>,
+    /// Items that failed before and are asked again, after the others.
+    pub(crate) retried: RapidHashSet<u64>,
 }
 
 /// What planning a page found.

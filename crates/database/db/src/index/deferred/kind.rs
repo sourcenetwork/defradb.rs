@@ -168,6 +168,7 @@ pub(crate) async fn drain_index(
     let page = Page {
         size,
         skip: skip.clone(),
+        retried: RapidHashSet::default(),
     };
     crate::owed::run_page(
         db,

@@ -57,6 +57,13 @@ pub trait Client: MaybeSendSync {
         names: Option<Vec<String>>,
     ) -> crate::Result<()>;
 
+    /// How many chunks of `name` still wait for their vectors on this node.
+    async fn embedding_status(
+        &self,
+        context: &RequestContext,
+        name: &str,
+    ) -> crate::Result<crate::chunk::embed::EmbeddingStatus>;
+
     /// A block backup of `options.collections`, or of every collection when
     /// it is empty (`defra.backup.car.export`): the file's bytes as the
     /// export writes them. Every refusal comes back here, before any byte.

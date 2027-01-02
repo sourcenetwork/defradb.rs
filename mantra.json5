@@ -114,12 +114,14 @@
             // DB fixtures control encoded priorities, history pages and dependency commits.
             // The chunk follow and delete checks install a misreporting cutter in memory to
             // prove a cut refuses a bad hash where a testo client cannot toggle one.
-            { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*/follow.rs" },
-            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_delete.rs" },
+            { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*.rs" },
+            // The work after a commit: testo cannot stop it between two steps.
+            { path: "crates/database/db/src/chunk/", source: "content", pattern: "*.rs" },
+            { path: "crates/database/db/tests/index/", source: "content", pattern: "*/deferred_task.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_*.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
-            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
             // The governed-root policy clauses: testo cannot install the merge

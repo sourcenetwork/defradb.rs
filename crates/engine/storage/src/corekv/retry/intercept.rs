@@ -171,4 +171,16 @@ impl RetryAttemptIO for InterceptingRetryAttemptIO {
     fn into_any(self: Box<Self>) -> Box<dyn Any> {
         self.inner.into_any()
     }
+
+    fn set_savepoint(&mut self) -> Result<()> {
+        self.inner.set_savepoint()
+    }
+
+    fn rollback_to_savepoint(&mut self) -> Result<()> {
+        self.inner.rollback_to_savepoint()
+    }
+
+    fn release_savepoint(&mut self) -> Result<()> {
+        self.inner.release_savepoint()
+    }
 }

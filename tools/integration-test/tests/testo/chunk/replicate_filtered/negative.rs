@@ -13,7 +13,7 @@ use super::{
     restart, secret_body, started,
 };
 use crate::chunk::embed_support::{
-    chunks_have_vectors, chunks_of, embedding_input, model_embedded,
+    chunks_have_vectors, chunks_of, embedding_input, model_embedded, vectors_written,
 };
 use crate::chunk::support::{eventually, on};
 
@@ -120,6 +120,8 @@ fn a_negative_filter_retries_only_the_chunks_of_the_parents_it_matches() {
         .into(),
     ]);
     actions.extend(articles());
+    // A restart in the middle of a request would ask the model again.
+    actions.push(vectors_written(Some("db0")));
     // The restart drops the pushes still queued in memory, so only the stored retries are left.
     actions.extend(restart("db0"));
     actions.extend([

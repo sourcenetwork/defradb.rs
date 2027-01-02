@@ -11,7 +11,7 @@ use storage::corekv::IterOptions;
 use super::{cleanup_key, RegistrationEdit, CLEANUP_PREFIX};
 use crate::database::DB;
 use crate::error::{Error, Result};
-use crate::owed::{Drive, PageSize, Progress, Target, TurnReport};
+use crate::owed::{Drive, Page, PageSize, Progress, Target, TurnReport};
 use crate::txn::ViewRegistrationCheckpointKey;
 
 const TARGET: Target = Target {
@@ -39,8 +39,11 @@ impl DB {
                 TARGET.kind,
                 TARGET,
                 4,
-                RapidHashSet::default(),
-                PageSize::default(),
+                Page {
+                    size: PageSize::default(),
+                    skip: RapidHashSet::default(),
+                    retried: RapidHashSet::default(),
+                },
             )
             .await;
         let end = drive
@@ -98,10 +101,10 @@ impl Drive for ViewRegistrationDrive {
         _label: &'a str,
         _target: Target,
         pages: usize,
-        skip: RapidHashSet<u64>,
-        size: PageSize,
+        page: Page,
     ) -> LocalBoxFuture<'a, TurnReport<String>> {
         Box::pin(async move {
+            let Page { size, skip, .. } = page;
             let mut report = TurnReport {
                 progress: Progress::Idle,
                 moved: Vec::new(),

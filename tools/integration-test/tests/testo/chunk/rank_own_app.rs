@@ -5,7 +5,7 @@ use integration_test::actions::{AddCollection, AddDoc, NewNode, Request};
 use integration_test::m;
 use serde_json::json;
 
-use super::embed_support::{embedded_schema, model_embedded};
+use super::embed_support::{embedded_schema, model_embedded, vectors_written};
 use super::rank_support::{body_about, ranked, score};
 use super::support::{on, without_default_node, CHUNKS};
 
@@ -42,6 +42,7 @@ fn a_chunk_its_own_app_check_refuses_never_scores_its_article() {
             }
             .into(),
         );
+        actions.push(vectors_written(Some(name)));
     }
 
     let mut open = ranked(

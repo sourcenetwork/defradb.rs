@@ -4,7 +4,7 @@ use rapidhash::RapidHashSet;
 
 use super::health::{Arm, Health};
 use super::turn::Progress;
-use super::{Drive, Target};
+use super::{Drive, Owed, Page, Target};
 use crate::database::DB;
 
 /// How many pages a target does in one pass before the others get a turn.
@@ -34,13 +34,14 @@ pub(crate) struct Passed {
 /// stop the others, and one that fails is kept for its retry and the sweep.
 pub(crate) async fn pass(
     db: &DB,
+    owed: &Owed,
     kinds: &[Box<dyn Drive>],
     health: &mut Health,
     scope: Scope,
 ) -> Passed {
-    let requests = &db.owed.requests;
+    let requests = &owed.requests;
     let show = |targets: &RapidHashSet<Target>| {
-        db.owed.board.publish(health.view(sorted(targets)));
+        owed.board.publish(health.view(sorted(targets)));
     };
     let (requested, mut draining) = match scope {
         Scope::Retry(target) => {
@@ -83,8 +84,19 @@ pub(crate) async fn pass(
                 Scope::Requests => false,
             };
             let stuck = health.stuck(target, all);
+            let retried = health.retried(target, all);
             let report = kind
-                .turn(db, &label, target, TURN, stuck, health.size(target))
+                .turn(
+                    db,
+                    &label,
+                    target,
+                    TURN,
+                    Page {
+                        size: health.size(target),
+                        skip: stuck,
+                        retried,
+                    },
+                )
                 .await;
             health.turned(&label, target, &report);
             match report.progress {
@@ -102,10 +114,10 @@ pub(crate) async fn pass(
             passed.arms.extend(health.arm(target));
             health.tidy(target);
             draining.remove(&target);
-            db.owed.board.publish(health.view(sorted(&draining)));
+            owed.board.publish(health.view(sorted(&draining)));
         }
     }
-    db.owed.board.publish(health.view(Vec::new()));
+    owed.board.publish(health.view(Vec::new()));
     passed
 }
 

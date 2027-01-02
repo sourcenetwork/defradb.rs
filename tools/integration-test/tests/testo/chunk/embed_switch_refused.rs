@@ -6,7 +6,7 @@ use integration_test::test_case::TestCase;
 use serde_json::json;
 
 use super::embed_support::{
-    add_embedded_collection, chunks_have_vectors, chunks_of, model_embedded,
+    add_embedded_collection, chunks_have_vectors, chunks_of, model_embedded, vectors_written,
 };
 use super::embed_switch::switch;
 use super::support::{add_article_on, body, CHUNKS};
@@ -16,6 +16,8 @@ fn initial() -> Vec<Actions> {
         model_embedded(&[]),
         add_embedded_collection(None),
         add_article_on(&body(1, "rivers"), "article", None),
+        // A chunk's vector follows its write's commit on this branch.
+        vectors_written(None),
     ]
 }
 

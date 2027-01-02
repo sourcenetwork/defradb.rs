@@ -7,7 +7,7 @@ use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::{json, Value};
 
-use super::embed_support::{model_embedded, paragraph};
+use super::embed_support::{model_embedded, paragraph, vectors_written};
 use super::passage_support::{add_exact_collection, explained_passages, passages};
 use super::rank_support::{add_article_about, score, CHUNK_FIELDS, CHUNK_VECTOR_INDEX};
 
@@ -19,6 +19,7 @@ fn an_index_that_cannot_fill_the_page_falls_back_to_every_chunk() {
         add_exact_collection(None, None),
         add_article_about("late", &["music", "rivers"], None),
         add_article_about("half", &["rivers and engines"], None),
+        vectors_written(None),
         passages(
             ", limit: 5",
             "text",
@@ -71,6 +72,7 @@ fn pages() -> [(&'static str, Vec<(&'static str, f64)>); 3] {
 fn a_chunk_the_index_does_not_hold_fills_only_a_short_page() {
     let mut actions = vec![model_embedded(&[]), add_exact_collection(None, None)];
     actions.extend(TOPICS.map(|topic| add_article_about(topic, &[topic], None)));
+    actions.push(vectors_written(None));
     for (arguments, rows) in pages() {
         let rows: Vec<Value> = rows
             .into_iter()

@@ -1341,6 +1341,18 @@ impl storage::corekv::RetryAttemptIO for CountingAttemptIo {
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
         self.inner.into_any()
     }
+
+    fn set_savepoint(&mut self) -> KvResult<()> {
+        self.inner.set_savepoint()
+    }
+
+    fn rollback_to_savepoint(&mut self) -> KvResult<()> {
+        self.inner.rollback_to_savepoint()
+    }
+
+    fn release_savepoint(&mut self) -> KvResult<()> {
+        self.inner.release_savepoint()
+    }
 }
 
 struct VersionScanTxn {

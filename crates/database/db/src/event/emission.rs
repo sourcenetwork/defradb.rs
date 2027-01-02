@@ -99,16 +99,6 @@ pub(crate) fn register_update_event_callback(
     follows: Option<FollowedParent>,
     origin: Option<String>,
 ) -> Result<()> {
-    if bus.is_none() && broadcaster.is_none() && release.is_none() {
-        return Ok(());
-    }
-    let bus = bus.map(Arc::clone);
-    let broadcaster = broadcaster.map(Arc::clone);
-    let release = release.map(Arc::clone);
-    let delivered = broadcaster
-        .is_some()
-        .then(|| Arc::new(regolith::sync::Event::new()));
-    let handed = delivered.clone();
     let event = TxnBroadcastEvent {
         collection_name,
         collection_id,
@@ -120,7 +110,45 @@ pub(crate) fn register_update_event_callback(
         creator_did,
         follows,
     };
-    txn.on_commit(OnCommit::Ordered(Box::new(move || {
+    register_publication(
+        |callback| txn.on_commit(callback),
+        bus,
+        broadcaster,
+        release,
+        event,
+        origin,
+    )
+}
+
+/// Registers what a commit publishes, as `on_commit` does.
+pub(crate) trait PublishesOnCommit: FnMut(OnCommit) -> Result<()> {}
+
+impl<F> PublishesOnCommit for F where F: FnMut(OnCommit) -> Result<()> + ?Sized {}
+
+/// [`register_update_event_callback`] in whatever transaction `on_commit`
+/// registers its callbacks with.
+pub(crate) fn register_publication<F>(
+    mut on_commit: F,
+    bus: Option<&Arc<dyn Bus>>,
+    broadcaster: Option<&Arc<dyn TxnBroadcaster>>,
+    release: Option<&Arc<dyn LocalCommitRelease>>,
+    event: TxnBroadcastEvent,
+    origin: Option<String>,
+) -> Result<()>
+where
+    F: PublishesOnCommit,
+{
+    if bus.is_none() && broadcaster.is_none() && release.is_none() {
+        return Ok(());
+    }
+    let bus = bus.map(Arc::clone);
+    let broadcaster = broadcaster.map(Arc::clone);
+    let release = release.map(Arc::clone);
+    let delivered = broadcaster
+        .is_some()
+        .then(|| Arc::new(regolith::sync::Event::new()));
+    let handed = delivered.clone();
+    on_commit(OnCommit::Ordered(Box::new(move || {
         if let Some(bus) = &bus {
             bus.publish(Message::update(
                 Update::new(
@@ -156,7 +184,7 @@ pub(crate) fn register_update_event_callback(
         }
     })))?;
     if let Some(delivered) = delivered {
-        txn.on_commit(OnCommit::Async(Box::new(move || {
+        on_commit(OnCommit::Async(Box::new(move || {
             Box::pin(async move { delivered.wait().await })
         })))?;
     }

@@ -9,6 +9,7 @@ use integration_test::scenario::{Common, Text};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
+use super::embed_support::vectors_written;
 use super::support::CHUNKS;
 
 const BODY: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty";
@@ -287,6 +288,7 @@ fn an_accented_chunk_reaches_the_model_whole() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         EmbeddingModel {
             expected_data: json!({ "embedded": inputs }),
             common: Common {
@@ -340,6 +342,7 @@ fn an_explicit_limit_sizes_the_default_chunks() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         EmbeddingModel {
             expected_data: json!({ "embedded": inputs }),
             common: Common {
@@ -392,6 +395,7 @@ fn an_explicit_chunk_width_is_capped_by_the_model_limit() {
             ..Default::default()
         }
         .into(),
+        vectors_written(None),
         EmbeddingModel {
             expected_data: json!({ "embedded": inputs }),
             common: Common {

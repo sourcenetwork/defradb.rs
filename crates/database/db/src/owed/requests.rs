@@ -66,8 +66,8 @@ impl Requests {
         self.0.wake.notified().await;
     }
 
-    /// Every target asked for since the last take. `show` puts them on the
-    /// board before they leave, so a status read never misses them.
+    /// Every target asked for since the last take. `show` puts them
+    /// where they go before they leave, so a status read never misses them.
     pub(crate) fn take<F>(&self, show: F) -> RapidHashSet<Target>
     where
         F: PublishRequestedTargets,

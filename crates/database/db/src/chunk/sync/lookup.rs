@@ -28,6 +28,8 @@ pub(crate) struct Settled {
     pub(crate) delete: Vec<u64>,
     /// The hashes that keep a chunk, so need none made.
     pub(crate) held: RapidHashSet<String>,
+    /// The chunks of those hashes that stay.
+    pub(crate) kept: Vec<u64>,
 }
 
 impl ChunkWrites<'_> {
@@ -172,6 +174,7 @@ impl ChunkCollection {
             // switched generations and the lone chunk is from an older generation.
             if used && docs.len() == 1 && !switched {
                 settled.held.insert(hash.clone());
+                settled.kept.extend(docs.iter().map(|doc| doc.short_id));
                 continue;
             }
             let mut ready = Vec::new();
@@ -187,6 +190,10 @@ impl ChunkCollection {
                     ready.push((other, self.doc_id(doc.short_id).await?, doc.short_id));
                 } else {
                     waiting_current = true;
+                    if used {
+                        // A kept chunk is owed the vector it may lack.
+                        settled.kept.push(doc.short_id);
+                    }
                 }
             }
             if used {
@@ -194,7 +201,7 @@ impl ChunkCollection {
                 // merge may need the winner's, and a deleted ID can't come back.
                 if !ready.is_empty() {
                     ready.sort_unstable();
-                    ready.remove(0);
+                    settled.kept.push(ready.remove(0).2);
                     settled.held.insert(hash.clone());
                 } else if waiting_current {
                     // A current-generation chunk that waits for its commit holds the hash too.

@@ -4,7 +4,7 @@ use integration_test::scenario::{captures, Common};
 use integration_test::test_case::TestCase;
 use serde_json::json;
 
-use super::embed_support::{add_embedded_collection, model_embedded, paragraph};
+use super::embed_support::{add_embedded_collection, model_embedded, paragraph, vectors_written};
 use super::rank_support::{add_article, body_about, score};
 use super::support::CHUNKS;
 
@@ -29,6 +29,7 @@ fn grouped_similarity_limits_books_and_passages() {
         article("second", &second),
         article("first", &first),
         add_article(json!({"title": "empty"}), None, None),
+        vectors_written(None),
         Request {
             request: format!(
                 "query {{ {CHUNKS}(groupBy: [_sourceID], limit: 2) {{
@@ -68,6 +69,7 @@ fn grouped_similarity_breaks_ties_by_document_ids() {
     });
     let mut actions = vec![model_embedded(&[]), add_embedded_collection(None)];
     actions.extend(books);
+    actions.push(vectors_written(None));
     let requests = [
         Request {
             request: format!(

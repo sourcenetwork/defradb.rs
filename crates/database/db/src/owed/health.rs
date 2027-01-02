@@ -71,6 +71,15 @@ impl Health {
         }
     }
 
+    /// The items that failed before, which a turn asks after the others. A pass
+    /// that skips them leaves them out: they are not asked at all then.
+    pub(crate) fn retried(&self, target: Target, all: bool) -> RapidHashSet<u64> {
+        match self.targets.get(&target) {
+            Some(state) if all => state.items.keys().copied().collect(),
+            _ => RapidHashSet::default(),
+        }
+    }
+
     /// Notes a failed turn, warning on the first failure and then each time
     /// the count doubles, so a stuck target does not flood the log.
     pub(crate) fn failed(&mut self, label: &str, target: Target, error: String) {
@@ -216,9 +225,13 @@ impl Health {
     pub(crate) fn view(&self, draining: Vec<Target>) -> View {
         let mut failing = Vec::new();
         let mut seen = Vec::new();
+        let mut stuck = Vec::new();
         for (target, state) in &self.targets {
             if !state.clean() {
                 failing.push((*target, state.last_error.clone()));
+            }
+            if state.failures == 0 && !state.items.is_empty() {
+                stuck.push((*target, state.items.keys().copied().collect()));
             }
             if !state.items.is_empty() {
                 seen.push((*target, state.items.len() as u64));
@@ -228,6 +241,7 @@ impl Health {
             draining,
             failing,
             seen,
+            stuck,
         }
     }
 }

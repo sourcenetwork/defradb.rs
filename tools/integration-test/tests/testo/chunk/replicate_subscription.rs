@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::embed_support::{
     chunks_have_vectors, chunks_of, embedded_schema, embedding_input, model_embedded,
+    vectors_written,
 };
 use super::support::{body, chunks_are_listed, eventually, on, read_chunks, CHUNKS, SCHEMA};
 
@@ -153,11 +154,14 @@ fn a_subscription_to_the_parent_carries_its_chunks() {
         listed(&["Article", CHUNKS]),
         add_article(),
         read_chunks("created", PARAGRAPHS, Some("db0")),
+        // A chunk is embedded after its write commits, so `db0` embeds once the
+        // write is in before `db1` can carry the vectors.
+        vectors_written(Some("db0")),
         // A merge of the parent makes no chunk of an embedded field: only the
         // writer's model gives a chunk its vector. So `db1`'s chunks, with
         // `db0`'s vectors, came on the chunk topic.
         eventually(chunks_are_listed("created", PARAGRAPHS, Some("db1"))),
-        chunks_have_vectors(&chunks, Some("db1")),
+        eventually(chunks_have_vectors(&chunks, Some("db1"))),
         // The model embedded each chunk once, for `db0`'s write.
         model_embedded(&inputs),
     ]);

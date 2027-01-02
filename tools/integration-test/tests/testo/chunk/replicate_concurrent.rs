@@ -17,6 +17,11 @@ const SOUTH: &str = "south";
 const PARAGRAPHS: usize = 3;
 
 pub(super) fn two_nodes(signing: bool) -> Vec<Actions> {
+    nodes_with(signing, SCHEMA.into())
+}
+
+/// [`two_nodes`] that declare `sdl`.
+pub(super) fn nodes_with(signing: bool, sdl: Text) -> Vec<Actions> {
     let mut actions = Vec::new();
     for node in ["db0", "db1"] {
         actions.push(
@@ -32,7 +37,7 @@ pub(super) fn two_nodes(signing: bool) -> Vec<Actions> {
     for node in ["db0", "db1"] {
         actions.push(
             AddCollection {
-                sdl: SCHEMA.into(),
+                sdl: sdl.clone(),
                 common: on(Some(node)),
                 ..Default::default()
             }

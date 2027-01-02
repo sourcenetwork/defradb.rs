@@ -66,6 +66,11 @@ pub trait Source: MaybeSendSync + 'static {
         keys: &'a [Self::Key],
     ) -> MaybeBoxFuture<'a, Answers<Self::Value, Self::Error>>;
 
+    /// `error` as the log shows it.
+    fn log_text(&self, error: &Self::Error) -> String {
+        error.to_string()
+    }
+
     /// Whether a round trip that failed with `error` may be tried again.
     fn retryable(&self, error: &Self::Error) -> bool;
 

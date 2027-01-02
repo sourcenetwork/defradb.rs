@@ -19,6 +19,7 @@ pub mod collection_selector;
 pub mod collections;
 mod delivery;
 pub mod documents;
+pub mod embeddings;
 pub mod encrypted_index;
 pub mod events;
 pub mod graphql;
