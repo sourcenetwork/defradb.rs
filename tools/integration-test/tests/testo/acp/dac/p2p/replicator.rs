@@ -2,8 +2,8 @@
 //! License: AGPL-3.0-only OR LicenseRef-BSL-tests. Copyright 2026 Democratized Data Foundation.
 
 use integration_test::actions::{
-    AddCollection, AddDACPolicy, AddDoc, AddReplicator, GetCollections, NewNode, Request,
-    WaitForPeersEvents, WaitForSync,
+    AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator, GetCollections,
+    NewNode, Request, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -375,9 +375,33 @@ resources:
                 ..Default::default()
             }
             .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             WaitForSync {
                 doc_id: Some(Text::reference("doc0")),
-                cid: Some(Text::reference("head0")),
+                common: Common {
+                    node: Some("db0".into()),
+                    capture: captures([("readGrantHead", "/cid")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            WaitForSync {
+                doc_id: Some(Text::reference("doc0")),
+                cid: Some(Text::reference("readGrantHead")),
                 expected_data: json!({}),
                 common: Common {
                     node: Some("db1".into()),
@@ -494,6 +518,7 @@ resources:
             .into(),
         ],
         without_db: true,
+        // Deviates from Go: Go lets a registered replicator receive a protected document without checking the read policy; defradb.rs withholds it until the peer identity is a reader, so the scenario grants the target node access before the sync it checks.
         ..Default::default()
     }
     .execute();

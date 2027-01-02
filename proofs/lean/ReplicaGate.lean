@@ -8,9 +8,13 @@ rejects it for good.
 It decides in two steps. First the node's ACP hook judges the change: it
 looks at whether the provider knows the document at all, then at what this
 node still owes the provider for the document, then at the provider's
-answer about the signer. While the node's own registration of the document
-is owed, the provider has never seen it, so its "no" about anyone but the
-DID that registration names means nothing: the change waits. While the
+answer about the signer. A remote provider that does not know the document
+yet waits for its registration; a local provider treats it as public. Local
+ACP replication waits for a document's genesis in the replica planner before
+this hook runs.
+While the node's own registration of the document is owed, the provider
+has never seen it, so its "no" about anyone but the DID that registration
+names means nothing: the change waits. While the
 grants the node owes for the document's creator are owed, or the node knows
 the owner still owes them, the creator's change waits. Only then does the
 provider decide: allowed goes through, refused is a refusal.
@@ -24,9 +28,9 @@ refusal is final. A local provider, or a node without strict access, keeps
 the old behaviour: a refusal is a rejection.
 
 What must never happen: a signed change under a remote provider with strict
-access rejected for good; a change merged that the provider does not allow
-(except an unregistered document on a node that treats it as public); a
-change parked anywhere else than a signed refusal under a remote provider
+access rejected for good; a change merged that the provider does not allow,
+unless a local provider holds no registration for its document;
+a change parked anywhere else than a signed refusal under a remote provider
 with strict access.
 
 What the provider answers (`holds`) is outside this file; this is how the
@@ -69,8 +73,8 @@ inductive Provider where
 structure Node where
   /-- The kind of provider. -/
   provider : Provider
-  /-- Strict replicated-document access: an unregistered document is not
-  public, and the node's own signature is no shortcut. -/
+  /-- Strict replicated-document access: owed replica state is read and
+  signed refusals park under a remote provider. -/
   strict : Bool
   /-- The node registers replicated documents of this collection with its
   provider (`replicas_for` finds a listing). -/
@@ -110,10 +114,10 @@ def owedRead (n : Node) (owed : Owed) : Owed :=
 
 /-- The hook's judgement (`on_protected_update`), which never parks. -/
 def hook (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
-  -- The provider does not know the document yet.
+  -- A remote provider that does not know the document yet waits for
+  -- registration; a local provider's absent document is public.
   if !registered then
-    -- Strict access waits for the registration; otherwise it is public.
-    (if n.strict then .retry else .merge)
+    if n.provider == .local then .merge else .retry
   -- An owed registration naming someone else than the signer: wait.
   else if (owedRead n owed).registration && !(f.signed && f.isRegistrant) then .retry
   -- The creator, while its grants are owed or the owner's are awaited and
@@ -140,12 +144,6 @@ def gate (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
   | .reject => if f.signed && parks n then .parked else .reject
   -- Anything else passes through unchanged.
   | o => o
-
-/-- The gate as it was before refusals were parked: the hook's judgement as
-it stands. -/
-def oldGate (n : Node) (registered : Bool) (owed : Owed) (f : Frame) : Outcome :=
-  -- Nothing turned a refusal into anything else.
-  hook n registered owed f
 
 /-- The hook itself never parks a change. -/
 theorem hook_never_parks (n : Node) (registered : Bool) (owed : Owed) (f : Frame) :
@@ -214,11 +212,11 @@ theorem allowed_merges (n : Node) (owed : Owed) (f : Frame)
   -- Each fact given settles one test of the hook.
   rcases hreg with hreg | hreg <;> rcases hgr with hgr | hgr <;> simp [hf, hh, hreg, hgr]
 
-/-- A change goes through only when the provider lets its signer in, or on a
-node without strict access whose provider does not know the document. -/
+/-- A change goes through only when the provider lets its signer in, or the
+document is unregistered on a local provider. -/
 theorem merged_only_when_allowed (n : Node) (registered : Bool) (owed : Owed) (f : Frame)
     (h : gate n registered owed f = .merge) :
-    (f.signed = true ∧ f.holds = true) ∨ (registered = false ∧ n.strict = false) := by
+    (!registered ∧ n.provider = .local) ∨ (f.signed = true ∧ f.holds = true) := by
   -- Take every part apart into yes/no answers.
   obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
   -- Then check every combination.
@@ -236,12 +234,11 @@ theorem rejected_only_on_refusal (n : Node) (registered : Bool) (owed : Owed) (f
   revert h; cases p <;> revert s l registered r g a sg ir ic h' <;> decide
 
 /-- While an owed registration names someone else than the signer, nobody is
-rejected or parked: the change waits, or, without strict access on an
-unregistered document, goes through. -/
+rejected or parked: the change waits. -/
 theorem owed_registration_rejects_nobody (n : Node) (registered : Bool) (owed : Owed)
     (f : Frame) (h : (owedRead n owed).registration = true)
     (hn : (f.signed && f.isRegistrant) = false) :
-    gate n registered owed f = .retry ∨ gate n registered owed f = .merge := by
+    gate n registered owed f = .retry := by
   -- Take every part apart into yes/no answers.
   obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
   -- Then check every combination.
@@ -251,7 +248,7 @@ theorem owed_registration_rejects_nobody (n : Node) (registered : Bool) (owed : 
 theorem creator_waits_for_its_grants (n : Node) (registered : Bool) (owed : Owed)
     (f : Frame) (hf : f.signed = true) (hc : f.isCreator = true)
     (h : (owedRead n owed).creatorGrants = true) :
-    gate n registered owed f = .retry ∨ gate n registered owed f = .merge := by
+    gate n registered owed f = .retry := by
   -- Take every part apart into yes/no answers.
   obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
   -- Then check every combination.
@@ -297,26 +294,30 @@ theorem other_signers_ignore_creator_grants (n : Node) (owed : Owed) (f : Frame)
   -- Then check every combination.
   revert hreg; cases p <;> revert s l r g a sg ir h' <;> decide
 
-/-- A local provider decides exactly as before: the gate is the old gate. -/
-theorem local_provider_unchanged (n : Node) (registered : Bool) (owed : Owed) (f : Frame)
-    (hp : n.provider = .local) : gate n registered owed f = oldGate n registered owed f := by
-  -- Take every part apart into yes/no answers.
-  obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
-  -- Put the local provider in place.
-  simp only at hp; subst hp
-  -- Then check every combination.
-  revert s l registered r g a sg ir ic h'; decide
+/-- A remote provider that does not know the document yet waits, whatever the
+strict setting. -/
+theorem unregistered_remote_waits (n : Node) (owed : Owed) (f : Frame)
+    (hp : n.provider = .remote) :
+    gate n false owed f = .retry := by
+  -- Unfold the gate and the hook, then let the branch decide.
+  simp [gate, hook, hp]
 
-/-- A node without strict access decides exactly as before, whatever its
-provider. -/
-theorem lax_access_unchanged (n : Node) (registered : Bool) (owed : Owed) (f : Frame)
-    (hs : n.strict = false) : gate n registered owed f = oldGate n registered owed f := by
-  -- Take every part apart into yes/no answers.
-  obtain ⟨p, s, l⟩ := n; obtain ⟨r, g, a⟩ := owed; obtain ⟨sg, ir, ic, h'⟩ := f
-  -- Put the lax access in place.
-  simp only at hs; subst hs
-  -- Then check every combination.
-  cases p <;> revert l registered r g a sg ir ic h' <;> decide
+/-- A local provider treats an unregistered document as public in the hook. -/
+theorem unregistered_local_merges (n : Node) (owed : Owed) (f : Frame)
+    (hp : n.provider = .local) :
+    gate n false owed f = .merge := by
+  -- Unfold the gate and the hook, then let the branch decide.
+  simp [gate, hook, hp]
+
+/-- Without strict access nothing is ever parked. -/
+theorem lax_access_parks_nothing (n : Node) (registered : Bool) (owed : Owed) (f : Frame)
+    (hs : n.strict = false) : gate n registered owed f ≠ .parked := by
+  -- Suppose it were parked.
+  intro h
+  -- A parked change needs strict access.
+  have hr := (parked_only_from_signed_refusal n registered owed f h).2.1
+  -- Which contradicts the setup.
+  rw [hs] at hr; cases hr
 
 /-- With a local provider, a change is rejected only when the provider
 refuses it, as before. -/

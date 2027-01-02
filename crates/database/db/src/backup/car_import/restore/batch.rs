@@ -351,7 +351,7 @@ impl Restore {
             // created: their mark is published now, before a relationship on
             // any of them is stored (`defra.backup.car.import`).
             for merge_of in run.iter() {
-                if merge_of.created && merged_heads.contains(&merge_of.block.cid) {
+                if merged_heads.contains(&merge_of.block.cid) {
                     self.publish_created(&merge_of.block.doc_id)
                         .map_err(|error| Failure {
                             place: merge_of.place,
@@ -401,9 +401,7 @@ impl Restore {
         self.settle(vec![block.cid], !owner.doc_id.is_empty())
             .await
             .map_err(fail)?;
-        if owner.created {
-            self.publish_created(&owner.doc_id).map_err(fail)?;
-        }
+        self.publish_created(&owner.doc_id).map_err(fail)?;
         Ok(())
     }
 
@@ -411,13 +409,15 @@ impl Restore {
     /// mark is written with the next store write, and only for a document
     /// whose head merged (`defra.backup.car.import`).
     pub(super) fn publish_created(&mut self, doc_id: &str) -> crate::Result<()> {
-        if !self.creating.remove(doc_id) {
-            return Ok(());
-        }
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-        self.marks.push(record::doc_mark(&header, doc_id));
+        if self.creating.remove(doc_id) {
+            self.marks.push(record::doc_mark(&header, doc_id));
+        }
+        if self.releasing.remove(doc_id) {
+            self.marks.push(record::release_mark(&header, doc_id));
+        }
         Ok(())
     }
 
@@ -499,9 +499,7 @@ impl Restore {
         self.settle(vec![head.cid], !head.doc_id.is_empty())
             .await
             .map_err(fail)?;
-        if head.created {
-            self.publish_created(&head.doc_id).map_err(fail)?;
-        }
+        self.publish_created(&head.doc_id).map_err(fail)?;
         Ok(())
     }
 
@@ -538,6 +536,25 @@ impl Restore {
                         .map_err(fail)?
                     {
                         span.created = false;
+                    }
+                }
+                if !span.created && !span.heads.is_empty() {
+                    let header = self
+                        .header
+                        .ok_or(BackupError::Archive(car::Error::NotABackup))
+                        .map_err(|error| fail(error.into()))?;
+                    for parent in std::iter::once(&header).chain(&self.chain_headers) {
+                        if record::held_by_other(
+                            &self.database,
+                            &record::genesis_mark(parent, genesis),
+                            &self.caller,
+                        )
+                        .await
+                        .map_err(fail)?
+                        {
+                            self.releasing.insert(doc_id.clone());
+                            break;
+                        }
                     }
                 }
                 doc_id

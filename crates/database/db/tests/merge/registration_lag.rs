@@ -10,7 +10,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::replica_support::{key, Chain, Embedder, Receiver, Source, POLICY, RESOURCE};
+use crate::replica_support::{key, Chain, Embedder, Receiver, Source, POLICY, RESOURCE, USERS_SDL};
 use acp::{DocumentPermission, DocumentRegistration, Identity};
 use blockstore::Blockstore as _;
 use bytes::Bytes;
@@ -109,10 +109,10 @@ fn an_unsigned_document_of_a_policy_collection_is_refused() {
     .unwrap()
 }
 
-/// The rule covers collections under a policy only, and strict receivers
-/// only.
+/// The rule covers collections under a policy only, and every wired ACP
+/// receiver, local or strict.
 #[test]
-fn an_unsigned_document_merges_without_a_policy_or_on_a_node_that_is_not_strict() {
+fn an_unsigned_document_merges_without_a_policy_and_is_refused_under_one() {
     workers::block_on(async {
         const OPEN_SDL: &str = "type Users { name: String }";
         let chain = public_absence();
@@ -134,11 +134,12 @@ fn an_unsigned_document_merges_without_a_policy_or_on_a_node_that_is_not_strict(
         let acp = chain.as_node(&node);
         let lenient = Receiver::open_with(move |_| acp, None, false).await;
         let source = Source::open().await;
-        let (doc, genesis) = source.create_unsigned("Alice").await;
+        let (doc, genesis) = source.create_unsigned("Carol").await;
         assert_eq!(
             lenient.receive_anonymous(&source, &doc, &genesis).await,
-            MergeOutcome::Merged
+            refused()
         );
+        assert!(!lenient.holds(&doc).await);
     })
     .unwrap()
 }
@@ -179,9 +180,7 @@ fn a_named_creators_updates_wait_with_its_genesis() {
 fn an_unsigned_document_stored_before_strict_access_stays_held() {
     workers::block_on(async {
         let chain = public_absence();
-        let node = key().did;
-        let acp = chain.as_node(&node);
-        let receiver = Receiver::open_with(move |_| acp, None, false).await;
+        let receiver = Receiver::open_collection_without_acp(USERS_SDL).await;
         let source = Source::open().await;
         let (doc, genesis) = source.create_unsigned("Alice").await;
         assert_eq!(
@@ -189,6 +188,7 @@ fn an_unsigned_document_stored_before_strict_access_stays_held() {
             MergeOutcome::Merged
         );
 
+        receiver.set_document_acp(chain.as_node(&receiver.identity));
         receiver.set_strict(true);
         let signed = source.update(&key(), &doc, "Alicia").await;
         assert_eq!(

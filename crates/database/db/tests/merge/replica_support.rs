@@ -16,9 +16,10 @@ use db::merge::merge_handler::DbMergeHandler;
 use db::merge::{ReplicaOwnership, ReplicaRegistration};
 use db::AutoCommitMutator;
 use defra_core::block::{
-    Block, CompositeDeltaPayload, CrdtDelta, Signature, SignatureHeader, SignatureType,
+    Block, CollectionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink, Signature,
+    SignatureHeader, SignatureType,
 };
-use defra_core::merge::{BlockMetadata, MergeHandler, MergeOutcome};
+use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use defra_core::signing::{set_signing_config, SigningConfig, SigningKeyType};
 use document::{DocID, Document, NormalValue};
 use identity::{Did, Identity as _};
@@ -360,6 +361,23 @@ impl Source {
 
     async fn build(sdl: &str, acp: Option<Arc<dyn DocumentACP>>) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
+        Self::build_with_store(store, sdl, acp).await
+    }
+
+    /// A creator's node using this node's own Local ACP provider.
+    pub(crate) async fn in_local_mode() -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let acp: Arc<dyn DocumentACP> = Arc::new(acp::ZanzibarDocumentACP::new(Arc::new(
+            acp::PersistentZanzibarStore::from_store(store.clone()),
+        )));
+        Self::build_with_store(store, USERS_SDL, Some(acp)).await
+    }
+
+    async fn build_with_store(
+        store: Arc<RegolithStore>,
+        sdl: &str,
+        acp: Option<Arc<dyn DocumentACP>>,
+    ) -> Self {
         let db = Arc::new(DB::from_arc(store.clone()).unwrap());
         if let Some(acp) = acp {
             db.set_document_acp(acp);
@@ -395,6 +413,23 @@ impl Source {
     pub(crate) async fn create(&self, by: &Key, name: &str) -> (String, Composite) {
         let mut doc = self.document();
         doc.set("name", NormalValue::String(name.into())).unwrap();
+        set_signing_config(Some(by.signing.clone()));
+        let created = defra_core::signing::scope_broadcast_creator_did(
+            None,
+            AutoCommitMutator::new(self.db.clone()).create("Users", doc),
+        )
+        .await;
+        set_signing_config(None);
+        let created = created.unwrap();
+        (
+            created.doc_id.to_string(),
+            (created.commit_cid.unwrap(), created.commit_block.unwrap()),
+        )
+    }
+
+    /// `by` creates a signed document that sets no fields.
+    pub(crate) async fn create_empty(&self, by: &Key) -> (String, Composite) {
+        let doc = self.document();
         set_signing_config(Some(by.signing.clone()));
         let created = defra_core::signing::scope_broadcast_creator_did(
             None,
@@ -575,6 +610,29 @@ impl Receiver {
     ) -> Self {
         let store = Arc::new(RegolithStore::in_memory().unwrap());
         let acp = acp(store.clone());
+        Self::build_collection(sdl, store, Some(acp), replicas, strict, None).await
+    }
+
+    pub(crate) async fn open_collection_without_acp(sdl: &str) -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        Self::build_collection(sdl, store, None, None, false, None).await
+    }
+
+    /// A node with no document ACP that merges at most `depth` revisions in
+    /// one turn.
+    pub(crate) async fn open_without_acp_at_merge_depth(depth: usize) -> Self {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        Self::build_collection(USERS_SDL, store, None, None, false, Some(depth)).await
+    }
+
+    async fn build_collection(
+        sdl: &str,
+        store: Arc<RegolithStore>,
+        acp: Option<Arc<dyn DocumentACP>>,
+        replicas: Option<Arc<dyn ReplicaOwnership>>,
+        strict: bool,
+        merge_depth: Option<usize>,
+    ) -> Self {
         let node =
             identity::RawIdentity::from_private_key(crypto::generate_ed25519().unwrap()).unwrap();
         let identity = node.did().unwrap();
@@ -592,9 +650,15 @@ impl Receiver {
             db.set_replica_registration(ReplicaRegistration::new(["Users"], ownership));
         }
         let blocks = Arc::new(DefraBlockstore::new(store, false));
-        let handler =
-            AcpMergeHandler::new(Arc::new(DbMergeHandler::new(db.clone(), blocks.clone())))
-                .with_document_acp(acp);
+        let handler = AcpMergeHandler::new(Arc::new(match merge_depth {
+            Some(depth) => {
+                DbMergeHandler::new_with_max_merge_depth(db.clone(), blocks.clone(), depth)
+            }
+            None => DbMergeHandler::new(db.clone(), blocks.clone()),
+        }));
+        if let Some(acp) = acp {
+            handler.set_document_acp(acp);
+        }
         handler.set_strict_replicated_doc_access(strict);
         Self {
             collection_id,
@@ -603,6 +667,10 @@ impl Receiver {
             db,
             identity,
         }
+    }
+
+    pub(crate) fn set_document_acp(&self, acp: Arc<dyn DocumentACP>) {
+        self.handler.set_document_acp(acp);
     }
 
     /// Whether the node runs the access a remote provider runs under.
@@ -643,6 +711,24 @@ impl Receiver {
             .unwrap()
     }
 
+    pub(crate) async fn receive_restore(
+        &self,
+        from: &Source,
+        doc_id: &str,
+        composite: &Composite,
+        creator: &str,
+    ) -> MergeOutcome {
+        self.copy_blocks(from, composite).await;
+        self.handler
+            .handle_block(
+                &composite.0,
+                &composite.1,
+                BlockMetadata::restore(doc_id, &self.collection_id, creator),
+            )
+            .await
+            .unwrap()
+    }
+
     async fn try_receive_as(
         &self,
         from: &Source,
@@ -658,6 +744,113 @@ impl Receiver {
                 BlockMetadata::normal(doc_id, &self.collection_id, creator, Some("peer"), false),
             )
             .await
+    }
+
+    /// Copies `changes` to `doc_id` from `from`, then merges them as one batch.
+    pub(crate) async fn receive_changes(
+        &self,
+        from: &Source,
+        doc_id: &str,
+        changes: &[Composite],
+    ) -> Vec<MergeOutcome> {
+        let mut blocks = Vec::with_capacity(changes.len());
+        for change in changes {
+            self.copy_blocks(from, change).await;
+            blocks.push(MergeBlock {
+                cid: change.0,
+                block_data: change.1.clone(),
+                doc_id: doc_id.to_owned(),
+                collection_id: self.collection_id.clone(),
+                creator: "did:key:z6MkCarrier".into(),
+                sender_peer: Some("peer".into()),
+                is_explicit_replicator: false,
+                explicit_replay_authorization: None,
+                verified_creator: None,
+            });
+        }
+        self.handler
+            .handle_block_batch(&blocks)
+            .await
+            .into_iter()
+            .map(|outcome| outcome.unwrap())
+            .collect()
+    }
+
+    /// Merges a collection block that links `composite`, which carries it
+    /// here instead of a delivery of its own.
+    pub(crate) async fn receive_linked(
+        &self,
+        from: &Source,
+        composite: &Composite,
+    ) -> MergeOutcome {
+        self.copy_blocks(from, composite).await;
+        let block = Block::new(
+            CrdtDelta::Collection(CollectionDeltaPayload {
+                collection_version_id: from.version.version_id.clone(),
+                priority: 1,
+            }),
+            vec![],
+            vec![DAGLink::new("_head", composite.0)],
+        );
+        let cid = block.generate_cid().unwrap();
+        let bytes = block.to_dag_cbor().unwrap();
+        self.blocks.put(&cid, &bytes).await.unwrap();
+        self.handler
+            .handle_block(
+                &cid,
+                &bytes,
+                BlockMetadata::normal(
+                    "",
+                    &self.collection_id,
+                    "did:key:z6MkCarrier",
+                    Some("peer"),
+                    false,
+                ),
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Takes the signature block of `composite` out of this node's store.
+    pub(crate) async fn lose_signature(&self, composite: &Composite) -> (Cid, Bytes) {
+        let signature = Block::from_dag_cbor(&composite.1)
+            .unwrap()
+            .signature
+            .unwrap();
+        let data = self.blocks.get(&signature).await.unwrap().unwrap();
+        self.blocks.delete(&signature).await.unwrap();
+        (signature, data)
+    }
+
+    pub(crate) fn collection_id(&self) -> &str {
+        &self.collection_id
+    }
+
+    pub(crate) async fn put_block(&self, block: &(Cid, Bytes)) {
+        self.blocks.put(&block.0, &block.1).await.unwrap();
+    }
+
+    /// Whether `composite` is a current head of `doc_id` on this node.
+    pub(crate) async fn has_head(&self, doc_id: &str, composite: &Composite) -> bool {
+        let txn = self.db.new_txn(true).await.unwrap();
+        let short = db::docid::map::get_doc_ref(&txn.systemstore().unwrap(), doc_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .doc_short_id;
+        let prefix = storage::keys::headstore::HeadstoreDocKey::field_prefix(short, "C");
+        let mut heads = db::block::heads::document::iterator(
+            &txn.headstore().unwrap(),
+            storage::corekv::IterOptions::new().with_prefix(prefix),
+        )
+        .await
+        .unwrap();
+        let mut found = false;
+        while let Some(pair) = heads.next().await.unwrap() {
+            found |= pair.key.ends_with(composite.0.to_string().as_bytes());
+        }
+        heads.close().await.unwrap();
+        found
     }
 
     async fn copy_blocks(&self, from: &Source, composite: &Composite) {

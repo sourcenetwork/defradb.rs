@@ -919,3 +919,151 @@ fn an_aborted_import_settles_completed_spans_and_leaves_the_archive_unrecorded()
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn another_importer_finishes_without_granting_the_genesis_signer_ownership() {
+    provisional_owner_at_completion(false);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_purge_clears_the_provisional_release_before_a_recreate() {
+    provisional_owner_at_completion(true);
+}
+
+fn provisional_owner_at_completion(purge: bool) {
+    use acp::ZanzibarStore;
+    use crypto::{Key as _, PrivateKey as _};
+    use defra_core::RequestContext;
+    use query::mutator::DocMutator;
+    workers::block_on(async {
+        let options = || db::DbOptions::new().with_development(true);
+        let (_, source, _) = node_in(
+            r#"type Users @policy(id: "replica-policy", resource: "users") { name: String }"#,
+            options(),
+        )
+        .await;
+        let key = crypto::generate_ed25519().unwrap();
+        let public_key = key.public_key();
+        let signing =
+            RequestContext::ambient().with_signing(Some(defra_core::signing::SigningConfig {
+                key_type: defra_core::signing::SigningKeyType::Ed25519,
+                private_key_bytes: key.raw_owned(),
+                public_key_bytes: public_key.raw_owned(),
+                public_key_hex: hex::encode(public_key.raw()),
+                remote_signer: None,
+                signing_authorization: None,
+            }));
+        let mut doc = document::Document::new(
+            source
+                .get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema_arc(),
+        );
+        doc.set("name", document::NormalValue::String("Ada".into()))
+            .unwrap();
+        let id = db::write::autocommit::AutoCommitMutator::new(source.clone())
+            .create_as(&signing, "Users", doc)
+            .await
+            .unwrap()
+            .doc_id;
+        let file = export(&source, false).await.unwrap();
+        let (store, target, _) = node_in("type Other { x: Int }", options()).await;
+        let acl = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+        target.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(acl.clone())));
+        let frames = by_event(&file);
+        let mut first = db::backup::import_backup(&target).await.unwrap();
+        for (_, bytes) in &frames[..frames.len() - 1] {
+            first.push(bytes.clone()).await.unwrap();
+        }
+        first.stop().await;
+        let caller = RequestContext::default().with_identity(Some("did:key:z6Mkother".into()));
+        let mut second = db::backup::import_backup_as(&caller, &target)
+            .await
+            .unwrap();
+        let marks = || async {
+            let txn = target.new_txn(true).await.unwrap();
+            let mut iter = txn
+                .systemstore()
+                .unwrap()
+                .iterator(datastore::IterOptions::new().with_prefix(b"/backup/created/".to_vec()))
+                .await
+                .unwrap();
+            let mut keys = Vec::new();
+            while let Some(pair) = iter.next().await.unwrap() {
+                keys.push(String::from_utf8(pair.key.to_vec()).unwrap());
+            }
+            iter.close().await.unwrap();
+            let _ = txn.discard();
+            keys
+        };
+        if purge {
+            second.push(file.clone()).await.unwrap();
+            second.stop().await;
+            let before = marks().await;
+            assert!(
+                before.iter().any(|key| key.contains("/release/")),
+                "{before:?}"
+            );
+            let purged = target
+                .purge_by_doc_ids("Users", &[id.clone()], None)
+                .await
+                .unwrap();
+            assert_eq!(purged, 1);
+            let keys = marks().await;
+            assert!(
+                keys.iter().all(|key| key.contains("/collection/")),
+                "{keys:?}"
+            );
+            let mut recreated = document::Document::new(
+                target
+                    .get_collection("Users")
+                    .unwrap()
+                    .unwrap()
+                    .schema_arc(),
+            );
+            recreated
+                .set("name", document::NormalValue::String("Ada".into()))
+                .unwrap();
+            let actual = db::write::autocommit::AutoCommitMutator::new(target.clone())
+                .create_as(
+                    &signing
+                        .clone()
+                        .with_identity(Some(public_key.did().unwrap())),
+                    "Users",
+                    recreated,
+                )
+                .await
+                .unwrap();
+            assert_eq!(actual.doc_id, id);
+            let owners = acl
+                .get_relation_subjects(
+                    "replica-policy",
+                    "users",
+                    &id.to_string(),
+                    acp::OWNER_RELATION,
+                )
+                .await
+                .unwrap();
+            assert_eq!(owners.len(), 1);
+            second = db::backup::import_backup_as(&caller, &target)
+                .await
+                .unwrap();
+        }
+        second.push(file).await.unwrap();
+        second.finish().await.unwrap();
+        let owners = acl
+            .get_relation_subjects(
+                "replica-policy",
+                "users",
+                &id.to_string(),
+                acp::OWNER_RELATION,
+            )
+            .await
+            .unwrap();
+        assert_eq!(owners.len(), usize::from(purge));
+    })
+    .unwrap();
+}

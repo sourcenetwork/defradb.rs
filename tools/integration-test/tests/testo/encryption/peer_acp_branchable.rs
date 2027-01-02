@@ -8,6 +8,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -18,6 +19,7 @@ fn doc_encryption_acp_branchable_collection_authorized_peer_can_fetch() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 kms: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -28,6 +30,7 @@ fn doc_encryption_acp_branchable_collection_authorized_peer_can_fetch() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 kms: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -277,6 +280,7 @@ resources:
                 encrypted_fields: Some(vec![]),
                 common: Common {
                     node: Some("db0".into()),
+                    identity_seed: Some(2),
                     retry: true,
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -292,6 +296,23 @@ resources:
                 common: Common {
                     node: Some("db0".into()),
                     capture: captures([("collection0Head", "/cids/1"), ("doc0_0Head", "/cids/0")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            // Deviates from Go: a protected document goes only to a node that
+            // may read it, and only a signed one is taken, so db0 signs the
+            // document as its owner, who lets db1 read it.
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -336,6 +357,8 @@ resources:
             }
             .into(),
         ],
+        // Only the in-process client signs with the requester's own key.
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

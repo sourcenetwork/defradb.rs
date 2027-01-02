@@ -25,6 +25,7 @@ fn node_with_articles(node: &str) -> Vec<Actions> {
     vec![
         NewNode {
             network: true,
+            enable_signing: true,
             with_identity: true,
             common: on(Some(node)),
             ..Default::default()
@@ -200,7 +201,8 @@ fn a_peer_gets_chunk_blocks_only_for_parents_its_node_can_read() {
     ]);
     let mut case = TestCase::from_actions(actions);
     case.without_db = true;
-    // Document sync is defradb.rs only.
-    case.client_types = Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]);
+    // Document sync is defradb.rs only, and only the in-process client signs
+    // with the requester's own key, which makes them the owner on db1 too.
+    case.client_types = Some(&[ClientType::InProcess]);
     case.execute();
 }

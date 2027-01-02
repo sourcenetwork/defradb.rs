@@ -1632,3 +1632,93 @@ fn a_replaced_parent_is_refused_before_its_entries_replay() {
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.backup.car.import.access_control")]
+fn a_second_importer_releases_the_provisional_signer_of_a_chain_document() {
+    use acp::ZanzibarStore;
+    use crypto::{Key as _, PrivateKey as _};
+    use defra_core::RequestContext;
+    use query::mutator::DocMutator;
+    workers::block_on(async {
+        let options = || db::DbOptions::new().with_development(true);
+        let (_, source, _) = node_in(
+            r#"type Users @policy(id: "replica-policy", resource: "users") { name: String }"#,
+            options(),
+        )
+        .await;
+        let key = crypto::generate_ed25519().unwrap();
+        let public_key = key.public_key();
+        let signing =
+            RequestContext::ambient().with_signing(Some(defra_core::signing::SigningConfig {
+                key_type: defra_core::signing::SigningKeyType::Ed25519,
+                private_key_bytes: key.raw_owned(),
+                public_key_bytes: public_key.raw_owned(),
+                public_key_hex: hex::encode(public_key.raw()),
+                remote_signer: None,
+                signing_authorization: None,
+            }));
+        let mut doc = document::Document::new(
+            source
+                .get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema_arc(),
+        );
+        doc.set("name", document::NormalValue::String("Ada".into()))
+            .unwrap();
+        let id = db::write::autocommit::AutoCommitMutator::new(source.clone())
+            .create_as(&signing, "Users", doc)
+            .await
+            .unwrap()
+            .doc_id;
+        let file = export(&source, false).await.unwrap();
+        let (store, target, _) = node_in("type Other { x: Int }", options()).await;
+        let acl = Arc::new(acp::PersistentZanzibarStore::from_store(store));
+        target.set_document_acp(Arc::new(acp::ZanzibarDocumentACP::new(acl.clone())));
+        let (_directory, chain) = parent(&file, "full.car").await;
+        let mut first = db::backup::import_backup(&target).await.unwrap();
+        first.push(file).await.unwrap();
+        first.finish().await.unwrap();
+        let mut update = document::Document::new(
+            source
+                .get_collection("Users")
+                .unwrap()
+                .unwrap()
+                .schema_arc(),
+        );
+        update.set_id(id.clone());
+        update
+            .set("name", document::NormalValue::String("Grace".into()))
+            .unwrap();
+        db::write::autocommit::AutoCommitMutator::new(source.clone())
+            .update_as(
+                &signing,
+                "Users",
+                update,
+                ["name".to_owned()].into_iter().collect(),
+            )
+            .await
+            .unwrap();
+        let caller = RequestContext::default().with_identity(Some("did:key:z6Mkother".into()));
+        let mut second = db::backup::import_backup_as(&caller, &target)
+            .await
+            .unwrap();
+        second
+            .push(incremental(&source, chain).await)
+            .await
+            .unwrap();
+        second.finish().await.unwrap();
+        assert!(acl
+            .get_relation_subjects(
+                "replica-policy",
+                "users",
+                &id.to_string(),
+                acp::OWNER_RELATION
+            )
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .unwrap();
+}

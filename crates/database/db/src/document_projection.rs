@@ -563,9 +563,10 @@ impl AccessChangeNotifier for DatabaseAccessNotifier {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub trait DocumentMutationProjector: MaybeSendSync {
     /// The read access a signed genesis of `collection` grants, if the host
-    /// opts the collection in. On a local provider only an opted-in
-    /// collection's replicas are registered on the receiving node, under
-    /// their genesis signer; others stay unregistered there.
+    /// opts the collection in. The opt-in chooses only the initial reader:
+    /// every signed protected genesis that names an owner is registered under
+    /// its verified signer on a local provider. A genesis that states it has
+    /// no owner registers nobody.
     fn genesis_read_access(
         &self,
         _collection: &str,

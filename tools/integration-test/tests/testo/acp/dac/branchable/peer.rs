@@ -8,6 +8,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 #[test]
@@ -268,6 +269,7 @@ fn acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp() {
         actions: vec![
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db0".into()),
@@ -278,6 +280,7 @@ fn acp_p2_p_branchable_collection_shared_reader_can_read_on_peer_local_acp() {
             .into(),
             NewNode {
                 network: true,
+                enable_signing: true,
                 with_identity: true,
                 common: Common {
                     node: Some("db1".into()),
@@ -493,6 +496,7 @@ resources:
                 doc_map: Some(json!({ "name": "Shahzad", "age": 28 })),
                 common: Common {
                     node: Some("db0".into()),
+                    identity_seed: Some(2),
                     retry: true,
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -508,6 +512,20 @@ resources:
                 common: Common {
                     node: Some("db0".into()),
                     capture: captures([("collection0Head", "/cids/1"), ("doc0_0Head", "/cids/0")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -579,6 +597,20 @@ resources:
                 ..Default::default()
             }
             .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_seed: Some(3),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db1".into()),
+                    identity_seed: Some(2),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
             Request {
                 request: r#"
                     query {
@@ -605,6 +637,7 @@ resources:
             }
             .into(),
         ],
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }
@@ -842,8 +875,10 @@ resources:
             AddDoc {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "name": "Shahzad", "age": 28 })),
+                enable_signing: Some(true),
                 common: Common {
                     node: Some("db0".into()),
+                    identity_seed: Some(2),
                     retry: true,
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -859,6 +894,20 @@ resources:
                 common: Common {
                     node: Some("db0".into()),
                     capture: captures([("collection0Head", "/cids/1"), ("doc0_0Head", "/cids/0")]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc0_0"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: Common {
+                    node: Some("db0".into()),
+                    identity_seed: Some(2),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -932,6 +981,9 @@ resources:
                     query {
                         _commits {
                             cid
+                            docID
+                            fieldName
+                            collectionVersionId
                         }
                     }
                 "#
@@ -945,6 +997,8 @@ resources:
             }
             .into(),
         ],
+        // Only the in-process client signs with the requester's own key.
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

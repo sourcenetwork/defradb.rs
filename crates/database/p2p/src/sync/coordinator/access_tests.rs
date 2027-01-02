@@ -102,6 +102,38 @@ impl BlockClassifier for StaticDataClassifier {
     }
 }
 
+struct ProtectedDataClassifier {
+    collection_id: String,
+}
+
+#[async_trait]
+impl BlockClassifier for ProtectedDataClassifier {
+    async fn classify(&self, _cid: &Cid, _data: &[u8]) -> BlockClass {
+        BlockClass::Data(BlockAcpMeta {
+            collection_id: self.collection_id.clone(),
+            is_branchable: false,
+            policy: Some(("policy1".to_string(), "users".to_string())),
+            doc_ids: vec!["doc1".to_string()],
+        })
+    }
+
+    async fn classify_indexed(&self, _cid: &Cid) -> Option<BlockClass> {
+        Some(self.classify(_cid, b"").await)
+    }
+}
+
+struct ToggleIdentityReadGate {
+    reader: identity::Did,
+    allowed: AtomicBool,
+}
+
+#[async_trait]
+impl BlockReadGate for ToggleIdentityReadGate {
+    async fn may_read(&self, identity: &acp::Identity, _meta: &BlockAcpMeta) -> bool {
+        self.allowed.load(Ordering::Relaxed) && identity.did() == Some(&self.reader)
+    }
+}
+
 /// Classifies only from payloads: durable metadata is unavailable, so every
 /// indexed authorization must fail closed.
 struct PayloadOnlyClassifier {
@@ -5430,4 +5462,87 @@ async fn a_two_stream_push_the_gate_refuses_stores_nothing() {
         .has(&head_cid)
         .await
         .unwrap());
+}
+
+/// CAR serving checks a protected descendant even for a registered replicator
+/// and even when an active rooted grant covers it. Revoking the peer's read
+/// access stops the descendant while that grant is still held.
+#[nuclei::test]
+async fn protected_car_descendants_require_read_access_for_replicators_and_rooted_grants() {
+    let reader =
+        identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+    let outsider =
+        identity::Did::new("did:key:z6MkfXG2FkNy3u7Eg3jm8e2YQpGz7Z1JqWgHDAP1hLk9r2bR").unwrap();
+    let child_data = b"protected child".to_vec();
+    let child = cid_for(&child_data);
+    let root_data = serde_ipld_dagcbor::to_vec(&ipld_core::ipld!({ "child": child })).unwrap();
+    let root = cid_for(&root_data);
+
+    for (identity, may_read) in [(outsider, false), (reader.clone(), true)] {
+        let peer = random_peer_id();
+        let transport = NoopTransport::new();
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        blockstore.put(&child, &child_data).await.unwrap();
+        blockstore.put(&root, &root_data).await.unwrap();
+        let replicators = Arc::new(ReplicatorRegistry::new());
+        replicators.add_replicator("collection1", peer.as_str());
+        let gate = Arc::new(ToggleIdentityReadGate {
+            reader: reader.clone(),
+            allowed: AtomicBool::new(may_read),
+        });
+        let serve_acp = Arc::new(LateBoundServeAcp::new());
+        serve_acp.set(ServeAcp {
+            resolver: Arc::new(FixedIdentityResolver(identity)),
+            gate: gate.clone(),
+        });
+        let (coordinator, _events) = SyncCoordinator::with_access_control_and_serve_gate(
+            transport.clone(),
+            blockstore,
+            crate::network::test_network(),
+            SyncConfig::default(),
+            AccessMode::Controlled,
+            replicators,
+            Arc::new(MemoryCollectionStorage::default()),
+            Arc::new(crate::replicator::EqOnlyFilterMatcher),
+            Arc::new(ProtectedDataClassifier {
+                collection_id: "collection1".to_string(),
+            }),
+            serve_acp,
+        )
+        .await
+        .unwrap();
+        let _grant = coordinator
+            .head_hint_car_authority()
+            .register(peer.clone(), root)
+            .expect("rooted grant");
+
+        coordinator
+            .handle_transport_event(selective_car_fetch_event(peer.clone(), root, vec![child]))
+            .await
+            .unwrap();
+        let response = transport.car_responses().last().cloned().unwrap();
+        let blocks = crate::sync::car::decode_car(&response).unwrap().1;
+        if may_read {
+            assert_eq!(blocks, vec![(child, child_data.clone())]);
+            gate.allowed.store(false, Ordering::Relaxed);
+            coordinator
+                .handle_transport_event(selective_car_fetch_event(peer, root, vec![child]))
+                .await
+                .unwrap();
+            let response = transport.car_responses().last().cloned().unwrap();
+            assert!(
+                crate::sync::car::decode_car(&response)
+                    .unwrap()
+                    .1
+                    .is_empty(),
+                "a revoked reader must not keep receiving a rooted protected descendant"
+            );
+        } else {
+            assert!(
+                blocks.is_empty(),
+                "a replicator with no read access must not receive a protected descendant"
+            );
+        }
+    }
 }

@@ -357,8 +357,13 @@ async fn invalidate_created_marks(
                     if parts.len() == 6
                         && parts[1] == "backup"
                         && parts[2] == "created"
-                        && ((parts[4] == "genesis" && genesis.contains(parts[5]))
-                            || (parts[4] == "doc" && doc_ids.contains(parts[5])))
+                        && ((parts[4] == "genesis"
+                            && (genesis.contains(parts[5])
+                                || parts[5].parse::<Cid>().is_ok_and(|cid| {
+                                    doc_ids.contains(&document::DocID::new_v0(cid).to_string())
+                                })))
+                            || (matches!(parts[4], "doc" | "release")
+                                && doc_ids.contains(parts[5])))
                     {
                         keys.push(key.to_vec());
                     }

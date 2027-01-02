@@ -1,8 +1,8 @@
 //! A receiving node's collection-scoped registration survives a schema patch.
 
 use integration_test::actions::{
-    AddCollection, AddDACPolicy, AddDoc, AddReplicator, NewNode, PatchCollection, Request,
-    WaitForPeersEvents, WaitForSync,
+    AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddReplicator, NewNode,
+    PatchCollection, Request, WaitForPeersEvents, WaitForSync,
 };
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
@@ -164,6 +164,17 @@ fn a_registered_sender_delivers_a_protected_document_after_a_schema_patch() {
                     capture: captures([("head", "/cid")]),
                     ..on("db0")
                 },
+                ..Default::default()
+            }
+            .into(),
+            // db0 sends a protected document only to a node that may read it.
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                relation: "reader".into(),
+                target_identity_node: Some("db1".into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: as_owner_on("db0"),
                 ..Default::default()
             }
             .into(),

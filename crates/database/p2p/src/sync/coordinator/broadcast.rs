@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use super::push_worker::{report_observed_head, report_push_failure};
 use super::SyncCoordinator;
+use crate::access::BlockClass;
 use crate::error::Result;
 use crate::message::{PushSEArtifactsRequest, SEArtifact};
 use crate::replicator::Admission;
@@ -460,6 +461,21 @@ impl SyncCoordinator {
                     continue;
                 }
             }
+            if !push.doc_id.is_empty()
+                && !self
+                    .replicator_may_read(&peer_id, &push.cid, &push.block)
+                    .await
+            {
+                self.runtime.push_backlog.record_head_hint_withheld();
+                tracing::debug!(
+                    peer_id = %peer_id,
+                    doc_id = %push.doc_id,
+                    collection_id = %push.collection_id,
+                    cid = %push.cid,
+                    "Withholding protected document from a replicator that may not read it"
+                );
+                continue;
+            }
             jobs.push(PushJobSpec::new(
                 peer_id,
                 push.doc_id.clone(),
@@ -482,6 +498,23 @@ impl SyncCoordinator {
             "Committed head sender selection"
         );
         Ok(jobs)
+    }
+
+    async fn replicator_may_read(&self, peer_id: &PeerId, cid: &Cid, block: &[u8]) -> bool {
+        let Some(serve) = self.serve_acp.get() else {
+            return true;
+        };
+        let meta = match self.classifier.classify(cid, block).await {
+            BlockClass::Allow => return true,
+            BlockClass::Data(meta) if meta.policy.is_some() => meta,
+            BlockClass::Data(_) => return true,
+            BlockClass::Deny => return false,
+        };
+        let identity = match serve.resolver.resolve(peer_id).await {
+            Some(did) => acp::Identity::Authenticated(did),
+            None => acp::Identity::Anonymous,
+        };
+        serve.gate.may_read(&identity, &meta).await
     }
 
     /// Push searchable-encryption artifacts for a committed document to

@@ -78,6 +78,19 @@ fn document_is_allowlisted(
     }
 }
 
+async fn peer_may_read_blocks(
+    car_authority: &p2p::sync::HeadHintCarAuthority,
+    peer_id: &PeerId,
+    blocks: &[(cid::Cid, Bytes)],
+) -> bool {
+    for (cid, block) in blocks {
+        if !car_authority.peer_may_read_block(peer_id, cid, block).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Push existing documents to a replicator peer through the configured transport.
 #[allow(clippy::too_many_arguments)]
 pub async fn push_existing_docs<T>(
@@ -561,6 +574,46 @@ async fn push_existing_docs_owned(
                         });
                     }
                     continue;
+                }
+
+                if !peer_may_read_blocks(car_authority, peer_id, &doc_blocks).await {
+                    car_authority.record_withheld_replay();
+                    if selected {
+                        failures.insert(
+                            (col_name.clone(), doc_id.clone()),
+                            "peer may not read protected document".into(),
+                        );
+                    }
+                    if let Some(marker_generation) = marker_generation {
+                        if let Err(error) = peerstore
+                            .complete_retry_scope(
+                                peer_id.as_str(),
+                                doc_id,
+                                collection.collection_id(),
+                                false,
+                                marker_generation,
+                                &[],
+                            )
+                            .await
+                        {
+                            failures.insert(
+                                (col_name.clone(), doc_id.clone()),
+                                format!("failed to clear withheld retry marker: {error}"),
+                            );
+                            owned_replay_failures.push(OwnedReplayDocumentFailure {
+                                doc_id: doc_id.clone(),
+                                collection_id: collection.collection_id().to_string(),
+                                marker_generation,
+                            });
+                        }
+                    }
+                    tracing::debug!(
+                        peer_id = %peer_id,
+                        doc_id = %doc_id,
+                        collection_id = %collection.collection_id(),
+                        "Withholding protected document from a replicator that may not read it"
+                    );
+                    continue 'documents;
                 }
 
                 let creator =
@@ -1236,17 +1289,33 @@ async fn retry_doc_erased(
         }
     }
     let creator = resolve_push_creator(document_acp, &collection, doc_id, &local_peer_id).await;
-    let attempted_heads = heads
+    let sent = heads
         .send(doc_id, doc_short_id, collection_id, &creator)
-        .await?
-        .attempted;
+        .await?;
+    if sent.withheld {
+        db.peerstore()
+            .complete_retry_scope(
+                peer_id.as_str(),
+                doc_id,
+                collection_id,
+                false,
+                marker_generation,
+                &[],
+            )
+            .await?
+            .then_some(())
+            .ok_or_else(|| {
+                "document retry marker changed while withholding protected document".to_owned()
+            })?;
+        return Ok(());
+    }
     crate::merge::push_docs_common::complete_document_retry_if_current(
         db,
         peer_id.as_str(),
         doc_id,
         collection_id,
         doc_short_id,
-        &attempted_heads,
+        &sent.attempted,
         marker_generation,
     )
     .await
@@ -1308,6 +1377,7 @@ async fn send_parent_first(
 struct SentHeads {
     attempted: Vec<cid::Cid>,
     sent: usize,
+    withheld: bool,
 }
 
 struct RetryHeads<'a> {
@@ -1340,6 +1410,24 @@ impl RetryHeads<'_> {
                 Ok(Some(data)) => data,
                 _ => continue,
             };
+            if !self
+                .car_authority
+                .peer_may_read_block(peer_id, &head_cid, &block_data)
+                .await
+            {
+                self.car_authority.record_withheld_replay();
+                tracing::debug!(
+                    peer_id = %peer_id,
+                    doc_id,
+                    head = %head_cid,
+                    "Withholding protected document retry from a replicator that may not read it"
+                );
+                return Ok(SentHeads {
+                    attempted: attempted_heads,
+                    sent: 0,
+                    withheld: true,
+                });
+            }
             let _car_grant = self
                 .car_authority
                 .register(peer_id.clone(), head_cid)
@@ -1406,6 +1494,7 @@ impl RetryHeads<'_> {
         Ok(SentHeads {
             attempted: attempted_heads,
             sent: successful_blocks,
+            withheld: false,
         })
     }
 }

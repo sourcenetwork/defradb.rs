@@ -1,8 +1,9 @@
 //! The key holder's KMS releases a policy-bound document's key to the node
 //! identity the pinc handshake authenticated, and only when that identity was
 //! granted `reader` (`defra.encryption.peer.node_identity_grant`,
-//! `defra.encryption.peer.node_identity_no_grant`). The key holder, db0, has no node
-//! identity; the peer, db1, has one its host registered.
+//! `defra.encryption.peer.node_identity_no_grant`). The peer, db1, has a node
+//! identity its host registered; the key holder, db0, has one of its own only
+//! where it signs the document.
 
 use integration_test::actions::shared::{EventType, Topic};
 use integration_test::actions::{
@@ -13,6 +14,7 @@ use integration_test::actions::{
 use integration_test::m;
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
+use integration_test::ClientType;
 use serde_json::json;
 
 const KEY_HOLDER: &str = "db0";
@@ -142,14 +144,18 @@ fn private_users_on(node: &str, grant: bool) -> Vec<Actions> {
 }
 
 /// Two connected nodes on the Users topic, and an encrypted document
-/// db0 created anonymously, with its head and the collection's head on db0
+/// db0 created, by the owner when `grant` lets the peer read what it owns and
+/// anonymously otherwise, with its head and the collection's head on db0
 /// captured as `docHead` and `collectionHead`.
 fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
     let mut actions: Vec<Actions> = vec![
         NewNode {
             network: true,
             kms: true,
-            without_node_identity: true,
+            // A peer takes a protected document only when it is signed, which
+            // takes a node identity on the node that signs it.
+            enable_signing: grant,
+            without_node_identity: !grant,
             common: on(KEY_HOLDER),
             ..Default::default()
         }
@@ -191,7 +197,11 @@ fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
             common: Common {
                 retry: true,
                 capture: captures([("doc", "/docID")]),
-                ..on(KEY_HOLDER)
+                ..if grant {
+                    as_owner_on(KEY_HOLDER)
+                } else {
+                    on(KEY_HOLDER)
+                }
             },
             ..Default::default()
         }
@@ -209,6 +219,20 @@ fn encrypted_doc_on_pair(grant: bool) -> Vec<Actions> {
         }
         .into(),
     ]);
+    if grant {
+        actions.push(
+            AddDACActorRelationship {
+                collection: "Users".into(),
+                doc_id: Text::reference("doc"),
+                relation: "reader".into(),
+                target_identity_node: Some(PEER.into()),
+                expected_data: json!({ "existedAlready": false }),
+                common: as_owner_on(KEY_HOLDER),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     actions
 }
 
@@ -247,6 +271,8 @@ fn a_granted_peer_obtains_the_key() {
     TestCase {
         id: integration_test::scenario_id!(),
         actions: actions.into_iter().map(Into::into).collect(),
+        // Only the in-process client signs with the requester's own key.
+        client_types: Some(&[ClientType::InProcess]),
         without_db: true,
         ..Default::default()
     }

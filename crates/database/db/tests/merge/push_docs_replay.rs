@@ -828,6 +828,190 @@ fn a_replayed_and_a_retried_head_refused_as_unsigned_are_counted() {
     .unwrap()
 }
 
+/// A protected head is withheld from a replicator that cannot read it on both
+/// initial replay and retry, counted apart from an unsigned refusal, leaves no
+/// retry marker behind, and is sent once the peer becomes a reader.
+#[test]
+fn a_protected_head_is_withheld_from_a_non_reader_and_sent_after_admission() {
+    use p2p::access::{
+        BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp, ServeAcp,
+    };
+    use p2p::PeerIdentityResolver;
+
+    struct ProtectedClassifier;
+
+    #[async_trait::async_trait]
+    impl BlockClassifier for ProtectedClassifier {
+        async fn classify(&self, _cid: &cid::Cid, _data: &[u8]) -> BlockClass {
+            BlockClass::Data(BlockAcpMeta {
+                collection_id: "collection".to_string(),
+                is_branchable: false,
+                policy: Some(("policy".to_string(), "notes".to_string())),
+                doc_ids: vec!["doc".to_string()],
+            })
+        }
+    }
+
+    struct FixedResolver(identity::Did);
+
+    #[async_trait::async_trait]
+    impl PeerIdentityResolver for FixedResolver {
+        async fn resolve(&self, _peer_id: &PeerId) -> Option<identity::Did> {
+            Some(self.0.clone())
+        }
+    }
+
+    struct ToggleGate(std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl BlockReadGate for ToggleGate {
+        async fn may_read(&self, _identity: &acp::Identity, _meta: &BlockAcpMeta) -> bool {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    workers::block_on(async {
+        const COLLECTION: &str = "ProtectedNote";
+        let db = Arc::new(
+            db::DB::from_arc(Arc::new(storage::RegolithStore::in_memory().unwrap())).unwrap(),
+        );
+        db.set_network(edge::testing::edge());
+        db.add_collection(
+            &defra_core::RequestContext::ambient(),
+            "type ProtectedNote { body: String }",
+        )
+        .await
+        .unwrap();
+        let schema = db.get_collection(COLLECTION).unwrap().unwrap().schema_arc();
+        let collection_id = schema.collection_id.clone();
+        let mut doc = document::Document::new(schema);
+        doc.set("body", "private".to_owned()).unwrap();
+        let doc_id = DocMutator::create(&db::AutoCommitMutator::new(db.clone()), COLLECTION, doc)
+            .await
+            .unwrap()
+            .doc_id
+            .to_string();
+
+        let peer = PeerId::new("peer-protected-reader".to_owned());
+        let peerstore = db.peerstore();
+        let info = p2p::ReplicatorInfo::from_raw(
+            peer.to_string(),
+            vec![collection_id.clone()],
+            Vec::new(),
+        );
+        peerstore
+            .create_replicator(peer.as_str(), &info.to_bytes().unwrap())
+            .await
+            .unwrap();
+        let incarnation = peerstore
+            .get_replicator_incarnation(peer.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let gate = Arc::new(ToggleGate(std::sync::atomic::AtomicBool::new(false)));
+        let serve_acp = Arc::new(LateBoundServeAcp::new());
+        serve_acp.set(ServeAcp {
+            resolver: Arc::new(FixedResolver(
+                identity::Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK")
+                    .unwrap(),
+            )),
+            gate: gate.clone(),
+        });
+        let authority = p2p::sync::HeadHintCarAuthority::with_read_gate(
+            serve_acp,
+            Arc::new(ProtectedClassifier),
+        );
+        let (sent, received) = regolith::sync::bounded(64);
+        let transport =
+            ConnectedPeerTransport::new("local", peer.as_str()).with_replies(true, sent);
+
+        db::merge::push_existing_docs_with_config(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &[COLLECTION.to_owned()],
+            &info,
+            db::merge::PushExistingDocsSeOptions::default(),
+            ReplayPushConfig {
+                install_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await
+        .unwrap();
+        assert!(
+            received.try_recv().is_none(),
+            "the replay sent the protected head"
+        );
+        assert_eq!(authority.replays_withheld(), 1);
+        assert_eq!(authority.replays_refused_unsigned(), 0);
+        assert!(peerstore
+            .get_retry_documents(peer.as_str())
+            .await
+            .unwrap()
+            .is_empty());
+
+        let generation = peerstore
+            .observe_push_head_for_incarnation(peer.as_str(), &doc_id, &collection_id, incarnation)
+            .await
+            .unwrap()
+            .generation()
+            .expect("the retry marker is registered");
+        db::merge::retry_doc(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &doc_id,
+            &collection_id,
+            generation,
+            &info,
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await
+        .unwrap();
+        assert!(
+            received.try_recv().is_none(),
+            "the retry sent the protected head"
+        );
+        assert_eq!(authority.replays_withheld(), 2);
+        assert!(peerstore
+            .get_retry_documents(peer.as_str())
+            .await
+            .unwrap()
+            .is_empty());
+
+        gate.0.store(true, Ordering::Relaxed);
+        db::merge::push_existing_docs_with_config(
+            &transport,
+            &db,
+            None,
+            &peer,
+            &[COLLECTION.to_owned()],
+            &info,
+            db::merge::PushExistingDocsSeOptions::default(),
+            ReplayPushConfig {
+                install_incarnation: Some(incarnation),
+                ..Default::default()
+            },
+            &p2p::EqOnlyFilterMatcher,
+            &authority,
+        )
+        .await
+        .unwrap();
+        assert!(
+            received.try_recv().is_some(),
+            "the admitted head was not sent"
+        );
+        assert_eq!(authority.replays_withheld(), 2);
+    })
+    .unwrap();
+}
+
 /// A live push can commit a newer marker for one failed document between this
 /// replay's generation allocation and its transaction. That leaves the install
 /// current: the replay must still record the documents after it and mark the
