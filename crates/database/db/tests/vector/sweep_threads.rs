@@ -42,6 +42,9 @@ const FAIL: u8 = 2;
 const FAIL_HELPERS: u8 = 3;
 /// As [`FAIL_HELPERS`], with a panic.
 const PANIC_HELPERS: u8 = 4;
+/// Leaves the read waiting, as a read queued on a worker waits, until
+/// [`Gate::release`].
+const PEND: u8 = 5;
 
 #[derive(Default)]
 struct Gate {
@@ -49,6 +52,8 @@ struct Gate {
     /// A merge's read is being held.
     reached: Event,
     release: Event,
+    /// The database's closing flag, which also releases a held read.
+    closing: regolith::sync::OnceCell<Arc<AtomicBool>>,
     /// The merge's own thread, the first of the merge to read.
     owner: regolith::sync::Mutex<Option<ThreadId>>,
     helper_struck: Event,
@@ -86,7 +91,19 @@ impl Gate {
         match what {
             HOLD => {
                 self.reached.set();
-                block_until(&self.release);
+                let end = Instant::now() + DEADLINE;
+                let closing = || {
+                    let closing = self.closing.get();
+                    closing.is_some_and(|closing| closing.load(Ordering::SeqCst))
+                };
+                while !self.release.is_set() && !closing() {
+                    assert!(Instant::now() < end, "never released");
+                    std::thread::yield_now();
+                }
+            }
+            PEND => {
+                self.reached.set();
+                self.release.wait().await;
             }
             FAIL => return Err(storage::Error::Other("injected read failure".into())),
             FAIL_HELPERS | PANIC_HELPERS => {
@@ -511,6 +528,38 @@ fn a_dropped_sweep_stops_its_merge_threads() {
         RegolithStore::open(path).expect("the store reopens at once");
     })
     .unwrap()
+}
+
+/// A database dropped without a close while a merge runs leaves its store free
+/// to open once the drop returns, with the merge on the sweep's worker or on
+/// threads. A held read on a merge thread is released by the drop itself.
+#[test]
+#[mantra_macros::req_test("defra.node.vector_merge_workers")]
+fn a_database_dropped_under_a_merge_reopens_at_once() {
+    for (threads, held) in [(1, PEND), (4, HOLD)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        workers::block_on(async {
+            let backlog = backlog(RegolithStore::open(path).unwrap(), threads, None).await;
+            let gate = backlog.gate.clone();
+            assert!(gate.closing.set(backlog.db.merge_threads.closing()).is_ok());
+            gate.reads.store(held, Ordering::SeqCst);
+            {
+                let merging = std::pin::pin!(backlog.merge());
+                let reached = std::pin::pin!(gate.reached.wait());
+                let Either::Left(_) = select(reached, merging).await else {
+                    panic!("the merge ended before it read");
+                };
+            }
+            drop(backlog);
+            let reopened = RegolithStore::open(path).map(drop);
+            gate.release.set();
+            wait(&gate.gone);
+            reopened.unwrap_or_else(|error| panic!("{threads} threads: {error}"));
+            assert!(!gate.committed.load(Ordering::SeqCst));
+        })
+        .unwrap();
+    }
 }
 
 /// A merge whose reads `fault` fails is counted as failed and leaves its

@@ -1715,6 +1715,24 @@ impl DB {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
 
+/// A merge thread whose sweep was dropped still holds the store. A database
+/// dropped without a close waits for it, so the store opens again once the
+/// drop returns, as it does after a merge on the sweep's worker. A drop on a
+/// pool worker may not wait: its store opens once the thread has stopped.
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DB {
+    fn drop(&mut self) {
+        if !self.merge_threads.running() || workers::on_worker() {
+            return;
+        }
+        self.merge_threads.close();
+        let ended = workers::block_on_timeout(self.merge_threads.ended(), MERGE_THREADS_STOP);
+        if ended.is_err() {
+            tracing::warn!("a DiskANN merge thread did not stop before the database was dropped");
+        }
+    }
+}
+
 /// Releases a close's ownership when its future is dropped before finishing.
 struct EndsClose<'a> {
     db: &'a DB,

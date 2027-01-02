@@ -4,7 +4,8 @@
 \* A DiskANN merge on several threads runs on a thread of its own, which holds
 \* the merge's transaction and everything of the store the transaction holds.
 \* The sweep's task only waits for it. Meanwhile the database may close, or
-\* the sweep's task may be dropped (a node shutting down aborts it).
+\* the sweep's task may be dropped (a node shutting down aborts it), and then
+\* the database itself may be dropped without a close.
 \*
 \* A close flags the database closed and closing, waits until no merge counts
 \* as running, and then closes the store, which itself waits for every open
@@ -18,12 +19,17 @@
 \*     at any of those steps;
 \*   * the merge thread: works for as long as it likes, and commits, or stops
 \*     and discards; then lets go of the store, and of its count;
-\*   * the close: flags, waits for the count, closes the store.
+\*   * the close: flags, waits for the count, closes the store;
+\*   * the drop of the database, possible only once no task waits for a merge:
+\*     flags, waits for the count, and returns. The caller may then open the
+\*     store again at once. (A drop on a pool worker waits for nothing, and
+\*     promises nothing; it is not modelled.)
 \*
-\* What must never happen: the store is closed while a merge holds anything of
-\* it (INV_ClosedHoldsNothing). What must happen: a close ends however long the
-\* merge would have run (ClosesEnd), and a merge nobody waits for stops
-\* (DroppedMergeStops).
+\* What must never happen: the store is closed, or the database's drop has
+\* returned, while a merge holds anything of it (INV_ClosedHoldsNothing,
+\* INV_DroppedHoldsNothing). What must happen: a close and a drop end however
+\* long the merge would have run (ClosesEnd, DropsEnd), and a merge nobody
+\* waits for stops (DroppedMergeStops).
 \*
 \* The guards the Rust code keeps (`rebuild_task/threads.rs`,
 \* `merge_workers.rs`, `database/mod.rs`):
@@ -32,9 +38,11 @@
 \*   * CountLast: the thread gives up its count only once it holds nothing of
 \*     the store;
 \*   * StopOnClosing: the merge stops once the database is closing;
-\*   * StopOnDrop: the merge stops once its sweep task is dropped.
+\*   * StopOnDrop: the merge stops once its sweep task is dropped;
+\*   * WaitOnDrop: the database's drop waits for the count before it returns.
 
-CONSTANTS CountFirst, WaitForThreads, CountLast, StopOnClosing, StopOnDrop
+CONSTANTS CountFirst, WaitForThreads, CountLast, StopOnClosing, StopOnDrop,
+          WaitOnDrop
 
 VARIABLES sweep,      \* "idle", "counted", "opened", "waiting", "gone"
           thread,     \* "none", "working", "finished", "ended"
@@ -43,9 +51,10 @@ VARIABLES sweep,      \* "idle", "counted", "opened", "waiting", "gone"
           holds,      \* whether the merge holds the store otherwise
           cancelled,  \* set when the waiting task is dropped
           close,      \* "open", "flagged", "waited", "closed"
+          db,         \* "live", "dropping", "dropped"
           tick        \* the merge's work
 
-vars == <<sweep, thread, counted, txn, holds, cancelled, close, tick>>
+vars == <<sweep, thread, counted, txn, holds, cancelled, close, db, tick>>
 
 Init ==
     /\ sweep = "idle"
@@ -55,15 +64,17 @@ Init ==
     /\ holds = FALSE
     /\ cancelled = FALSE
     /\ close = "open"
+    /\ db = "live"
     /\ tick = FALSE
 
-Closing == close /= "open"
+\* The database is closing, for a close or for its drop.
+Closing == close /= "open" \/ db /= "live"
 
 Count ==
     /\ sweep = IF CountFirst THEN "idle" ELSE "opened"
     /\ counted' = TRUE
     /\ sweep' = "counted"
-    /\ UNCHANGED <<thread, txn, holds, cancelled, close, tick>>
+    /\ UNCHANGED <<thread, txn, holds, cancelled, close, db, tick>>
 
 \* The database refuses a new transaction once closed.
 Open ==
@@ -76,13 +87,13 @@ Open ==
             /\ txn' = TRUE
             /\ holds' = TRUE
             /\ UNCHANGED counted
-    /\ UNCHANGED <<thread, cancelled, close, tick>>
+    /\ UNCHANGED <<thread, cancelled, close, db, tick>>
 
 Send ==
     /\ sweep = IF CountFirst THEN "opened" ELSE "counted"
     /\ sweep' = "waiting"
     /\ thread' = "working"
-    /\ UNCHANGED <<counted, txn, holds, cancelled, close, tick>>
+    /\ UNCHANGED <<counted, txn, holds, cancelled, close, db, tick>>
 
 \* The sweep's task is dropped: before the thread has the merge, the merge goes
 \* with it.
@@ -96,21 +107,21 @@ Drop ==
             /\ holds' = FALSE
             /\ UNCHANGED cancelled
     /\ sweep' = "gone"
-    /\ UNCHANGED <<thread, close, tick>>
+    /\ UNCHANGED <<thread, close, db, tick>>
 
 Stopped == cancelled \/ (StopOnClosing /\ Closing)
 
 Work ==
     /\ thread = "working"
     /\ tick' = ~tick
-    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, close>>
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, close, db>>
 
 \* The merge commits, or stops and discards: either ends the transaction.
 Commit ==
     /\ thread = "working"
     /\ thread' = "finished"
     /\ txn' = FALSE
-    /\ UNCHANGED <<sweep, counted, holds, cancelled, close, tick>>
+    /\ UNCHANGED <<sweep, counted, holds, cancelled, close, db, tick>>
 
 Stop ==
     /\ Stopped
@@ -120,56 +131,74 @@ LetGo ==
     /\ thread = "finished"
     /\ holds
     /\ holds' = FALSE
-    /\ UNCHANGED <<sweep, thread, counted, txn, cancelled, close, tick>>
+    /\ UNCHANGED <<sweep, thread, counted, txn, cancelled, close, db, tick>>
 
 Uncount ==
     /\ thread = "finished"
     /\ counted
     /\ CountLast => ~holds
     /\ counted' = FALSE
-    /\ UNCHANGED <<sweep, thread, txn, holds, cancelled, close, tick>>
+    /\ UNCHANGED <<sweep, thread, txn, holds, cancelled, close, db, tick>>
 
 End ==
     /\ thread = "finished"
     /\ ~holds
     /\ ~counted
     /\ thread' = "ended"
-    /\ UNCHANGED <<sweep, counted, txn, holds, cancelled, close, tick>>
+    /\ UNCHANGED <<sweep, counted, txn, holds, cancelled, close, db, tick>>
 
 Flag ==
     /\ close = "open"
     /\ close' = "flagged"
-    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, tick>>
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, db, tick>>
 
 Wait ==
     /\ close = "flagged"
     /\ WaitForThreads => ~counted
     /\ close' = "waited"
-    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, tick>>
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, db, tick>>
 
 CloseStore ==
     /\ close = "waited"
     /\ ~txn
     /\ close' = "closed"
-    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, tick>>
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, db, tick>>
+
+\* A merge borrows the database, so the database is dropped only once the
+\* sweep's task is gone.
+DbDrop ==
+    /\ db = "live"
+    /\ sweep = "gone"
+    /\ db' = "dropping"
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, close, tick>>
+
+DropReturns ==
+    /\ db = "dropping"
+    /\ WaitOnDrop => ~counted
+    /\ db' = "dropped"
+    /\ UNCHANGED <<sweep, thread, counted, txn, holds, cancelled, close, tick>>
 
 Next ==
     \/ Count \/ Open \/ Send \/ Drop
     \/ Work \/ Commit \/ Stop \/ LetGo \/ Uncount \/ End
-    \/ Flag \/ Wait \/ CloseStore
+    \/ Flag \/ Wait \/ CloseStore \/ DbDrop \/ DropReturns
 
 \* Nothing makes the merge end by itself: only what stops it does.
 Fairness ==
     /\ WF_vars(Count) /\ WF_vars(Open) /\ WF_vars(Send)
     /\ WF_vars(Work) /\ WF_vars(Stop)
     /\ WF_vars(LetGo) /\ WF_vars(Uncount) /\ WF_vars(End)
-    /\ WF_vars(Wait) /\ WF_vars(CloseStore)
+    /\ WF_vars(Wait) /\ WF_vars(CloseStore) /\ WF_vars(DropReturns)
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 INV_ClosedHoldsNothing == close = "closed" => ~txn /\ ~holds
 
+INV_DroppedHoldsNothing == db = "dropped" => ~txn /\ ~holds
+
 ClosesEnd == (close = "flagged") ~> (close = "closed")
+
+DropsEnd == (db = "dropping") ~> (db = "dropped")
 
 DroppedMergeStops ==
     (sweep = "gone" /\ thread = "working") ~> (thread = "ended")

@@ -151,6 +151,11 @@ mod threads {
             Running(Arc::clone(self))
         }
 
+        /// Whether a merge is counted as running.
+        pub(crate) fn running(&self) -> bool {
+            self.running.load(Ordering::SeqCst) != 0
+        }
+
         /// Tells every merge running to stop.
         pub(crate) fn close(&self) {
             self.closing.store(true, Ordering::SeqCst);

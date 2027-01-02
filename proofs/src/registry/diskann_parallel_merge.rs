@@ -24,11 +24,11 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "DiskANN merge threads",
-        name: "INV_ClosedHoldsNothing — a close closes the store only once no merge thread holds anything of it; ClosesEnd and DroppedMergeStops — a close, or a dropped sweep task, ends a merge however long it would have run",
+        name: "INV_ClosedHoldsNothing and INV_DroppedHoldsNothing — a close closes the store, and a drop of the database returns, only once no merge thread holds anything of it; ClosesEnd, DropsEnd and DroppedMergeStops — each ends a merge however long it would have run, as a dropped sweep task does",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/rebuild_task/threads.rs merge_on_threads, apply; crates/database/db/src/index/vector/merge_workers.rs MergeThreads, StopOnDrop; crates/database/db/src/database/mod.rs run_close",
-        model_ref: "MC_DiskAnnMergeThreads_Green.cfg (GREEN) / MC_DiskAnnMergeThreads_Red_NoWait.cfg, MC_DiskAnnMergeThreads_Red_CountAfterOpen.cfg, MC_DiskAnnMergeThreads_Red_UncountedEarly.cfg, MC_DiskAnnMergeThreads_Red_IgnoresClose.cfg, MC_DiskAnnMergeThreads_Red_IgnoresDrop.cfg (RED)",
+        model_ref: "MC_DiskAnnMergeThreads_Green.cfg (GREEN) / MC_DiskAnnMergeThreads_Red_NoWait.cfg, MC_DiskAnnMergeThreads_Red_CountAfterOpen.cfg, MC_DiskAnnMergeThreads_Red_UncountedEarly.cfg, MC_DiskAnnMergeThreads_Red_IgnoresClose.cfg, MC_DiskAnnMergeThreads_Red_IgnoresDrop.cfg, MC_DiskAnnMergeThreads_Red_NoDropWait.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/vector/sweep_threads.rs a_close_waits_until_no_merge_thread_holds_the_store, a_close_waits_for_a_merge_that_is_opening_its_transaction, a_dropped_sweep_stops_its_merge_threads",
+        bound_by: "crates/database/db/tests/vector/sweep_threads.rs a_close_waits_until_no_merge_thread_holds_the_store, a_close_waits_for_a_merge_that_is_opening_its_transaction, a_dropped_sweep_stops_its_merge_threads, a_database_dropped_under_a_merge_reopens_at_once",
     },
 ];
