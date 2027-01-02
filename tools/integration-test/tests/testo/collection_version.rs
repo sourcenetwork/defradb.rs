@@ -14,6 +14,7 @@ mod client_introspection {
     mod simple;
 }
 mod comment;
+mod counter_patch;
 mod crdt_byte;
 mod crdt_type;
 mod datetime_default;
