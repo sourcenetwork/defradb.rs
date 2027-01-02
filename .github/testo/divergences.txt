@@ -10,6 +10,10 @@
 # the original threshold and returns the same rows with or without an index.
 testo index::float32_range::rounded_endpoints_match_the_unindexed_filter
 
+# Go v1.2.0 reads back both Float32 list kinds but returns no rows for
+# _any, _all or _none with _gt: 1. Rust applies the same rules as for Float64.
+testo query::inline_array::float32_lists::float32_list_quantifiers_distinguish_empty_lists_null_lists_and_null_elements
+
 # Rust does not validate compared fields of other candidates when an indexed
 # upsert adds after ACP hides its raw match; Go conflicts on the crossing write.
 testo index::update_filter_candidates::acp::a_hidden_index_match_does_not_block_an_upsert_add
