@@ -121,11 +121,22 @@ fn ivfflat_carries_its_own_params() {
     );
 }
 
+#[test]
+fn explicit_diskann_accepts_cosine() {
+    let config = vector(r#"{"Algorithm":"DISKANN","Dimensions":3,"DISKANN":{},"Metric":"COSINE"}"#);
+    assert_eq!(config.algorithm, VectorAlgorithm::DiskAnn);
+    assert!(config.diskann.is_some());
+}
+
 /// Malformed JSON is a named error rather than a silently ignored flag: a
 /// dropped config would build an ordered index over the vector field.
 #[test]
 fn malformed_json_is_refused() {
     for json in [
+        r#"{"Dimensions":3,"diskann":{},"Metric":"COSINE"}"#,
+        r#"{"Dimensions":3,"DISKANN":{},"Metric":"DOT"}"#,
+        r#"{"Dimensions":3,"Algorithm":"DISKANN","Metric":"DOT"}"#,
+        r#"{"Dimensions":3,"HNSW":{"m":16}}"#,
         "not json",
         r#"{"Dimensions":"three"}"#,
         r#"{"Metric":"MANHATTAN","Dimensions":3}"#,

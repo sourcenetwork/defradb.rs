@@ -1,6 +1,7 @@
 //! Index command implementation for database index management
 
 use clap::{Args, Subcommand};
+use schema::VectorAlgorithm;
 
 use super::{validate_identifier, ClientContext};
 use crate::error::{Error, Result};
@@ -115,9 +116,36 @@ impl IndexNewArgs {
                 "expected a JSON object".to_string(),
             ));
         }
-        serde_json::from_value(value)
-            .map(Some)
-            .map_err(|err| Error::InvalidVectorIndexConfig(err.to_string()))
+        let mut unknown = None;
+        let config: schema::VectorIndexDescription = serde_ignored::deserialize(value, |path| {
+            unknown.get_or_insert_with(|| path.to_string());
+        })
+        .map_err(|err| Error::InvalidVectorIndexConfig(err.to_string()))?;
+        if let Some(path) = unknown {
+            return Err(Error::InvalidVectorIndexConfig(format!(
+                "unknown option {path}"
+            )));
+        }
+        for (present, algorithm) in [
+            (config.hnsw.is_some(), VectorAlgorithm::Hnsw),
+            (config.ivfpq.is_some(), VectorAlgorithm::IvfPq),
+            (config.ivfflat.is_some(), VectorAlgorithm::IvfFlat),
+            (config.ssg.is_some(), VectorAlgorithm::Ssg),
+            (config.diskann.is_some(), VectorAlgorithm::DiskAnn),
+        ] {
+            if present && config.algorithm != algorithm {
+                return Err(Error::InvalidVectorIndexConfig(format!(
+                    "{} parameters require Algorithm {}",
+                    algorithm.as_str(),
+                    algorithm.as_str()
+                )));
+            }
+        }
+        let errors = config.creation_errors(self.name.as_deref().unwrap_or(&self.collection));
+        if !errors.is_empty() {
+            return Err(Error::InvalidVectorIndexConfig(errors.join("; ")));
+        }
+        Ok(Some(config))
     }
 
     /// Execute the index new command
