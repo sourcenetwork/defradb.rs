@@ -263,7 +263,7 @@ pub fn build_introspection_schema(
     schema_builder = schema_builder.register(json_conflict);
     query_type = query_type.field(
         Field::new("_jsonConflicts", TypeRef::named_nn_list_nn("JsonConflict"))
-            .description("Lists, for each path of a document's Json field, the concurrent edits its winner beat.")
+            .description("Lists concurrent edits that lost conflict resolution at each path in the document's JSON field.")
             .argument(InputValue::new("collection", TypeRef::named_nn("String")))
             .argument(InputValue::new("docID", TypeRef::named_nn("ID")))
             .argument(InputValue::new("field", TypeRef::named_nn("String"))),
