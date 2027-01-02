@@ -862,7 +862,12 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   (macOS), quick benchmark and native consumer each wait on a `ci-approval`
   deployment of their own, since a fork's read-only token cannot restart them.
   Each push or label change starts a new run that waits again; an agent that
-  pushes tells its operator. Main and the queue never wait here.
+  pushes tells its operator. A manual run of CI (`gh workflow run ci.yml`) bills
+  runners too and waits on the same approval, on branches that contain this
+  workflow: a manual run uses the `ci.yml` of the branch it runs on. A manual
+  run on a PR's branch cancels that PR's run at once, even before it is
+  approved, and refusing it leaves `Merge gate` failed on the head until the PR
+  run is re-run. The nightly and the queue never wait here.
 - **`c-api:break`** marks a PR that breaks the C API (`defra.h`) on purpose: C API
   compatibility still lists every break, as warnings, and passes, in the queue too.
   Removing the label reruns CI, so the check fails again.
@@ -896,7 +901,7 @@ that, bring the PR up to date with main, run `ci:full`, then queue while
 nothing is ahead of it. The queue
 reads the passed tree only from a `Merge gate` job of a `ci.yml` pull request
 run, never from a check run another workflow or app created.
-Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`): it saves the caches pull requests restore and runs the heavy suite.
+Main runs CI once a night (07:00 UTC, or by hand with `gh workflow run ci.yml`, which waits for `ci-approval`): it saves the caches pull requests restore and runs the heavy suite.
 
 ### Stacks
 
