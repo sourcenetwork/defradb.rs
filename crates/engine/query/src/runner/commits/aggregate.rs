@@ -9,27 +9,29 @@ use super::super::commits_numeric::{
 };
 use super::super::QueryRunner;
 
-pub(super) fn is_commit_aggregate_only_selection(select: &Select) -> bool {
+// A count of a commit's own links or heads is a projection of that row,
+// even when no ordinary field (such as cid) is selected alongside it.
+pub(super) fn is_history_summary(select: &Select) -> bool {
     !select.fields.is_empty()
-        && select
-            .fields
-            .iter()
-            .all(|field| matches!(field, Requestable::Aggregate(_)))
+        && select.fields.iter().all(|field| {
+            let Requestable::Aggregate(agg) = field else {
+                return false;
+            };
+            agg.aggregate_type != AggregateType::Count
+                || !matches!(commit_aggregate_target_field(agg), Some("links" | "heads"))
+        })
+}
+
+fn commit_aggregate_target_field(agg: &Aggregate) -> Option<&str> {
+    let target = agg.targets.first()?;
+    target
+        .field_name
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| Some(target.host_name.as_str()).filter(|name| !name.is_empty()))
 }
 
 impl QueryRunner {
-    pub(super) fn commit_aggregate_target_field<'a>(&self, agg: &'a Aggregate) -> Option<&'a str> {
-        agg.targets.first().and_then(|target| {
-            target
-                .field_name
-                .as_deref()
-                .filter(|field_name| !field_name.is_empty())
-                .or_else(|| {
-                    Some(target.host_name.as_str()).filter(|host_name| !host_name.is_empty())
-                })
-        })
-    }
-
     pub(super) fn normal_value_to_commit_numeric(
         &self,
         value: &document::NormalValue,
@@ -150,19 +152,19 @@ impl QueryRunner {
                 let count = self.count_commit_aggregate_values(
                     commit,
                     group_docs,
-                    self.commit_aggregate_target_field(agg),
+                    commit_aggregate_target_field(agg),
                 );
                 JsonValue::Number(count.into())
             }
             AggregateType::Sum => {
-                let Some(field_name) = self.commit_aggregate_target_field(agg) else {
+                let Some(field_name) = commit_aggregate_target_field(agg) else {
                     return JsonValue::Number(0.into());
                 };
                 let values = self.collect_commit_numeric_values(commit, group_docs, field_name);
                 sum_commit_numeric_values(&values)
             }
             AggregateType::Average => {
-                let Some(field_name) = self.commit_aggregate_target_field(agg) else {
+                let Some(field_name) = commit_aggregate_target_field(agg) else {
                     return JsonValue::Number(0.into());
                 };
                 let values = self.collect_commit_numeric_values(commit, group_docs, field_name);
@@ -176,14 +178,14 @@ impl QueryRunner {
                     .unwrap_or_else(|| JsonValue::Number(0.into()))
             }
             AggregateType::Min => {
-                let Some(field_name) = self.commit_aggregate_target_field(agg) else {
+                let Some(field_name) = commit_aggregate_target_field(agg) else {
                     return JsonValue::Null;
                 };
                 let values = self.collect_commit_numeric_values(commit, group_docs, field_name);
                 min_commit_numeric_values(&values)
             }
             AggregateType::Max => {
-                let Some(field_name) = self.commit_aggregate_target_field(agg) else {
+                let Some(field_name) = commit_aggregate_target_field(agg) else {
                     return JsonValue::Null;
                 };
                 let values = self.collect_commit_numeric_values(commit, group_docs, field_name);

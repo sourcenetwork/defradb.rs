@@ -337,6 +337,9 @@ testo collection_version::updates::replace::branchable::col_version_update_repla
 testo net::sync::collection_version::branchable_definition::a_peer_that_only_syncs_a_branchable_definition_holds_it_branchable
 testo query::commits::branchables::simple::query_commits_branchables_with_all_fields
 testo query::commits::branchables::field_id::query_commits_branchables_with_field_name_filter
+# With an explicit empty group after an update Rust counts all three links and two heads.
+# Go v1.2.0 returns two links and no heads. Per-commit counts without a group agree.
+testo query::commits::array_counts::explicit_group_totals_include_the_update
 # Rust's indexed filter update decides on the documents its whole filter matches; Go reports a transaction conflict for a concurrent write of a document the index names and the filter rejects.
 testo index::update_filter_candidates::two_indexed_filter_updates_of_different_documents_both_commit
 testo index::update_filter_candidates::indexed_filter_updates_of_different_documents_all_commit

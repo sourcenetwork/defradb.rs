@@ -366,6 +366,8 @@ Field instantiations:
 - `MixedField.mixed_three_converge`: `[propext, Classical.choice, Quot.sound]`
 - `MixedField.mixed_not_idempotent`: `[propext, Classical.choice, Quot.sound]`
 - `MixedField.mixed_lww_component_dup_safe`: `[propext, Classical.choice, Quot.sound]`
+- `CommitArrayCounts.no_sibling`: *(no axioms)*
+- `CommitArrayCounts.array_blocks_summary`, `CommitArrayCounts.count_rows`: `[propext, Quot.sound]`
 - `DocumentMaterialization.active_age_after_delete_keeps_deleted`: *(no axioms)*
 - `DocumentMaterialization.delete_active_age_converge`: *(no axioms)*
 - `PurgeFulltext.purge_live`, `PurgeFulltext.purge_deleted`, `PurgeFulltext.purge_legacy`: `[propext]`
