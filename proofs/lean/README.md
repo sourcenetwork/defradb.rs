@@ -239,6 +239,12 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Timestamp DISTINCT (`PgDistinctInstant`): Compare projected timestamp cells by instant, preserve non-temporal fields and return the first original row.
+See `crates/database/pg-compat/src/handler/query_distinct.rs`.
+
+- `shifted`, `later`: `[propext, Quot.sound]`
+- `tuple`: *(no axioms)*
+
 Table names used for document queries (`PgTableRoute`): Reject introspection roots before a table declaration reaches the schema manager.
 See `crates/database/pg-compat/src/bridge/ddl.rs`.
 

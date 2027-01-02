@@ -16,6 +16,7 @@ mod conflict_target;
 mod create_table;
 mod create_table_access;
 mod ddl_transaction;
+mod distinct_instant;
 mod foreign_key_access;
 mod frames;
 mod grouped_join;
