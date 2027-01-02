@@ -256,9 +256,7 @@ impl QueryRunner {
                 strict_attempt,
             )
             .await?;
-        let targets = authorized.write_targets(mutation)?;
-        let collection = authorized.collection;
-        let mapping = authorized.mapping;
+        let (collection, mapping, targets) = authorized.write_targets(mutation)?;
 
         let node_kind = match mutation.mutation_type {
             MutationType::Add => "addNode",
@@ -355,8 +353,8 @@ impl QueryRunner {
                         prepared.map(|prepared| prepared.inputs.clone()),
                     );
 
-                    if let Some(doc_ids) = &targets {
-                        node = node.with_doc_ids(doc_ids.clone());
+                    if let Some(doc_ids) = targets {
+                        node = node.with_doc_ids(doc_ids);
                     }
                     if let Some(filter) = mutation
                         .filter
@@ -376,8 +374,8 @@ impl QueryRunner {
                     )
                     .with_context(self.context().into_owned());
 
-                    match &targets {
-                        Some(doc_ids) => node = node.with_doc_ids(doc_ids.clone()),
+                    match targets {
+                        Some(doc_ids) => node = node.with_doc_ids(doc_ids),
                         // Without a policy the node resolves the filter itself.
                         None => {
                             if let Some(filter) = &mutation.filter {
@@ -409,8 +407,8 @@ impl QueryRunner {
                             self.build_upsert_input_from_map(&collection, &mutation.update_input)?;
                         node = node.with_update_input(update_input);
                     }
-                    if let Some(doc_ids) = &targets {
-                        node = node.with_doc_ids(doc_ids.clone());
+                    if let Some(doc_ids) = targets {
+                        node = node.with_doc_ids(doc_ids);
                     }
                     Box::new(node)
                 }

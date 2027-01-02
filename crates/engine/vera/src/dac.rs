@@ -1135,6 +1135,7 @@ impl DocumentACP for VeraDocumentACP {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<acp::DocumentRegistration> {
+        require_canonical_object(doc_id)?;
         Ok(
             match self
                 .object_registration(policy_id, resource_name, doc_id)

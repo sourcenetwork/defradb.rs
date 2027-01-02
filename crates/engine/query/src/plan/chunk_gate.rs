@@ -255,15 +255,22 @@ impl ChunkGate {
         else {
             return Ok(None);
         };
+        // The stored link is text, and the lookup also takes a spelling or an
+        // alias of the ID; access is decided on the document it found.
         // The cut is the costly step, so a reader who may not see the parent never pays for it.
-        if let Some(acp) = &self.parent_acp {
-            if !acp.allows(parent_id).await? {
+        if self.has_parent_rules() {
+            let Some(found_id) = doc.id().map(ToString::to_string) else {
                 return Ok(None);
+            };
+            if let Some(acp) = &self.parent_acp {
+                if !acp.allows(&found_id).await? {
+                    return Ok(None);
+                }
             }
-        }
-        if let Some(app) = &self.parent_app {
-            if !app.allows(parent_id).await? {
-                return Ok(None);
+            if let Some(app) = &self.parent_app {
+                if !app.allows(&found_id).await? {
+                    return Ok(None);
+                }
             }
         }
         Ok(match &self.cuts {

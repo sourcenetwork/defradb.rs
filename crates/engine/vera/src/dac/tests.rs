@@ -846,6 +846,7 @@ async fn a_doc_id_that_is_not_canonical_is_refused() {
     let acp = VeraDocumentACP::new(Arc::new(MockProvider::new(vec![])));
     let actor = Did::new("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
 
+    let registration = acp.document_registration("policy", "users", SPELLED).await;
     let access = acp
         .check_doc_access(
             &Identity::Anonymous,
@@ -859,7 +860,11 @@ async fn a_doc_id_that_is_not_canonical_is_refused() {
         .check_named_permission(&actor, "read", "policy", "users", SPELLED)
         .await;
 
-    for refused in [access.map(|_| ()), named.map(|_| ())] {
+    for refused in [
+        registration.map(|_| ()),
+        access.map(|_| ()),
+        named.map(|_| ()),
+    ] {
         assert!(
             matches!(refused, Err(acp::Error::NonCanonicalDocId(_))),
             "{refused:?}"

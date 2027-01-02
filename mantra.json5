@@ -90,6 +90,13 @@
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
             // No testo client installs a read validator.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/json_conflicts_tests.rs" },
+            // No testo client puts a spelled DocID before the read rule: every
+            // entry point rewrites it.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/read_rule_tests.rs" },
+            // No testo client can store a chunk whose link is spelled: users
+            // cannot write chunk collections (`defra.chunk.protect`), so only a
+            // peer can.
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/chunk_access_tests.rs" },
             // No request reaches a write that skipped its check: this is the
             // refusal behind that.
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/write_targets_tests.rs" },

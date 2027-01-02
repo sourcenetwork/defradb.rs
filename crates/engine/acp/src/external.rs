@@ -1217,6 +1217,7 @@ impl DocumentACP for ExternalDocumentAcp {
         resource_name: &str,
         doc_id: &str,
     ) -> Result<crate::DocumentRegistration> {
+        require_canonical_object(doc_id)?;
         if self.owed(policy_id, resource_name, doc_id).await?.is_some() {
             return Ok(crate::DocumentRegistration::Live);
         }

@@ -768,7 +768,7 @@ A remembered query is never answered for a request that selects a collection ver
 # `defra.acp.doc_id_spelling`: A DocID is one document however it is written
 
 - **Parents:** ["defra.acp"]
-- **Scope:** "not covered: relationship calls (add, delete, list and observe, FFI included), ownership transfer, relationship projections, document owner observation and delegated-read observation naming a document by a spelling; the registration state the shared read rule reads (`DirectChecker::object_access`), which no client path brings a spelling to; a collection query whose `docID` is another spelling matches no document, as before; a `_docID` filter, a single-document save and an upsert by `filter` compare the text of `_docID`, as before"
+- **Scope:** "not covered: relationship calls (add, delete, list and observe, FFI included), ownership transfer, relationship projections, document owner observation and delegated-read observation naming a document by a spelling; a collection query whose `docID` is another spelling matches no document, as before; a `_docID` filter, a single-document save and an upsert by `filter` compare the text of `_docID`, as before"
 
 A DocID's version may be written in any multibase, and its UUID in capitals, without hyphens, in braces or after `urn:uuid:`. Every such text names the same document as the canonical DocID. The requirements below say where access is decided as that document's.
 
@@ -798,10 +798,10 @@ The document a spelled relation value names is the one access control decides ov
 # `defra.acp.doc_id_spelling.lookup`: The access-control engine refuses a spelling
 
 - **Parents:** ["defra.acp.doc_id_spelling"]
-- **Scenarios:** ["doc_id_spelling::an_access_check_refuses_a_doc_id_that_is_not_canonical", "external::unowned_tests::a_doc_id_that_is_not_canonical_is_refused", "dac::tests::a_doc_id_that_is_not_canonical_is_refused"]
-- **Scope:** "the entry points the requirements above name rewrite a DocID before a permission check, so the refusal is an `acp` crate test. Not covered: the registration state the shared read rule reads (`DirectChecker::object_access`) is not guarded, because no client path brings a spelling there"
+- **Scenarios:** ["doc_id_spelling::an_access_check_refuses_a_doc_id_that_is_not_canonical", "doc_id_spelling::the_read_rule_refuses_a_doc_id_that_is_not_canonical", "external::unowned_tests::a_doc_id_that_is_not_canonical_is_refused", "dac::tests::a_doc_id_that_is_not_canonical_is_refused", "runner::read_rule_tests::a_transaction_read_of_a_spelled_document_is_refused", "runner::read_rule_tests::a_prepared_read_of_a_spelled_document_is_refused", "runner::chunk_access::tests::a_chunk_linked_by_a_spelling_is_read_under_its_parents_access", "runner::chunk_access::tests::a_chunk_linked_by_another_doc_id_is_read_under_its_parents_access"]
+- **Scope:** "the entry points the requirements above name rewrite a DocID before the engine sees it, so the engine's refusal is proven in crate tests. The chunk case is a crate test because users cannot write chunk collections (`defra.chunk.protect`), so only a peer can store such a link. Not covered: peer block serving, key release and signature checks, which decide a chunk as before"
 
-A permission check of a document ACP engine (`check_doc_access`, `check_named_permission`) asked about a document by a DocID that is not canonical refuses with `document ID <id> is not in its canonical form`. It never answers it as a document nobody registered, which every caller may read and write.
+A document ACP engine asked about a document by a DocID that is not canonical, whether for a permission or for the registration state that decides whether anyone may read it, refuses with `document ID <id> is not in its canonical form`. It never answers it as a document nobody registered, which every caller may read and write. A query read of a chunk is decided over the parent document its link loads, by that document's DocID, however the link writes it.
 
 # `defra.acp.doc_id_spelling.truncate`: Truncate by another spelling
 
