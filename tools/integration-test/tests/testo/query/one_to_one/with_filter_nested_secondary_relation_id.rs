@@ -256,11 +256,9 @@ fn nested_secondary_relation_id_combines_with_similarity_filter() {
     );
 }
 
-#[test]
-#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
-fn secondary_relation_id_equality_distinguishes_linked_rows() {
+fn two_publishers() -> Vec<Actions> {
     let mut actions = setup();
-    let cases: [Actions; 4] = [
+    let cases: [Actions; 2] = [
         AddDoc {
             collection: "Book".into(),
             doc_map: Some(json!({"title": "Other Linked"})),
@@ -277,6 +275,73 @@ fn secondary_relation_id_equality_distinguishes_linked_rows() {
             ..Default::default()
         }
         .into(),
+    ];
+    actions.extend(cases);
+    actions
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn nested_document_id_uses_the_side_that_stores_the_link() {
+    let mut actions = two_publishers();
+    for (selection, linked) in [
+        ("title", json!({"title":"Linked"})),
+        (
+            "title publisher { name }",
+            json!({"title":"Linked","publisher":{"name":"Alice"}}),
+        ),
+    ] {
+        for (condition, matches) in [
+            (r#"publisher: {_docID: {_eq: "ID"}}"#, true),
+            (
+                r#"publisher: {_docID: {_eq: "ID"}, name: {_eq: "Alice"}}"#,
+                true,
+            ),
+            (
+                r#"publisher: {_docID: {_eq: "ID"}, name: {_eq: "Other Publisher"}}"#,
+                false,
+            ),
+            (r#"_publisherID: {_eq: "ID"}"#, true),
+        ] {
+            let (before, after) = condition.split_once("\"ID\"").unwrap();
+            actions.push(
+                Request {
+                    request: Text::concat([
+                        Text::from(format!("{{ Book(filter: {{{before}\"")),
+                        Text::reference("publisher"),
+                        Text::from(format!("\"{after}}}) {{ {selection} }} }}")),
+                    ]),
+                    expected_data: if matches {
+                        json!({"Book":[linked]})
+                    } else {
+                        json!({"Book":[]})
+                    },
+                    ..Default::default()
+                }
+                .into(),
+            );
+        }
+    }
+    actions.push(
+        Request {
+            request: Text::concat([
+                Text::from(r#"{ Publisher(filter: {book: {_docID: {_eq: ""#),
+                Text::reference("book"),
+                Text::from(r#""}}}) { name } }"#),
+            ]),
+            expected_data: json!({"Publisher":[{"name":"Alice"}]}),
+            ..Default::default()
+        }
+        .into(),
+    );
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn secondary_relation_id_equality_distinguishes_linked_rows() {
+    let mut actions = two_publishers();
+    let cases: [Actions; 2] = [
         Request {
             request: with_publisher(
                 r#"query { Book(filter: {_or: [{_publisherID: {_eq: ""#,

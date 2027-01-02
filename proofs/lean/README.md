@@ -190,6 +190,7 @@ Relation aggregate predicates (`AggregatePredicate`):
 - `AggregatePredicate.wrappers`, `joined`: `[propext, Quot.sound]`
 - `AggregatePredicate.error_stays_error`: `[propext]`
 - `AggregatePredicate.wrong_dispatch`: *(no axioms)*
+- `InverseIdFilter.inverse`, `primary`: `[propext]`; `orphan`: *(no axioms)*. A related ID can filter the parent scan only when the parent stores the link.
 
 GraphQL reply presence (`QueryEnvelope`): A CLI caller receives a real result or errors, never invented data.
 See `crates/entry-points/cli/src/commands/client/http_client/types.rs`.
