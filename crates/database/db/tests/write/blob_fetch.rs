@@ -241,6 +241,7 @@ fn without_a_supply_the_error_names_no_version() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.blob.partial.offline")]
 fn a_node_without_peers_names_the_version() {
     workers::block_on(async {
         let (db, executor) = node().await;
