@@ -11,7 +11,7 @@ use defra_core::RequestContext;
 use document::DocID;
 use tracing;
 
-use crate::document::{document_to_plan_doc, DocumentMapping};
+use crate::document::{document_to_plan_doc, document_to_plan_doc_with_status, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
 use crate::mapper::Filter;
@@ -133,9 +133,7 @@ impl DeleteNode {
 
     /// Create a Doc from a fetched document, then mark it deleted.
     fn create_deleted_doc_from_document(&self, storage_doc: &document::Document) -> Result<Doc> {
-        let mut plan_doc = document_to_plan_doc(storage_doc, &self.document_mapping)?;
-        plan_doc.mark_deleted();
-        Ok(plan_doc)
+        document_to_plan_doc_with_status(storage_doc, &self.document_mapping, true)
     }
 
     /// Create a minimal Doc for a deleted document (fallback when doc was not fetched).
@@ -271,13 +269,17 @@ impl PlanNode for DeleteNode {
             return Ok(false);
         }
 
-        self.current_doc = self.deleted_docs[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.deleted_docs[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

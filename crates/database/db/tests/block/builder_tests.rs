@@ -9,6 +9,7 @@ use defra_core::block::Block;
 use defra_core::block::CompositeDeltaPayload;
 use defra_core::block::CrdtDelta;
 use defra_core::encryption::EncryptionConfig;
+use defra_core::BlobValue;
 use document::Document;
 use document::NormalValue;
 use std::sync::Arc;
@@ -74,6 +75,72 @@ fn test_build_blocks_derives_doc_id_from_genesis_cid() {
         .unwrap();
         assert_eq!(result.doc_id, derive_doc_id(&result.cid));
         assert!(result.doc_id.starts_with("bae-"));
+    })
+    .unwrap()
+}
+
+/// A Blob document's ID follows the one rule every document's does: it names
+/// the genesis composite, so equal bytes give one ID and other bytes another.
+#[test]
+fn test_blob_doc_id_names_its_genesis_composite() {
+    workers::block_on(async {
+        async fn built(bytes: &[u8]) -> (String, String) {
+            let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+            doc.set(
+                "audio",
+                NormalValue::Blob(BlobValue::inline(bytes.to_vec())),
+            )
+            .unwrap();
+            let result = build_blocks_from_document(
+                &storage::Crdts::default(),
+                &doc,
+                &crate::common::schema::version("schema-v1"),
+                &make_test_blockstore(),
+            )
+            .await
+            .unwrap();
+            (derive_doc_id(&result.cid), result.doc_id)
+        }
+
+        let (genesis, talk) = built(b"talk.wav").await;
+        assert_eq!(talk, genesis);
+        assert_eq!(talk, built(b"talk.wav").await.1);
+        assert_ne!(talk, built(b"talk.wav ").await.1);
+    })
+    .unwrap()
+}
+
+#[test]
+fn test_blob_block_data_keeps_its_bytes() {
+    workers::block_on(async {
+        let bytes = b"talk.wav".to_vec();
+        let mut doc = Document::new(crate::common::schema::open_collection(&["audio"]));
+        doc.set("audio", NormalValue::Blob(BlobValue::inline(bytes.clone())))
+            .unwrap();
+        let blockstore = make_test_blockstore();
+        let result = build_blocks_from_document(
+            &storage::Crdts::default(),
+            &doc,
+            &crate::common::schema::version("schema-v1"),
+            &blockstore,
+        )
+        .await
+        .unwrap();
+
+        // A block carries the value whole, so a peer that receives it has the
+        // bytes and needs no other block to read them.
+        let field_bytes = blockstore
+            .get(&result.field_cids[0])
+            .await
+            .unwrap()
+            .unwrap();
+        let field_block = Block::from_dag_cbor(&field_bytes).unwrap();
+        let CrdtDelta::Lww(delta) = &field_block.delta else {
+            panic!("a Blob field is an LWW block: {:?}", field_block.delta);
+        };
+        let blob = BlobValue::from_cbor(&delta.data).unwrap();
+        assert_eq!(blob.inline_bytes(), Some(bytes.as_slice()));
+        assert_eq!(blob, BlobValue::inline(bytes));
     })
     .unwrap()
 }
@@ -365,6 +432,89 @@ impl defra_core::signing::RemoteSigner for CapturingRemoteSigner {
             defra_core::Error::RemoteSigning(format!("remote sign failed: {}", error))
         })
     }
+}
+
+struct LocalMlDsaSigner {
+    private_key: crypto::keys::ml_dsa::MlDsa65PrivateKey,
+    signs_over: Option<Vec<u8>>,
+}
+
+impl defra_core::signing::RemoteSigner for LocalMlDsaSigner {
+    fn sign_sync(
+        &self,
+        data: &[u8],
+        _authorization: Option<&defra_core::signing::SigningAuthorization>,
+    ) -> defra_core::Result<Vec<u8>> {
+        self.private_key
+            .sign(self.signs_over.as_deref().unwrap_or(data))
+            .map_err(|error| defra_core::Error::RemoteSigning(error.to_string()))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.signature.ml_dsa_verified")]
+fn remote_ml_dsa_signatures_are_verified_before_emission() {
+    workers::block_on(async {
+        let _serial = go_verifiable_gate().await;
+        defra_core::block::go_verifiable_policy::allow_non_go_verifiable_signing(true);
+
+        let seed = [41; 32];
+        let private_key = crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&seed).unwrap();
+        let public_key = private_key.public_key();
+        let public_bytes = public_key.raw_owned();
+        let public_hex = hex::encode(&public_bytes);
+        let block = Block::new(
+            CrdtDelta::Composite(CompositeDeltaPayload {
+                collection_version_id: "schema-v1".to_string(),
+                status: 1,
+                priority: 1,
+            }),
+            Vec::new(),
+            Vec::new(),
+        );
+        let signer = |signs_over| defra_core::signing::SigningConfig {
+            key_type: defra_core::signing::SigningKeyType::MlDsa65,
+            private_key_bytes: Vec::new(),
+            public_key_bytes: public_bytes.clone(),
+            public_key_hex: public_hex.clone(),
+            remote_signer: Some(Arc::new(LocalMlDsaSigner {
+                private_key: crypto::keys::ml_dsa::MlDsa65PrivateKey::from_bytes(&seed).unwrap(),
+                signs_over,
+            })),
+            signing_authorization: None,
+        };
+
+        let (_cid, sig_cbor) = compute_signature(&block, &signer(None))
+            .expect("a valid remote ML-DSA-65 signature must be emitted")
+            .expect("a composite block is signed");
+        let signature = defra_core::block::Signature::from_dag_cbor(&sig_cbor).unwrap();
+        assert_eq!(
+            signature.header.sig_type,
+            defra_core::block::SignatureType::MlDsa65
+        );
+        assert!(public_key
+            .verify(&block.to_dag_cbor().unwrap(), &signature.value)
+            .unwrap());
+
+        let error = compute_signature(&block, &signer(Some(b"different block bytes".to_vec())))
+            .expect_err("a remote signature over other bytes must be refused before emission");
+        assert!(
+            error.to_string().contains("signature verification failed"),
+            "unexpected error: {error}"
+        );
+
+        let mut unnamed = signer(None);
+        unnamed.public_key_bytes = Vec::new();
+        unnamed.public_key_hex = String::new();
+        assert!(
+            matches!(
+                compute_signature(&block, &unnamed),
+                Err(db::Error::SignatureVerification(_))
+            ),
+            "a signature nobody can check must be refused before emission"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

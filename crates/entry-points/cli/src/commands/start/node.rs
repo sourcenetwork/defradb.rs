@@ -15,7 +15,7 @@ pub(super) struct P2PTasks {
 
 /// Servers and background tasks produced by store/server initialization.
 pub(super) struct ServerSetup {
-    /// Closed last: it stops the worker pool, then closes the store.
+    /// Closed last but for the compiled queries: it stops the worker pool, then closes the store.
     pub database: Arc<db::DB>,
     pub p2p_tasks: Option<P2PTasks>,
     /// Stopped once in-flight requests have drained.
@@ -24,7 +24,10 @@ pub(super) struct ServerSetup {
     pub compiled_query_sharing: Option<edge::Service>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
+    pub compaction_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
+    /// Reclaims the tree nodes no live root names.
+    pub tree_reclaim_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub refused_create_cleanup: Option<db::Background>,
     pub txn_cleanup_task: Option<db::Background>,
@@ -53,7 +56,9 @@ pub struct Node {
     pub(super) compiled_query_sharing: Option<edge::Service>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
+    pub(super) compaction_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
+    pub(super) tree_reclaim_task: Option<db::Background>,
     #[cfg(feature = "vera")]
     pub(super) refused_create_cleanup: Option<db::Background>,
     pub(super) txn_cleanup_task: Option<db::Background>,
@@ -205,9 +210,10 @@ impl Node {
     async fn init_persistent_store_and_server(
         store: Arc<storage::DynStore>,
         config: &Config,
-        peer_seed: Option<zeroize::Zeroizing<[u8; 32]>>,
+        peer_seed: Option<defra_pinc::PeerSeeds>,
         user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
         node_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<&identity::Did>,
         se_key: Option<[u8; 32]>,
         store_backups: Arc<storage::StoreBackups>,
         pool: &workers::Pool,
@@ -226,6 +232,7 @@ impl Node {
             acp_store,
             zanzibar_store,
             node_identity,
+            hardware_owner,
             se_key,
             store_backups,
             pool,
@@ -250,12 +257,23 @@ impl Node {
     /// Create a new node, serving on the network runtime `edge`.
     #[doc(hidden)]
     pub async fn new(
+        config: Config,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        edge: edge::Edge,
+    ) -> Result<Self> {
+        Self::new_with_owner(config, user_identity, None, edge).await
+    }
+
+    pub(super) async fn new_with_owner(
         mut config: Config,
-        user_identity: Option<std::sync::Arc<identity::RawIdentity>>,
+        user_identity: Option<Arc<identity::RawIdentity>>,
+        hardware_owner: Option<identity::Did>,
         edge: edge::Edge,
     ) -> Result<Self> {
         config.discover_api_certificates();
         config.api.validate()?;
+        #[cfg(feature = "postgres")]
+        config.api.validate_pg_tls()?;
         #[cfg(feature = "vera")]
         super::server_acp::require_vera_identity_key(&config, user_identity.as_deref())?;
         // Reject invalid TLS before starting stores or background tasks.
@@ -329,6 +347,7 @@ impl Node {
                     acp_store,
                     zanzibar_store,
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
                     backups,
                     &pool,
@@ -360,6 +379,7 @@ impl Node {
                     peer_seed,
                     user_identity.clone(),
                     node_identity.clone(),
+                    hardware_owner.as_ref(),
                     se_key,
                     backups,
                     &pool,
@@ -391,7 +411,9 @@ impl Node {
             compiled_query_sharing: servers.compiled_query_sharing,
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
+            compaction_task: servers.compaction_task,
             deferred_index_task: servers.deferred_index_task,
+            tree_reclaim_task: servers.tree_reclaim_task,
             #[cfg(feature = "vera")]
             refused_create_cleanup: servers.refused_create_cleanup,
             txn_cleanup_task: servers.txn_cleanup_task,

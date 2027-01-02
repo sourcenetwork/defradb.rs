@@ -10,7 +10,8 @@ description = "DefraDB database and collection management"
 
 [features]
 default = ["native", "wasmtime-runtime", "machine-code", "car-backup"]
-native = ["acp/native"]
+native = ["acp/native", "embedding-http"]
+embedding-http = ["inputs/embedding-http"]
 # Portable block archives (CAR export, import and offline verification).
 car-backup = ["dep:car", "dep:age", "dep:nuclei", "dep:tempfile"]
 wasmtime-runtime = ["lens/wasmtime-runtime"]
@@ -86,14 +87,19 @@ datastore = { path = "../../engine/datastore" }
 schema = { path = "../../foundation/schema" }
 chunk-split = { path = "../../building-blocks/chunk-split" }
 document = { path = "../../building-blocks/document" }
+# The tree each sync query keeps of its documents.
+prolly = { path = "../../foundation/prolly" }
 query = { path = "../../engine/query" }
+views = { path = "../../database/views" }
 blockstore = { path = "../../engine/blockstore" }
 crypto = { path = "../../foundation/crypto" }
 defra-core = { path = "../../foundation/defra-core" }
+# The cut a large Blob value is stored as: its pieces and the list of them.
+pieces = { path = "../../foundation/pieces" }
 kms = { path = "../../database/kms" }
 # Remote signatures and embeddings: single-flight, waves, deadlines, retries,
 # and the embedding requests themselves.
-inputs = { path = "../../building-blocks/inputs" }
+inputs = { path = "../../building-blocks/inputs", default-features = false }
 # The network runtime those round trips run on.
 edge = { path = "../../foundation/edge" }
 identity = { path = "../../building-blocks/identity" }

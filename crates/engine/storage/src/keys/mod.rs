@@ -45,8 +45,10 @@ pub mod document;
 pub mod encstore;
 pub mod headstore;
 pub mod peerstore;
+pub mod sync_query;
 pub mod systemstore;
 pub mod utils;
+pub mod view;
 pub mod view_acp_cleanup;
 
 // Re-export commonly used types
@@ -78,10 +80,13 @@ pub use peerstore::{
 pub use systemstore::{
     CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey, CollectionVersionKey,
     FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey, P2PCollectionKey, P2PDocumentKey,
-    P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, StoredCrdtTypeKey,
+    P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, PieceOwnerKey, StoredCrdtTypeKey,
     ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
+pub use view::{
+    ViewEntryCountKey, ViewGroupHeadKey, ViewPositionKey, ViewStagingKey, ViewTreeRootKey,
+};
 
 #[cfg(test)]
 mod tests {
@@ -101,7 +106,7 @@ mod tests {
         let _: Box<dyn Key> = Box::new(PrimaryDataStoreKey::new(1, 42));
         let _: Box<dyn Key> = Box::new(IndexDataStoreKey::new(1, 2, vec![]));
         let _: Box<dyn Key> = Box::new(DatastoreSE::new("col", "idx", vec![], "doc"));
-        let _: Box<dyn Key> = Box::new(ViewCacheKey::new(1, 5));
+        let _: Box<dyn Key> = Box::new(ViewCacheKey::new(1, 0, 5));
         let _: Box<dyn Key> = Box::new(CRDTValueKey::new("schema", b"doc".to_vec(), "field"));
         let _: Box<dyn Key> = Box::new(CRDTPriorityKey::new("schema", b"doc".to_vec(), "field"));
         let _: Box<dyn Key> = Box::new(CRDTNoncePrefix::new("schema", b"doc".to_vec(), "field"));
@@ -154,7 +159,7 @@ mod tests {
         let _d2 = PrimaryDataStoreKey::new(1, 42);
         let _d3 = IndexDataStoreKey::new(1, 2, vec![]);
         let _d4 = DatastoreSE::new("c", "i", vec![], "d");
-        let _d5 = ViewCacheKey::new(1, 5);
+        let _d5 = ViewCacheKey::new(1, 0, 5);
         let _d6 = CRDTValueKey::new("s", b"d".to_vec(), "f");
         let _d7 = CRDTPriorityKey::new("s", b"d".to_vec(), "f");
         let _d8 = CRDTNoncePrefix::new("s", b"d".to_vec(), "f");

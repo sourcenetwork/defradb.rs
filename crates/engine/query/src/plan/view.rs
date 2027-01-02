@@ -9,6 +9,7 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::Result;
+use crate::plan::row_key::RowKeys;
 use crate::planner::{Doc, PlanNode};
 
 /// ViewNode wraps a source plan node and converts documents between mappings.
@@ -20,6 +21,9 @@ pub struct ViewNode {
     source_mapping: DocumentMapping,
     target_mapping: DocumentMapping,
     current_doc: Doc,
+    /// Gives each row its row key; `None` when a lens already has, or none
+    /// is wanted.
+    row_keys: Option<RowKeys>,
 }
 
 impl ViewNode {
@@ -33,7 +37,14 @@ impl ViewNode {
             source_mapping,
             target_mapping,
             current_doc: Doc::default(),
+            row_keys: None,
         }
+    }
+
+    /// Gives each row its row key.
+    pub(crate) fn with_row_keys(mut self, keys: RowKeys) -> Self {
+        self.row_keys = Some(keys);
+        self
     }
 }
 
@@ -75,23 +86,46 @@ fn convert_between_maps(src_map: &DocumentMapping, dst_map: &DocumentMapping, sr
         }
     }
 
+    for (field, refusal) in src.refused() {
+        if let Some(index) = answered_at(src_map, dst_map, field) {
+            dst.refuse(index, [refusal.clone()]);
+        }
+    }
     dst
+}
+
+/// Where `dst_map` has the value that `src_map` has at `index`.
+fn answered_at(
+    src_map: &DocumentMapping,
+    dst_map: &DocumentMapping,
+    index: usize,
+) -> Option<usize> {
+    let render_key = src_map.render_keys.iter().rfind(|key| key.index == index);
+    let name = match render_key {
+        Some(render_key) => render_key.key.as_str(),
+        None => src_map.try_find_name_from_index(index)?,
+    };
+    dst_map.first_index_of_name(name)
 }
 
 /// Build a rename map from source field name → target render key name.
 ///
 /// The child mapping stores both the underlying field name (in indexes_by_name)
 /// and the render key name (which may be an alias). For example, a field with
-/// `fullName: name` has underlying name "name" and render key "fullName".
+/// `fullName: name` has underlying name "name" and render key "fullName". A
+/// source object may key the value by either name, so both map to the render
+/// key; a render key is never displaced by another field's underlying name.
 fn build_field_rename_map(child_mapping: &DocumentMapping) -> RapidHashMap<String, String> {
     let mut rename_map = RapidHashMap::new();
     for rk in &child_mapping.render_keys {
-        // Find the underlying field name for this render key's index
+        rename_map.insert(rk.key.clone(), rk.key.clone());
+    }
+    for rk in &child_mapping.render_keys {
         for (name, indexes) in child_mapping.indexes_by_name_iter() {
             if indexes.contains(&rk.index) {
-                // Map source field name → render key (output) name
-                rename_map.insert(name.to_string(), rk.key.clone());
-                break;
+                rename_map
+                    .entry(name.to_string())
+                    .or_insert_with(|| rk.key.clone());
             }
         }
     }
@@ -142,6 +176,9 @@ fn filter_json_object(
             let mut filtered = serde_json::Map::new();
             for (key, val) in obj {
                 if let Some(output_name) = rename_map.get(key.as_str()) {
+                    if key != output_name && obj.contains_key(output_name) {
+                        continue;
+                    }
                     // Check for deeper nested child mappings
                     if let Some(field_index) =
                         child_mapping.try_find_index_from_render_key(output_name)
@@ -167,6 +204,9 @@ impl PlanNode for ViewNode {
     }
 
     async fn start(&mut self) -> Result<()> {
+        if let Some(keys) = &mut self.row_keys {
+            keys.restart();
+        }
         self.source.start().await
     }
 
@@ -178,12 +218,26 @@ impl PlanNode for ViewNode {
                 &self.target_mapping,
                 self.source.value(),
             );
+            let key = match &mut self.row_keys {
+                Some(keys) => {
+                    let group = keys.group_of(self.source.value())?;
+                    Some(keys.next_key(Some(group)))
+                }
+                None => self.source.value().row_key().cloned(),
+            };
+            if let Some(key) = key {
+                self.current_doc.set_row_key(key);
+            }
         }
         Ok(has_next)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -232,5 +286,42 @@ impl PlanNode for ViewNode {
         } else {
             serde_json::json!({ "selectTopNode": child_explain })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn aliased_title_mapping() -> DocumentMapping {
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "display");
+        mapping.add(0, "title");
+        mapping.add_render_key(0, "display");
+        mapping
+    }
+
+    #[test]
+    fn nested_value_keyed_by_underlying_name_is_renamed() {
+        let mapping = aliased_title_mapping();
+        let filtered = filter_json_object(
+            &json!({ "title": "A" }),
+            &build_field_rename_map(&mapping),
+            &mapping,
+        );
+        assert_eq!(filtered, json!({ "display": "A" }));
+    }
+
+    #[test]
+    fn nested_value_keyed_by_render_key_wins() {
+        let mapping = aliased_title_mapping();
+        let filtered = filter_json_object(
+            &json!({ "title": "old", "display": "A" }),
+            &build_field_rename_map(&mapping),
+            &mapping,
+        );
+        assert_eq!(filtered, json!({ "display": "A" }));
     }
 }

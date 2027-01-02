@@ -43,6 +43,10 @@ fn test_api_config_defaults() {
         config.compiled_query_cache_bytes,
         db::compiled_queries::DEFAULT_CACHE_BYTES
     );
+    assert_eq!(
+        config.query_max_blob_response_bytes,
+        query::DEFAULT_MAX_BLOB_RESPONSE_BYTES
+    );
 }
 
 #[test]
@@ -72,6 +76,13 @@ fn test_api_config_reads_query_max_join_rows_from_yaml() {
     let config: ApiConfig =
         serde_saphyr::from_str("query_max_join_rows: 5000\n").expect("api config loads");
     assert_eq!(config.query_max_join_rows, 5000);
+}
+
+#[test]
+fn test_api_config_reads_query_max_blob_response_bytes_from_yaml() {
+    let config: ApiConfig =
+        serde_saphyr::from_str("query_max_blob_response_bytes: 4096\n").expect("api config loads");
+    assert_eq!(config.query_max_blob_response_bytes, 4096);
 }
 
 #[test]
@@ -159,6 +170,60 @@ fn test_api_config_validate_complete_tls() {
         ..Default::default()
     };
     assert!(config.validate().is_ok());
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn test_api_config_require_postgres_tls_needs_certificates() {
+    let config = ApiConfig {
+        pg_require_tls: true,
+        ..Default::default()
+    };
+    assert!(config.validate().is_ok());
+    let result = config.validate_pg_tls();
+    assert!(matches!(
+        result,
+        Err(Error::InvalidConfig(message))
+            if message.contains("api.pg_require_tls") && message.contains("api.pubkey_path")
+    ));
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn pg_require_tls_in_config_file_is_checked_on_the_effective_start_config() {
+    use clap::Parser;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.yaml"),
+        "api:\n  pg_require_tls: true\n",
+    )
+    .unwrap();
+    let effective = |flags: &[&str]| {
+        let mut argv = vec![
+            "defradb",
+            "--rootdir",
+            root.path().to_str().unwrap(),
+            "start",
+        ];
+        argv.extend_from_slice(flags);
+        let cli = cli::cli::Cli::try_parse_from(argv).unwrap();
+        let mut config =
+            cli::config::Config::load(&cli).expect("start flags or certs/ may still supply TLS");
+        let cli::cli::Command::Start(args) = cli.command else {
+            panic!("expected start command");
+        };
+        args.apply_to_config(&mut config).unwrap();
+        config
+    };
+
+    assert!(effective(&[]).api.validate_pg_tls().is_err());
+    assert!(effective(&["--pg-require-tls=false"])
+        .api
+        .validate_pg_tls()
+        .is_ok());
+    let with_certificates = effective(&["--pubkeypath=server.crt", "--privkeypath=server.key"]);
+    assert!(with_certificates.api.pg_require_tls);
+    assert!(with_certificates.api.validate_pg_tls().is_ok());
 }
 
 #[test]

@@ -33,7 +33,6 @@ fn materialized(name: &str) -> CollectionVersion {
     view
 }
 
-/// A database holding `Orders` and the materialized view `name` over it.
 async fn open() -> Arc<db::DB> {
     Arc::new(
         db::DB::open(storage::RegolithStore::in_memory().unwrap())
@@ -42,6 +41,7 @@ async fn open() -> Arc<db::DB> {
     )
 }
 
+/// A database holding `Orders` and the materialized view `name` over it.
 async fn with_view(name: &str) -> Arc<db::DB> {
     let db = open().await;
     db.add_collection(&defra_core::RequestContext::ambient(), ORDERS_SDL)
@@ -69,7 +69,7 @@ fn only_materialized_views_are_refreshable() {
     );
 
     let mut unmaterialized = materialized("OrdersView");
-    unmaterialized.is_materialized = false;
+    unmaterialized.view_storage = schema::ViewStorage::OnDemand;
     assert!(
         !is_refreshable_view(&unmaterialized),
         "an unmaterialized view has no cache to rebuild"
@@ -166,9 +166,9 @@ fn get_inactive_is_allowed_when_no_inactive_view_is_selected() {
     .unwrap()
 }
 
-/// Refusing beats corrupting. `build_view_cache` resolves against the active
-/// schemas and matches by name, so refreshing an actually inactive version
-/// would clear the shared cache and rebuild it from the active definition.
+/// Refusing beats corrupting. A build resolves the view's active definition
+/// when it starts (`DB::run_view_builds`), so refreshing an inactive version
+/// would rebuild the view from another definition than the one asked for.
 #[test]
 fn refreshing_a_selected_inactive_view_is_refused() {
     workers::block_on(async {
@@ -344,6 +344,250 @@ fn a_view_collection_with_an_index_one_insert_outgrows_is_refused_whoever_create
             .unwrap_err();
         assert!(error.to_string().contains("lower R or m"), "{error}");
         assert!(db.get_collection("Embedded").unwrap().is_none());
+    })
+    .unwrap();
+}
+
+/// The batch switches together or not at all, so the view whose own build was
+/// fine must not stay marked as building once another one's failed: nothing
+/// runs that build any more, and the node would never start another by itself.
+#[test]
+#[mantra_macros::req_test("defra.view.generation.failed_build")]
+fn a_failed_build_leaves_no_view_of_its_batch_building() {
+    workers::block_on(async {
+        let db = with_view("OrdersView").await;
+        // The node holds the view's source, so it builds the view itself, and
+        // only the build reads the query's fields.
+        let mut broken = materialized("BrokenView");
+        broken.query = Some(QuerySource::new(serde_json::json!({ "Name": "Orders" })));
+        db.create_view_collections_as(
+            &defra_core::RequestContext::ambient(),
+            vec![broken],
+            None,
+            None,
+        )
+        .await
+        .expect("store the broken view");
+
+        let error = db
+            .refresh_views(CollectionSelector::all())
+            .await
+            .expect_err("a view whose query has no fields cannot be built");
+        assert!(error.to_string().contains("missing 'Fields'"), "{error}");
+
+        let txn = db.new_txn(true).await.unwrap();
+        for name in ["OrdersView", "BrokenView"] {
+            let view = db.get_collection(name).unwrap().unwrap();
+            let record =
+                views::generation::read_record(&txn.headstore().unwrap(), view.resolved_root_id())
+                    .await
+                    .unwrap();
+            assert_eq!(record.building, None, "{name} is left building");
+            assert_eq!(record.serving, None, "{name} switched without its batch");
+        }
+    })
+    .unwrap()
+}
+
+/// Every name in a view's source query is a GraphQL name, however the query
+/// arrives: a patch that replaces it with one that names otherwise is refused
+/// whole, and the view keeps the query it had.
+#[test]
+#[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+fn a_patch_gives_a_view_a_source_query_of_names_only() {
+    workers::block_on(async {
+        let db = with_view("Totals").await;
+        let context = defra_core::RequestContext::ambient();
+        let before = db
+            .get_collection("Totals")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .query
+            .clone();
+        let replace = |inner: serde_json::Value| {
+            serde_json::json!([{
+                "op": "replace",
+                "path": "/Totals/Query/Query",
+                "value": {
+                    "Name": "Orders",
+                    "Fields": [
+                        {"Name": "total", "Alias": null},
+                        {"Name": "lines", "Alias": null, "Fields": [inner]},
+                    ],
+                },
+            }])
+            .to_string()
+        };
+
+        for bad in ["x } other: Orders { total", "a b", ""] {
+            let error = db
+                .patch_collection(
+                    &context,
+                    &replace(serde_json::json!({"Name": "total", "Alias": bad})),
+                    None,
+                )
+                .await
+                .expect_err(bad);
+            assert!(
+                error.to_string().contains(&schema::name_refusal(bad)),
+                "{bad:?}: {error}"
+            );
+            assert_eq!(
+                db.get_collection("Totals").unwrap().unwrap().schema().query,
+                before
+            );
+        }
+        let nested = serde_json::json!({"Name": "total", "Alias": "amount"});
+        db.patch_collection(&context, &replace(nested), None)
+            .await
+            .unwrap();
+        assert_ne!(
+            db.get_collection("Totals").unwrap().unwrap().schema().query,
+            before
+        );
+    })
+    .unwrap();
+}
+
+/// A patch that changes only what an in-place update may change (here, that
+/// the view is active) is stored under the version it patches, and its source
+/// query holds names only, as one a patch stores as a new version does.
+#[test]
+#[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+fn a_patch_that_updates_a_view_in_place_gives_it_a_source_query_of_names_only() {
+    workers::block_on(async {
+        let db = with_view("Totals").await;
+        let context = defra_core::RequestContext::ambient();
+        let before = db.get_collection("Totals").unwrap().unwrap();
+        let patch = |alias: &str| {
+            serde_json::json!([
+                {
+                    "op": "replace",
+                    "path": "/Totals/Query/Query",
+                    "value": {
+                        "Name": "Orders",
+                        "Fields": [{"Name": "total", "Alias": alias}],
+                    },
+                },
+                {"op": "replace", "path": "/Totals/IsActive", "value": true},
+            ])
+            .to_string()
+        };
+
+        for bad in ["x } other: Orders { total", "a b", ""] {
+            let error = db
+                .patch_collection(&context, &patch(bad), None)
+                .await
+                .expect_err(bad);
+            assert!(
+                error.to_string().contains(&schema::name_refusal(bad)),
+                "{bad:?}: {error}"
+            );
+            assert_eq!(
+                db.get_collection("Totals").unwrap().unwrap().schema().query,
+                before.schema().query,
+                "{bad:?}"
+            );
+        }
+        db.patch_collection(&context, &patch("amount"), None)
+            .await
+            .unwrap();
+        let after = db.get_collection("Totals").unwrap().unwrap();
+        assert_eq!(
+            after.schema().version_id,
+            before.schema().version_id,
+            "it was updated in place"
+        );
+        assert_ne!(after.schema().query, before.schema().query);
+    })
+    .unwrap();
+}
+
+/// A version a patch adds under an ID a stored block has is stored as given,
+/// so its names are checked as those of any version are.
+#[test]
+#[mantra_macros::req_test("go.collection_version.patch.add_field.validation")]
+fn a_version_added_to_a_collection_is_stored_under_names_only() {
+    workers::block_on(async {
+        let db = with_view("Totals").await;
+        let context = defra_core::RequestContext::ambient();
+        let view = db
+            .get_collection("Totals")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .clone();
+        let block = schema::generate_collection_block_full(
+            None,
+            &[],
+            2,
+            &[view.version_id.parse().unwrap()],
+        )
+        .unwrap();
+        let txn = db.new_txn(false).await.unwrap();
+        txn.blockstore()
+            .unwrap()
+            .set(&block.cid.to_bytes(), &block.bytes)
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let bad = "x } other: Orders { total";
+        let hostile_query = |alias: &str| {
+            let mut added = view.clone();
+            added.query = Some(QuerySource::new(serde_json::json!({
+                "Name": "Orders",
+                "Fields": [{"Name": "total", "Alias": alias}],
+            })));
+            added
+        };
+        let hostile_name = |name: &str| {
+            let mut added = view.clone();
+            added.name = name.to_string();
+            added
+        };
+        let hostile_field = |name: &str| {
+            let mut added = view.clone();
+            added.fields.push(schema::FieldDescription::new(
+                "bafyfield",
+                name,
+                schema::FieldKind::Scalar(schema::ScalarKind::Int),
+                schema::CType::LwwRegister,
+            ));
+            added
+        };
+        for mut added in [hostile_query(bad), hostile_name(bad), hostile_field(bad)] {
+            added.version_id = block.cid.to_string();
+            // The version it adds to is deactivated in the same patch, so the
+            // added one is the collection's active version.
+            let patch = serde_json::json!([
+                {"op": "replace", "path": "/Totals/IsActive", "value": false},
+                {
+                    "op": "add",
+                    "path": format!("/{}", block.cid),
+                    "value": serde_json::to_value(&added).unwrap(),
+                },
+            ])
+            .to_string();
+            let error = db
+                .patch_collection(&context, &patch, None)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(&schema::name_refusal(bad)),
+                "{error}"
+            );
+            assert_eq!(
+                db.get_collection("Totals")
+                    .unwrap()
+                    .unwrap()
+                    .schema()
+                    .version_id,
+                view.version_id,
+                "nothing was stored"
+            );
+        }
     })
     .unwrap();
 }

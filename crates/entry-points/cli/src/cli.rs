@@ -19,12 +19,25 @@ pub(crate) fn bool_value_parser() -> clap::builder::BoolishValueParser {
     clap::builder::BoolishValueParser::new()
 }
 
+// Clap already prefers the innermost explicit global to its parent’s value.
+// Apply the same last-value rule to repeats at a single command level.
+fn global_precedence(arg: clap::Arg) -> clap::Arg {
+    if arg.is_global_set() && matches!(arg.get_action(), clap::ArgAction::Set) {
+        let id = arg.get_id().clone();
+        arg.overrides_with(id)
+    } else {
+        arg
+    }
+}
+
 /// DefraDB Edge Database
 ///
 /// DefraDB is the edge database to power the user-centric future.
 /// Start a DefraDB node, interact with a local or remote node, and much more.
+/// For a single-value global option, the last explicit value wins, even across subcommands.
 #[derive(Parser, Debug)]
 #[command(name = "defradb")]
+#[command(mut_args = global_precedence)]
 #[command(version, about, long_about = None)]
 pub struct Cli {
     /// Directory for persistent data (default: $HOME/.defradb)
@@ -59,7 +72,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_NO_LOG_COLOR", num_args = 0..=1, require_equals = true, default_missing_value = "true", value_parser = bool_value_parser())]
     pub no_log_color: Option<bool>,
 
-    /// URL of HTTP endpoint to listen on or connect to
+    /// Endpoint URL or socket address for client commands; socket address for every other command
     #[arg(long, global = true, env = "DEFRA_API_ADDRESS")]
     pub url: Option<String>,
 
@@ -67,7 +80,7 @@ pub struct Cli {
     #[arg(long, global = true, env = "DEFRA_KEYRING_NAMESPACE")]
     pub keyring_namespace: Option<String>,
 
-    /// Keyring backend to use. Options are file or system
+    /// Keyring backend to use (file, system, systemd-creds, or yubikey)
     #[arg(long, global = true, env = "DEFRA_KEYRING_BACKEND")]
     pub keyring_backend: Option<String>,
 
@@ -234,6 +247,13 @@ impl Cli {
             Command::Keyring(args) => args.execute(config),
             Command::Client(args) => args.execute(config, self.url, edge).await,
             Command::Backup(args) => args.execute(&config, &edge).await,
+            Command::Identity(args)
+                if config.keyring.backend == crate::config::KeyringBackend::YubiKey =>
+            {
+                edge.spawn_blocking(move || args.execute(config))
+                    .await
+                    .map_err(|error| crate::error::Error::Keyring(error.to_string()))?
+            }
             Command::Identity(args) => args.execute(config),
             Command::Sdl(args) => args.execute(),
             Command::ServerDump(args) => args.execute(&config).await,

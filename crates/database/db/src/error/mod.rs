@@ -4,6 +4,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] crypto::Error),
     #[error(
         "compiled query cache size must be at least {} bytes; turn compiled queries off instead",
         crate::compiled_queries::MIN_CACHE_BYTES
@@ -39,6 +41,8 @@ pub enum Error {
     ReplayPush(#[from] crate::merge::push_docs_replay::ReplayPushSendError),
     #[error(transparent)]
     AddCollection(#[from] crate::AddCollectionError),
+    #[error(transparent)]
+    SyncQuery(crate::sync_query::Error),
     #[error(transparent)]
     Backup(#[from] crate::backup::BackupError),
     #[error(transparent)]
@@ -295,6 +299,12 @@ pub enum Error {
     #[error("serialization error: {0}")]
     Serialization(String),
 
+    #[error("vector index: {operation}: {source}")]
+    VectorEpochJson {
+        operation: &'static str,
+        source: serde_json::Error,
+    },
+
     #[error("{context}: {source}")]
     CollectionSchemaJson {
         context: String,
@@ -381,9 +391,21 @@ pub enum Error {
         source: chunk_split::Error,
     },
 
+    /// A `@chunk` cutter returned a chunk whose hash is not its text's.
+    #[error("@chunk cutter for {field} returned a chunk whose hash {hash} is not its text's")]
+    CutterMisreportedHash { field: String, hash: String },
+
     /// A view names a lens transform CID with no committed lens config.
     #[error("lens CID not found: {0}")]
     ViewTransformMissing(String),
+
+    /// A build or a switch of a view was abandoned, with why.
+    #[error(transparent)]
+    ViewAbandoned(Box<views::Error>),
+
+    /// A view's lens declares a scope this node refuses.
+    #[error(transparent)]
+    ViewLensScope(lens::Error),
 
     #[error("refresh materialized views error: {0}")]
     ViewBuild(#[source] Box<Error>),
@@ -394,10 +416,6 @@ pub enum Error {
     #[doc(hidden)]
     #[error("view collection requires external ACP registration")]
     ViewCollectionAcpInput(crate::txn::ViewAcpRegistrationInput),
-
-    #[doc(hidden)]
-    #[error("view collection requires refresh action registration")]
-    ViewRefreshActionInput(Vec<String>),
 
     #[doc(hidden)]
     #[error("view ACP cleanup is in progress; retry the transaction after cleanup completes")]
@@ -428,6 +446,25 @@ impl From<crate::DacPolicyError> for Error {
         match error {
             crate::DacPolicyError::Db(source) => source,
             source => Self::DacPolicy(Box::new(source)),
+        }
+    }
+}
+
+/// A storage failure a sync query reports is the database's own storage
+/// failure, so the classifiers that read `Storage` and `Datastore` (conflict,
+/// retry, full disk, may-have-committed) see it.
+impl From<crate::sync_query::Error> for Error {
+    fn from(error: crate::sync_query::Error) -> Self {
+        match error {
+            crate::sync_query::Error::Storage(source) => Self::Storage(source),
+            crate::sync_query::Error::Datastore(source) => Self::from(source),
+            crate::sync_query::Error::Owed(crate::owed::Error::Storage(source)) => {
+                Self::Storage(source)
+            }
+            crate::sync_query::Error::Owed(crate::owed::Error::Datastore(source)) => {
+                Self::from(source)
+            }
+            source => Self::SyncQuery(source),
         }
     }
 }
@@ -823,3 +860,15 @@ impl From<crate::merge::MergeError> for Error {
 #[cfg(test)]
 #[path = "../../tests/error/query_boundary.rs"]
 mod query_boundary_tests;
+
+impl From<views::Error> for Error {
+    fn from(error: views::Error) -> Self {
+        match error {
+            views::Error::Datastore(source) => Self::Datastore(source),
+            views::Error::Storage(source) => Self::Storage(source),
+            views::Error::LensScope(source) => Self::ViewLensScope(source),
+            abandoned @ views::Error::Abandoned { .. } => Self::ViewAbandoned(Box::new(abandoned)),
+            other => Self::Other(other.to_string()),
+        }
+    }
+}

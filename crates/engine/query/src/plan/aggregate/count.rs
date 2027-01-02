@@ -2,9 +2,9 @@
 
 use serde_json::Value as JsonValue;
 
-use crate::mapper::Filter;
+use crate::mapper::{Filter, GroupBy};
 
-use super::AggregateOp;
+use super::{distinct_group_count, AggregateOp};
 
 /// Source metadata for COUNT explain output.
 #[derive(Debug, Clone)]
@@ -39,8 +39,21 @@ impl AggregateOp for CountOp {
         acc.count += 1;
     }
 
-    fn accumulate_from_group(acc: &mut Self::Accumulator, items: &[JsonValue], _field_name: &str) {
-        acc.count = items.len() as i64;
+    fn accumulate_from_group<'a, I>(
+        acc: &mut Self::Accumulator,
+        items: I,
+        _field_name: &str,
+        group_by: Option<&GroupBy>,
+    ) where
+        I: IntoIterator<Item = &'a JsonValue>,
+    {
+        acc.count = match group_by {
+            Some(group_by) => {
+                let items = items.into_iter().collect::<Vec<_>>();
+                distinct_group_count(&items, group_by)
+            }
+            None => items.into_iter().count() as i64,
+        };
     }
 
     fn finalize(acc: &Self::Accumulator) -> JsonValue {

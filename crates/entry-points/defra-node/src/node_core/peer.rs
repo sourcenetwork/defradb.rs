@@ -218,7 +218,7 @@ impl NodeCore<'_> {
         F: std::future::Future<Output = defra_p2p_adapter::Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(network) = &self.node.network else {
+        let Some(network) = &self.node.state().network else {
             return Ok(work.await?);
         };
         Ok(network.edge().spawn(work).await??)

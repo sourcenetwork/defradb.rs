@@ -1,30 +1,39 @@
 //! GraphQL introspection support.
 //!
-//! This module provides introspection query execution using async-graphql.
-//! Introspection queries (__schema, __type) are executed against a dynamically
-//! generated schema based on the current collections.
+//! This module provides native GraphQL introspection query execution.
+//! Introspection queries (__schema, __type, __typename) are executed against a
+//! dynamically generated schema based on the current collections.
 
 mod aggregates;
+mod builtins;
 pub(crate) mod cache;
 mod collection;
 mod commits;
 mod descriptions;
+mod eval;
+mod executor;
 mod input_types;
 mod mutations;
 mod operators;
+pub(crate) mod schema_builder;
+pub(crate) mod schema_model;
 
-use async_graphql::{dynamic::*, Value as GqlValue};
-use rapidhash::RapidHashMap;
-use schema::{CollectionVersion, FieldDescription};
+use rapidhash::{RapidHashMap, RapidHashSet};
+use schema::{CollectionVersion, FieldDescription, FieldKind};
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::error::{QueryError, Result};
+use crate::error::Result;
 
 use descriptions as d;
+pub(crate) use schema_builder::IntrospectionSchema;
+use schema_model::{
+    FieldDef as Field, InputValueDef as InputValue, ObjectDef as Object, ScalarDef as Scalar,
+    TypeRef,
+};
 
 use aggregates::{build_aggregate_types_for_collection, build_numeric_fields_enum};
-use collection::{build_collection_type, build_commit_type};
+use collection::{build_blob_type, build_collection_type, build_commit_type};
 use commits::{
     build_commit_count_field_arg, build_commit_fields_enum, build_commit_numeric_field_arg,
     build_commit_status_enum, build_commits_field_name_filter_arg, build_commits_filter_arg,
@@ -36,17 +45,18 @@ use input_types::{
 };
 use mutations::{build_explain_enum, build_mutation_type, build_ordering_enum};
 use operators::{
-    build_bool_filter_arg, build_bool_list_operator_block, build_bool_operator_block,
-    build_datetime_operator_block, build_float32_filter_arg, build_float32_list_operator_block,
-    build_float32_operator_block, build_float64_filter_arg, build_float64_list_operator_block,
-    build_float64_operator_block, build_float_operator_block, build_id_operator_block,
-    build_int_filter_arg, build_int_list_operator_block, build_int_operator_block,
-    build_not_null_bool_filter_arg, build_not_null_bool_list_operator_block,
-    build_not_null_float32_filter_arg, build_not_null_float32_list_operator_block,
-    build_not_null_float64_filter_arg, build_not_null_float64_list_operator_block,
-    build_not_null_int_filter_arg, build_not_null_int_list_operator_block,
-    build_not_null_string_filter_arg, build_not_null_string_list_operator_block,
-    build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
+    build_blob_identity, build_blob_operator_block, build_bool_filter_arg,
+    build_bool_list_operator_block, build_bool_operator_block, build_datetime_operator_block,
+    build_float32_filter_arg, build_float32_list_operator_block, build_float32_operator_block,
+    build_float64_filter_arg, build_float64_list_operator_block, build_float64_operator_block,
+    build_float_operator_block, build_id_operator_block, build_int_filter_arg,
+    build_int_list_operator_block, build_int_operator_block, build_not_null_bool_filter_arg,
+    build_not_null_bool_list_operator_block, build_not_null_float32_filter_arg,
+    build_not_null_float32_list_operator_block, build_not_null_float64_filter_arg,
+    build_not_null_float64_list_operator_block, build_not_null_int_filter_arg,
+    build_not_null_int_list_operator_block, build_not_null_string_filter_arg,
+    build_not_null_string_list_operator_block, build_string_filter_arg,
+    build_string_list_operator_block, build_string_operator_block,
 };
 
 /// The fields a `SIMILARITY` on `collection` may target: its own, and the
@@ -67,10 +77,42 @@ fn similarity_targets<'a>(
     targets
 }
 
-/// Build an async-graphql schema from collections for introspection.
+/// `collection` as the schema shows it: without each relation field whose
+/// target is not one of `names`, the types the schema has. One field naming a
+/// type the schema lacks would fail it for every collection
+/// (`defra.view.sync.view_only.embedded_types.unlisted`).
+fn listed_fields(
+    collection: &Arc<CollectionVersion>,
+    id_to_name: &RapidHashMap<String, String>,
+    names: &RapidHashSet<&str>,
+) -> Arc<CollectionVersion> {
+    let is_listed = |field: &FieldDescription| match &field.kind {
+        FieldKind::Named { name, .. } => names.contains(name.as_str()),
+        kind => collection::relation_target(kind, id_to_name, &collection.name)
+            .is_none_or(|(target, _)| names.contains(target.as_str())),
+    };
+    if collection.fields.iter().all(is_listed) {
+        return Arc::clone(collection);
+    }
+    let mut listed = CollectionVersion::clone(collection);
+    listed.fields.retain(|field| {
+        let keep = is_listed(field);
+        if !keep {
+            tracing::warn!(
+                collection_name = %collection.name,
+                field_name = %field.name,
+                "Field left out of the GraphQL schema: this node does not list its type"
+            );
+        }
+        keep
+    });
+    Arc::new(listed)
+}
+
+/// Build an introspection schema from collections.
 pub fn build_introspection_schema(
     collections: &[Arc<CollectionVersion>],
-) -> std::result::Result<Schema, SchemaError> {
+) -> Result<Arc<IntrospectionSchema>> {
     // Build a mapping from collection ID to collection name for relation resolution
     let mut id_to_name: RapidHashMap<String, String> = collections
         .iter()
@@ -103,26 +145,30 @@ pub fn build_introspection_schema(
     } else {
         Some("Mutation")
     };
-    let mut schema_builder = Schema::build("Query", mutation_name, Some("Subscription"));
+    let mut schema_builder =
+        IntrospectionSchema::build("Query", mutation_name, Some("Subscription"));
 
     // Build a Query type with fields for each collection
     let mut query_type = Object::new("Query");
     // Subscriptions are served over SSE; this type only describes them.
-    let mut subscription_type = Subscription::new("Subscription");
+    let mut subscription_type = Object::new("Subscription");
+
+    let names: RapidHashSet<&str> = collections.iter().map(|c| c.name.as_str()).collect();
 
     // Create object types for each collection and add query fields
     for collection in collections {
+        let listed = listed_fields(collection, &id_to_name, &names);
         // Create object type for this collection (always register for type system)
         let targets = similarity_targets(collection, collections);
-        let obj_type = build_collection_type(collection, &id_to_name, &targets);
+        let obj_type = build_collection_type(&listed, &id_to_name, &targets);
         schema_builder = schema_builder.register(obj_type);
 
         // Create filter input type
-        let filter_type = build_filter_input_type(collection, &id_to_name);
+        let filter_type = build_filter_input_type(&listed, &id_to_name);
         schema_builder = schema_builder.register(filter_type);
 
         // Create order input type
-        let order_type = build_order_input_type(collection, &id_to_name);
+        let order_type = build_order_input_type(&listed, &id_to_name);
         schema_builder = schema_builder.register(order_type);
 
         // Create Field enum for this collection (e.g., UserField)
@@ -159,7 +205,6 @@ pub fn build_introspection_schema(
             Field::new(
                 &collection.name,
                 TypeRef::named_nn_list_nn(&collection.name),
-                |_ctx| FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) }),
             ),
             Field::argument,
         ));
@@ -171,101 +216,57 @@ pub fn build_introspection_schema(
     }
 
     let arrival = Object::new("DocumentArrival")
-        .field(Field::new("cursor", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("docID", TypeRef::named_nn("ID"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }));
+        .field(Field::new("cursor", TypeRef::named_nn("String")))
+        .field(Field::new("docID", TypeRef::named_nn("ID")));
     let arrival_page = Object::new("DocumentArrivalPage")
-        .field(Field::new("head", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("next", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
+        .field(Field::new("head", TypeRef::named_nn("String")))
+        .field(Field::new("next", TypeRef::named_nn("String")))
         .field(Field::new(
             "entries",
             TypeRef::named_nn_list_nn("DocumentArrival"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) }),
         ));
     schema_builder = schema_builder.register(arrival).register(arrival_page);
     query_type = query_type.field(
-        Field::new(
-            "_documentArrivals",
-            TypeRef::named_nn("DocumentArrivalPage"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::Null)) }),
-        )
-        .description("Reads committed document arrivals in local commit order. Creates made by the current transaction appear only after that transaction commits.")
-        .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-        .argument(InputValue::new("after", TypeRef::named("String")))
-        .argument(InputValue::new("limit", TypeRef::named("Int")))
-        .argument(InputValue::new("docID", TypeRef::named_nn_list("ID"))),
+        Field::new("_documentArrivals", TypeRef::named_nn("DocumentArrivalPage"))
+            .description("Reads committed document arrivals in local commit order. Creates made by the current transaction appear only after that transaction commits.")
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
+            .argument(InputValue::new("after", TypeRef::named("String")))
+            .argument(InputValue::new("limit", TypeRef::named("Int")))
+            .argument(InputValue::new("docID", TypeRef::named_nn_list("ID"))),
     );
 
     let update = Object::new("DocumentUpdate")
-        .field(Field::new("cursor", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("docID", TypeRef::named_nn("ID"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("cid", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }));
+        .field(Field::new("cursor", TypeRef::named_nn("String")))
+        .field(Field::new("docID", TypeRef::named_nn("ID")))
+        .field(Field::new("cid", TypeRef::named_nn("String")));
     let update_page = Object::new("DocumentUpdatePage")
-        .field(Field::new("head", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("next", TypeRef::named_nn("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
+        .field(Field::new("head", TypeRef::named_nn("String")))
+        .field(Field::new("next", TypeRef::named_nn("String")))
         .field(Field::new(
             "entries",
             TypeRef::named_nn_list_nn("DocumentUpdate"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) }),
         ));
     schema_builder = schema_builder.register(update).register(update_page);
     query_type = query_type.field(
-        Field::new(
-            "_documentUpdates",
-            TypeRef::named_nn("DocumentUpdatePage"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::Null)) }),
-        )
-        .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-        .argument(InputValue::new("after", TypeRef::named("String")))
-        .argument(InputValue::new("limit", TypeRef::named("Int"))),
+        Field::new("_documentUpdates", TypeRef::named_nn("DocumentUpdatePage"))
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
+            .argument(InputValue::new("after", TypeRef::named("String")))
+            .argument(InputValue::new("limit", TypeRef::named("Int"))),
     );
 
     let json_conflict = Object::new("JsonConflict")
-        .field(Field::new(
-            "path",
-            TypeRef::named_nn_list_nn("String"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) }),
-        ))
-        .field(Field::new("cid", TypeRef::named("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("height", TypeRef::named_nn("Int"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("value", TypeRef::named("JSON"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }))
-        .field(Field::new("deleted", TypeRef::named_nn("Boolean"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }));
+        .field(Field::new("path", TypeRef::named_nn_list_nn("String")))
+        .field(Field::new("cid", TypeRef::named("String")))
+        .field(Field::new("height", TypeRef::named_nn("Int")))
+        .field(Field::new("value", TypeRef::named("JSON")))
+        .field(Field::new("deleted", TypeRef::named_nn("Boolean")));
     schema_builder = schema_builder.register(json_conflict);
     query_type = query_type.field(
-        Field::new(
-            "_jsonConflicts",
-            TypeRef::named_nn_list_nn("JsonConflict"),
-            |_| FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) }),
-        )
-        .description("Lists, for each path of a document's Json field, the concurrent edits its winner beat.")
-        .argument(InputValue::new("collection", TypeRef::named_nn("String")))
-        .argument(InputValue::new("docID", TypeRef::named_nn("ID")))
-        .argument(InputValue::new("field", TypeRef::named_nn("String"))),
+        Field::new("_jsonConflicts", TypeRef::named_nn_list_nn("JsonConflict"))
+            .description("Lists, for each path of a document's Json field, the concurrent edits its winner beat.")
+            .argument(InputValue::new("collection", TypeRef::named_nn("String")))
+            .argument(InputValue::new("docID", TypeRef::named_nn("ID")))
+            .argument(InputValue::new("field", TypeRef::named_nn("String"))),
     );
 
     // Register Commit type and supporting types
@@ -282,15 +283,10 @@ pub fn build_introspection_schema(
         .register(build_commit_status_enum());
 
     // Add _commits query field (unconditionally, like Go)
-    query_type = query_type.field(
-        commits_args().into_iter().fold(
-            Field::new("_commits", TypeRef::named_list("Commit"), |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::List(vec![]))) })
-            })
-            .description(d::COMMITS_QUERY),
-            Field::argument,
-        ),
-    );
+    query_type = query_type.field(commits_args().into_iter().fold(
+        Field::new("_commits", TypeRef::named_list("Commit")).description(d::COMMITS_QUERY),
+        Field::argument,
+    ));
     subscription_type = subscription_type.field(
         subscription_field("_commits", TypeRef::named_list("Commit"), commits_args())
             .description(d::COMMITS_QUERY),
@@ -300,7 +296,7 @@ pub fn build_introspection_schema(
     // Register standard scalars and filter types
     schema_builder = schema_builder
         .register(Scalar::new("DateTime").description(d::DATETIME_SCALAR))
-        .register(Scalar::new("Blob").description(d::BLOB_SCALAR))
+        .register(build_blob_type())
         .register(Scalar::new("JSON").description(d::JSON_SCALAR))
         .register(Scalar::new("Float32").description(d::FLOAT32_SCALAR))
         .register(Scalar::new("Float64").description(d::FLOAT64_SCALAR))
@@ -314,6 +310,8 @@ pub fn build_introspection_schema(
         .register(build_float64_operator_block())
         .register(build_bool_operator_block())
         .register(build_datetime_operator_block())
+        .register(build_blob_identity())
+        .register(build_blob_operator_block())
         // List operator blocks for inline array filters
         .register(build_not_null_int_filter_arg())
         .register(build_not_null_float64_filter_arg())
@@ -340,10 +338,7 @@ pub fn build_introspection_schema(
     // Add top-level aggregate fields to Query
     if !collections.is_empty() {
         // _count: takes one arg per non-embedded collection
-        let mut count_field = Field::new("COUNT", TypeRef::named_nn("Int"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
-        .description(d::COUNT);
+        let mut count_field = Field::new("COUNT", TypeRef::named_nn("Int")).description(d::COUNT);
         for collection in collections {
             if collection.is_embedded_only {
                 continue;
@@ -366,10 +361,7 @@ pub fn build_introspection_schema(
                 "SUM" | "AVG" => TypeRef::named_nn("Float"),
                 _ => TypeRef::named("Float"),
             };
-            let mut agg_field = Field::new(*agg_name, output, |_| {
-                FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-            })
-            .description(*description);
+            let mut agg_field = Field::new(*agg_name, output).description(*description);
             for collection in collections {
                 if collection.is_embedded_only {
                     continue;
@@ -385,19 +377,15 @@ pub fn build_introspection_schema(
 
     // If no collections, add a placeholder field to Query (required by GraphQL spec)
     if collections.is_empty() {
-        query_type = query_type.field(Field::new("_placeholder", TypeRef::named("String"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        }));
+        query_type = query_type.field(Field::new("_placeholder", TypeRef::named("String")));
     }
 
     // Add a hidden field referencing ExplainType so it appears in introspection.
-    // async-graphql only includes registered types that are reachable from the type graph.
+    // The builder only includes registered types that are reachable from the type graph.
     // ExplainType is used as a directive argument in Go but we need it in __schema.types.
     query_type = query_type.field(
-        Field::new("_explainType", TypeRef::named("ExplainType"), |_| {
-            FieldFuture::new(async { Ok(Some(GqlValue::Null)) })
-        })
-        .argument(InputValue::new("type", TypeRef::named("ExplainType"))),
+        Field::new("_explainType", TypeRef::named("ExplainType"))
+            .argument(InputValue::new("type", TypeRef::named("ExplainType"))),
     );
 
     schema_builder = schema_builder.register(query_type);
@@ -417,28 +405,13 @@ pub(crate) async fn execute_introspection(
     collections: &[Arc<CollectionVersion>],
     query: &str,
 ) -> Result<JsonValue> {
-    let schema = build_introspection_schema(collections)
-        .map_err(|e| QueryError::introspection(format!("failed to build schema: {}", e)))?;
-    execute_against(&schema, query).await
+    let schema = build_introspection_schema(collections)?;
+    execute_against(&schema, query)
 }
 
 /// Execute an introspection query against an already-built schema.
-pub(crate) async fn execute_against(schema: &Schema, query: &str) -> Result<JsonValue> {
-    let request = async_graphql::Request::new(query);
-    let response = schema.execute(request).await;
-
-    // Check for errors
-    if !response.errors.is_empty() {
-        let error_messages: Vec<String> =
-            response.errors.iter().map(|e| e.message.clone()).collect();
-        return Err(QueryError::introspection(error_messages.join(", ")));
-    }
-
-    // Convert response to JSON
-    let json = serde_json::to_value(&response.data)
-        .map_err(|e| QueryError::introspection(format!("failed to serialize response: {}", e)))?;
-
-    Ok(json)
+pub(crate) fn execute_against(schema: &IntrospectionSchema, query: &str) -> Result<JsonValue> {
+    executor::execute_introspection_query(schema, query)
 }
 
 /// The arguments of a collection select, on the query and subscription roots.
@@ -480,21 +453,21 @@ fn commits_args() -> Vec<InputValue> {
     ]
 }
 
-/// A subscription root field that streams nothing: introspection only reads it.
-fn subscription_field(name: &str, ty: TypeRef, args: Vec<InputValue>) -> SubscriptionField {
-    args.into_iter().fold(
-        SubscriptionField::new(name, ty, |_| {
-            SubscriptionFieldFuture::new(async {
-                Ok(futures::stream::empty::<async_graphql::Result<GqlValue>>())
-            })
-        }),
-        SubscriptionField::argument,
-    )
+/// A subscription root field: introspection only reads its signature.
+fn subscription_field(name: &str, ty: TypeRef, args: Vec<InputValue>) -> Field {
+    args.into_iter().fold(Field::new(name, ty), Field::argument)
 }
+
+#[cfg(test)]
+#[path = "executor_tests.rs"]
+mod executor_tests;
 
 #[cfg(test)]
 #[path = "named_relation_tests.rs"]
 mod named_relation_tests;
+#[cfg(test)]
+#[path = "unlisted_type_tests.rs"]
+mod unlisted_type_tests;
 
 #[cfg(test)]
 mod tests {
@@ -827,9 +800,7 @@ mod tests {
                     let (schema, barrier) = (schema.clone(), barrier.clone());
                     workers::spawn(None, "test", move || async move {
                         barrier.wait().await;
-                        let response = schema.execute(async_graphql::Request::new(QUERY)).await;
-                        assert!(response.errors.is_empty(), "{:?}", response.errors);
-                        serde_json::to_value(response.data).unwrap()
+                        execute_against(&schema, QUERY).unwrap()
                     })
                     .unwrap()
                 })
@@ -846,6 +817,74 @@ mod tests {
             assert_eq!(fields.len(), 2);
             assert!(fields.iter().any(|field| field["name"] == "name"));
             assert!(fields.iter().any(|field| field["name"] == "tags"));
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn the_blob_member_type_is_the_object_a_blob_field_reads_as() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "Recording",
+                "v1",
+                "recording",
+                vec![FieldDescription::new(
+                    "1",
+                    "audio",
+                    FieldKind::blob(),
+                    schema::CType::LwwRegister,
+                )],
+            );
+            let result = execute_introspection(
+                &[Arc::new(collection)],
+                r#"{
+                blob: __type(name: "Blob") {
+                    kind
+                    fields {
+                        name
+                        type { kind name ofType { kind name } }
+                        args { name type { kind name ofType { kind name } } }
+                    }
+                }
+                recording: __type(name: "Recording") {
+                    fields { name type { kind name } }
+                }
+            }"#,
+            )
+            .await
+            .expect("introspection execution should succeed");
+
+            assert_eq!(result["blob"]["kind"], "OBJECT");
+            let audio = result["recording"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["name"] == "audio")
+                .expect("audio is a field of Recording");
+            assert_eq!(audio["type"]["kind"], "OBJECT");
+            assert_eq!(audio["type"]["name"], "Blob");
+
+            let fields = result["blob"]["fields"].as_array().unwrap();
+            let has = |name: &str| {
+                fields
+                    .iter()
+                    .find(|field| field["name"] == name)
+                    .unwrap_or_else(|| panic!("Blob has no {name}"))
+                    .clone()
+            };
+            for member in ["hash", "size"] {
+                assert_eq!(has(member)["type"]["kind"], "NON_NULL", "{member}");
+            }
+            assert_eq!(has("hash")["type"]["ofType"]["name"], "String");
+            assert_eq!(has("size")["type"]["ofType"]["name"], "Int");
+            assert_eq!(has("bytes")["type"]["name"], "String");
+            let args: Vec<_> = has("bytes")["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg["name"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(args, ["offset", "length"]);
         })
         .unwrap()
     }

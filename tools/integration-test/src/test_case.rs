@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use defra_core::{RequestContext, TxnId};
@@ -27,6 +28,8 @@ pub struct State {
     pub bindings: Bindings,
     /// The transactions the test began, in order; actions name one by index.
     pub txns: Txns,
+    /// The patch an `async` action started and the test has not awaited yet.
+    pub pending_patch: PendingPatch,
     /// The subscriptions the test opened, by name, until it reads them.
     pub subscriptions: crate::actions::Subscriptions,
     /// Stream-protocol streams the test keeps open across actions.
@@ -38,6 +41,8 @@ pub struct State {
     pub cli_hubs: RapidHashMap<String, Arc<crate::actions::CliHub>>,
     /// Root-only pushers kept connected for the rest of the test.
     pub pushers: crate::actions::KeptPushers,
+    /// Peers a test keeps while they take part in a view's sync.
+    pub view_peers: crate::actions::KeptViewPeers,
     /// The block backup files the test wrote, by name.
     pub backups: crate::actions::BackupFiles,
     /// How many nodes the test has started, Go's next node index.
@@ -73,6 +78,88 @@ impl Txns {
 
     pub fn get(&self, index: usize) -> Option<TxnId> {
         self.0.load_clone().get(index).copied()
+    }
+}
+
+/// One async patch's result, written once by the thread that ran it. The error
+/// is a message, because the failure itself is not cloneable.
+pub type PatchOutcome = Arc<regolith::sync::OnceCell<Result<Value, String>>>;
+
+/// The async patch a test started: its result cell, and whether an `Await` has
+/// read it. Kept after its `Await` so a retried or polled `Await` reads the same
+/// result.
+#[derive(Clone)]
+struct StartedPatch {
+    outcome: PatchOutcome,
+    awaited: Arc<AtomicBool>,
+}
+
+/// The latest async patch a test started. Shared by every clone of the state; a
+/// one-slot handoff, because a thread's handle cannot be joined through a clone
+/// of the state.
+#[derive(Clone, Default)]
+pub struct PendingPatch(Arc<Atom<Option<StartedPatch>>>);
+
+impl PendingPatch {
+    /// How long to wait for a patch to finish before giving up.
+    pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    /// How long to sleep between looks at the patch's result.
+    const POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+    /// Makes a fresh cell for the patch about to start, and returns it; fails,
+    /// leaving the pending patch as it is, while an earlier patch has not been
+    /// awaited, so its result is not lost.
+    pub fn start(&self) -> crate::Result<PatchOutcome> {
+        let started = StartedPatch {
+            outcome: Arc::new(regolith::sync::OnceCell::new()),
+            awaited: Arc::new(AtomicBool::new(false)),
+        };
+        let mut busy = false;
+        self.0.rcu(|current| {
+            busy = current
+                .as_ref()
+                .is_some_and(|patch| !patch.awaited.load(Ordering::Acquire));
+            match busy {
+                true => current.clone(),
+                false => Some(started.clone()),
+            }
+        });
+        match busy {
+            true => Err(Failure::operation(
+                "an async patch is still pending: Await it before starting another".to_owned(),
+            )),
+            false => Ok(started.outcome),
+        }
+    }
+
+    /// Records that an `Await` has read the latest patch's result.
+    pub fn mark_awaited(&self) {
+        if let Some(patch) = self.0.load_clone() {
+            patch.awaited.store(true, Ordering::Release);
+        }
+    }
+
+    /// The outcome of the latest async patch, if the test started one.
+    pub fn current(&self) -> Option<PatchOutcome> {
+        self.0.load_clone().map(|patch| patch.outcome)
+    }
+
+    /// Waits until the latest async patch has finished, returning whether it
+    /// did within [`PendingPatch::TIMEOUT`]; at once when none was started.
+    /// The patch's thread drops its clone of the state before it publishes the
+    /// outcome, so a finished patch no longer holds a node.
+    pub fn wait(&self) -> bool {
+        let Some(outcome) = self.current() else {
+            return true;
+        };
+        let deadline = std::time::Instant::now() + Self::TIMEOUT;
+        while outcome.get().is_none() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Self::POLL);
+        }
+        true
     }
 }
 
@@ -305,6 +392,13 @@ impl State {
 
     /// Stop node `name`; with `keep` its data and addresses stay for a restart.
     pub fn stop_node(&mut self, name: &str, keep: bool) {
+        // An unawaited async patch's state clone holds the node, and with it
+        // the store's directory lock, until the patch finishes.
+        assert!(
+            self.pending_patch.wait(),
+            "async patch still running after {:?}: node {name} cannot stop",
+            PendingPatch::TIMEOUT
+        );
         let Some(slot) = self.nodes.0.remove(name) else {
             return;
         };
@@ -627,7 +721,7 @@ impl TestCase {
             eprintln!("skipped: {reason}");
             return;
         }
-        trace_from_env();
+        trace_from_env(self.actions().iter().any(expects_log));
         let actions = testo::multiplier::apply(&self.actions, &multipliers);
         let actions = with_stub_embedder(&actions);
         let action_gate_nodes: rapidhash::RapidHashSet<_> = actions
@@ -668,6 +762,14 @@ fn starts_process(action: &Actions) -> bool {
     match action {
         Actions::NewNode(node) => node.process.is_some(),
         Actions::Parallel(group) => group.actions.iter().any(starts_process),
+        _ => false,
+    }
+}
+
+fn expects_log(action: &Actions) -> bool {
+    match action {
+        Actions::ExpectLog(_) => true,
+        Actions::Parallel(group) => group.actions.iter().any(expects_log),
         _ => false,
     }
 }
@@ -741,15 +843,28 @@ impl TestCase {
 }
 
 /// With `DEFRA_TEST_TRACE` set (a tracing filter, such as `p2p=debug`), the in-process nodes' traces
-/// go to the test's own output, which the test runner shows only when the test fails.
-fn trace_from_env() {
-    let Ok(filter) = std::env::var("DEFRA_TEST_TRACE") else {
+/// go to the test's own output, which the test runner shows only when the test fails. With
+/// `capture`, their warnings and errors are kept for `ExpectLog` too.
+fn trace_from_env(capture: bool) {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::Layer;
+
+    let output = std::env::var("DEFRA_TEST_TRACE").ok().map(|filter| {
+        tracing_subscriber::fmt::layer()
+            .with_ansi(false)
+            .with_test_writer()
+            .with_filter(tracing_subscriber::EnvFilter::new(filter))
+    });
+    if output.is_none() && !capture {
         return;
-    };
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
-        .with_ansi(false)
-        .with_test_writer()
+    }
+    let capture = capture.then_some(
+        crate::log_capture::Capture.with_filter(tracing_subscriber::filter::LevelFilter::WARN),
+    );
+    let _ = tracing_subscriber::registry()
+        .with(output)
+        .with(capture)
         .try_init();
 }
 

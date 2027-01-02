@@ -8,13 +8,48 @@
         ],
         annotations: [
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
+            // Only the FFI fixture can drain the one-slot queue before polling.
+            { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
+            // Only the builder fixtures can hand a write a bad memoized signature,
+            // or a remote signer registered without its public key.
+            { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },
+            { path: "crates/database/db/tests/block/", source: "content", pattern: "**/builder_tests.rs" },
+            // Native optional lists can contain numbers no JSON client can send.
+            { path: "crates/building-blocks/document/tests/integration/", source: "content", pattern: "*/encoding_tests.rs" },
+            // Sync queries have no client surface yet (#4044), so their
+            // tests drive the database API.
+            { path: "crates/database/db/tests/sync_query/", source: "content", pattern: "*.rs" },
+            // The signer key's one spelling: the embedded client builders and their
+            // evidence verifiers, the session's refusal before any wave, and the FFI
+            // registration take a key through one check no testo client reaches
+            // (testo's `signature::client_session::` scenario drives the HTTP session).
+            { path: "crates/database/db/tests/block/", source: "content", pattern: "*/client_create_graph.rs" },
+            { path: "crates/database/db/tests/stream/", source: "content", pattern: "*/signing_session.rs" },
+            { path: "crates/entry-points/ffi/src/remote_signer/", source: "content", pattern: "*/registration_tests.rs" },
+            // No testo client calls the C API's document read.
+            { path: "crates/entry-points/ffi/src/document/", source: "content", pattern: "*/tests.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB
             // fixture compares the live index with a collection rebuild.
             // Mantra matches the whole path, not just the file name.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "*/index_string_timestamp.rs" },
+            // Only the DB boundary exposes the typed lookup failure and key bytes.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/seek.rs" },
+            // Reopen the store and check typed values before their GraphQL projection.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "*/float32_reopen.rs" },
             // Deferred index fixtures check pending keys on cleanup and
             // legacy whole-key position records during a drain or rebuild.
+            { path: "crates/database/db/src/collection/ops/truncate/", source: "content", pattern: "*/deferred.rs" },
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
+            // These DB tests cover arrival retention, marking and visibility.
+            { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
+            { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
+            // Which document a stored piece belongs to is not visible to a client.
+            { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
+            // Testo sees BM25 scores, but not the postings or corpus statistics.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // The compiled-query close refused while a job writes the cache's files.
+            { path: "crates/database/db/tests/", source: "content", pattern: "*/compiled_queries.rs" },
             // Unit tests that prove a requirement nothing in the integration
             // suite can reach — the OpenAPI document is built in `defra-http`.
             { path: "crates/surfaces/http/", source: "content", pattern: "*.rs" },
@@ -22,11 +57,20 @@
             // the NAC walk directly (preparation, a batch, a turn, an export
             // step, the direct mutation API), which only a testo client's
             // GraphQL request reaches end to end.
+            { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // Testo can resume a page but cannot inspect its storage seek bytes.
+            { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.
             { path: "crates/database/db/src/txn/", source: "content", pattern: "*/catalog.rs" },
+            // How a value is cut into pieces and listed is not visible to a client.
+            { path: "crates/foundation/pieces/", source: "content", pattern: "*.rs" },
+            // Only the database handle distinguishes the typed error after close.
+            { path: "crates/database/db/src/database/", source: "content", pattern: "*/close_tests.rs" },
             // Node tests of requirements testo cannot reach: testo cannot
-            // install `AccessHooks` such as a write validator.
+            // install `AccessHooks` such as a write validator or pause
+            // a pending stream handler before the builder installs it.
             { path: "crates/entry-points/defra-node/tests/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
@@ -40,12 +84,20 @@
             // configures (a node's shutdown is one caller of it).
             { path: "crates/foundation/workers/", source: "content", pattern: "*.rs" },
             // DB fixtures control encoded priorities, history pages and dependency commits.
+            // The chunk follow and delete checks install a misreporting cutter in memory to
+            // prove a cut refuses a bad hash where a testo client cannot toggle one.
+            { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*/follow.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_delete.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_embedding_switch.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/dispatch_retry.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/batch_retry.rs" },
+            // The governed-root policy clauses: testo cannot install the merge
+            // validator or drive the local and peer policy-CID patch paths.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/governance/rooted.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/broadcast_mutator_broadcast.rs" },
             // Vera trust-period tests exercise CLI configuration and an embedded node stopping.
             // The embedded node's tests are already covered by crates/engine/vera-embedded/.
             { path: "crates/entry-points/cli/tests/", source: "content", pattern: "*.rs" },
@@ -55,8 +107,16 @@
             { path: "crates/database/db/tests/definition/", source: "content", pattern: "*/document_parts.rs" },
             { path: "crates/database/db/tests/index/", source: "content", pattern: "*/legacy_json.rs" },
             { path: "crates/database/db/tests/index/legacy_json/", source: "content", pattern: "*.rs" },
+            // Testo cannot write a store from before a default changed, so a
+            // test rewrites the stored collection the way the old binary left
+            // it; KeepSame is an embedder's call that no testo client makes.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_stored_l_build.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/if_missing.rs" },
+            { path: "crates/database/db/tests/database/", source: "content", pattern: "*/legacy_diskann_l_build.rs" },
             { path: "crates/database/db/tests/index/deferred/", source: "content", pattern: "*/whole_key_records.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/json_merge.rs" },
+            // Testo cannot inspect the raw CRDT byte before collection validation.
+            { path: "crates/foundation/schema/src/", source: "content", pattern: "*/ctype.rs" },
             // BLS is refused by three verifiers no integration client speaks:
             // a Postgres cleartext password, a pinc peer-identity challenge,
             // and a P2P management actor token.
@@ -82,6 +142,14 @@
             // it until filtered sync's p2p service (#4044) calls it, so its
             // tests drive the walk in the `prolly` crate.
             { path: "crates/foundation/prolly/", source: "content", pattern: "*.rs" },
+            // Prolly node publication and reclaim: nothing a client calls
+            // publishes a root until filtered sync's drain (#4044) does, so
+            // the stores and the drain's transaction view test them.
+            { path: "crates/engine/storage/", source: "content", pattern: "*.rs" },
+            { path: "crates/engine/datastore/", source: "content", pattern: "*.rs" },
+            // Browser client behaviour: no testo client runs the published
+            // browser client, so its wasm tests prove these requirements.
+            { path: "crates/surfaces/wasm/tests/", source: "content", pattern: "*.rs" },
             // A piece store's layout, and the value ceiling a profile sets on it:
             // no testo client constructs a piece store yet, and none configures
             // a store's value ceiling, so the tests drive the store directly.

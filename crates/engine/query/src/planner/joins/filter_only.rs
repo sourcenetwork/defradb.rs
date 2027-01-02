@@ -91,7 +91,7 @@ impl Planner {
                 .iter()
                 .position(|f| f.name == fk_field_name)
             {
-                child_mapping.add(fk_idx, &fk_field_name);
+                child_mapping.add_schema_field_named(&target_collection, fk_idx, &fk_field_name);
                 child_mapping.add_render_key(fk_idx, &fk_field_name);
             }
 
@@ -103,7 +103,7 @@ impl Planner {
                         .iter()
                         .position(|f| f.name == field_name)
                     {
-                        child_mapping.add(idx, &field_name);
+                        child_mapping.add_schema_field_named(&target_collection, idx, &field_name);
                         child_mapping.add_render_key(idx, &field_name);
                     }
                 }
@@ -136,7 +136,7 @@ impl Planner {
             };
             // The filter may match only the related documents a selection of
             // the relation would show the reader.
-            let child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+            let child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
             // Get field indices
             let relation_field_index =

@@ -34,6 +34,7 @@ use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::fetch_stats::FetchStats;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
+use super::seed::PeerSeeds;
 use super::services;
 use super::stream_protocols::StreamProtocol;
 use super::token::PincResponseToken;
@@ -83,13 +84,13 @@ pub struct PincTransport {
 impl PincTransport {
     pub(super) fn new(
         commands: CommandSender,
-        seed: &[u8; 32],
+        seeds: &PeerSeeds,
         replicators: Arc<ReplicatorRegistry>,
         publishes: Arc<PublishCounters>,
         fetch_stats: Arc<FetchStats>,
     ) -> PincResult<Self> {
         let (commands, stopped) = commands;
-        let identity = PincIdentity::from_ed_seed(seed)?;
+        let identity = PincIdentity::from_seeds(seeds)?;
         Ok(Self {
             stopped,
             commands,
@@ -116,6 +117,20 @@ impl PincTransport {
     /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
+    }
+
+    /// Whether a topic message published now is sent to anyone: a node with
+    /// no hub and no connected peer publishes to nobody.
+    pub async fn publish_reaches(&self) -> PincResult<bool> {
+        self.send_command(|reply| Command::PublishReaches { reply })
+            .await
+            .map_err(PincError::P2p)
+    }
+
+    /// Signs messages as this node, with the identity its connections
+    /// authenticate.
+    pub fn message_signer(&self) -> crate::MessageSigner {
+        crate::MessageSigner::new(self.identity.clone())
     }
 
     /// Open a stream for `protocol` to `peer_id`, dialing `addrs` if the two
@@ -204,6 +219,25 @@ impl PincTransport {
                 peer_id.as_str(),
                 collection_id,
                 capability,
+            )
+            .map_err(PincError::P2p)
+    }
+
+    /// Replace the peer's capabilities with `capabilities`, as the add
+    /// committed at `generation` wrote them, filtered by any newer removal.
+    /// Returns false when a newer add already replaced them.
+    pub fn replace_explicit_replay_capabilities_at(
+        &self,
+        peer_id: &PeerId,
+        capabilities: &[(String, String)],
+        generation: u64,
+    ) -> PincResult<bool> {
+        self.explicit_replay_capabilities
+            .replace_at(
+                self.local_peer_id().as_str(),
+                peer_id.as_str(),
+                capabilities,
+                generation,
             )
             .map_err(PincError::P2p)
     }
@@ -785,6 +819,29 @@ impl P2PTransport for PincTransport {
         info.id = peer_id.to_string();
         self.replicators.set_replicator_info(info);
         Ok(())
+    }
+
+    async fn set_replicator_info_at(
+        &self,
+        peer_id: &PeerId,
+        info: Option<ReplicatorInfo>,
+        generation: u64,
+        removal: Option<Vec<String>>,
+    ) -> Result<Option<ReplicatorInfo>> {
+        if let Some(remaining) = removal {
+            self.explicit_replay_capabilities
+                .retain_at(peer_id.as_str(), &remaining, generation);
+        }
+        let update = match info {
+            Some(mut info) => {
+                info.id = peer_id.to_string();
+                self.replicators.set_replicator_info_at(info, generation)
+            }
+            None => self
+                .replicators
+                .remove_peer_at(peer_id.as_str(), generation),
+        };
+        Ok(update.into_displaced())
     }
 
     async fn delete_replicator(&self, peer_id: &PeerId) -> Result<()> {

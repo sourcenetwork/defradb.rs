@@ -22,6 +22,7 @@ impl QueryRunner {
     ) -> Result<Vec<String>> {
         self.selected_doc_ids(
             collection_name,
+            None,
             filter,
             Some(limit),
             show_deleted,
@@ -31,11 +32,13 @@ impl QueryRunner {
         .await
     }
 
-    /// The document IDs a full select with `filter` returns through
-    /// `fetcher` for `caller_identity`, joins included.
+    /// The document IDs a full select of `doc_ids`, or of every document, with
+    /// `filter` returns through `fetcher` for `caller_identity`, joins included.
+    #[allow(clippy::too_many_arguments)]
     async fn selected_doc_ids(
         &self,
         collection_name: &str,
+        doc_ids: Option<Vec<String>>,
         filter: Filter,
         limit: Option<usize>,
         show_deleted: bool,
@@ -52,12 +55,20 @@ impl QueryRunner {
         if let Some(limit) = limit {
             select = select.with_limit(limit as u64);
         }
+        select.doc_ids = doc_ids;
         select.document_mapping = mapping;
         select.show_deleted = show_deleted;
 
         let mut warnings = Vec::new();
+        let mut refusals = Vec::new();
         let result = self
-            .execute_select_internal(&select, fetcher, caller_identity, &mut warnings)
+            .execute_select_internal(
+                &select,
+                fetcher,
+                caller_identity,
+                &mut warnings,
+                &mut refusals,
+            )
             .await?;
         let items = result.as_array().ok_or_else(|| {
             crate::error::QueryError::internal("filtered document selection returned a non-list")
@@ -102,29 +113,38 @@ impl QueryRunner {
     /// Resolve a filter to document IDs by querying the collection.
     ///
     /// This is used for filter-based mutations where we need to first
-    /// find matching documents, then perform the mutation on them.
+    /// find matching documents, then perform the mutation on them. Named
+    /// documents are narrowed to those the filter matches.
     pub(crate) async fn resolve_filter_to_doc_ids(
         &self,
         mutation: &Mutation,
         caller_identity: Option<Did>,
         fetcher: &dyn crate::fetcher::DocFetcher,
     ) -> Result<Option<Vec<String>>> {
-        // Only resolve if there's a filter but no explicit doc_ids
-        let filter = match (&mutation.filter, &mutation.doc_ids) {
-            (Some(filter), None) => filter,
-            _ => return Ok(None),
+        let Some(filter) = &mutation.filter else {
+            return Ok(None);
         };
+        let selects = filter.has_relation_filters() || filter.has_alias_filter();
+        // An update checks a named document's own fields when it writes it; a
+        // delete checks nothing once its documents are chosen.
+        if mutation.doc_ids.is_some()
+            && !selects
+            && mutation.mutation_type != crate::mapper::MutationType::Delete
+        {
+            return Ok(None);
+        }
 
         // A condition on a related document needs the join a select runs;
         // the stored document alone cannot satisfy it. The select reads as the
         // caller, so it sees only the related documents the caller may read.
-        if filter.has_relation_filters() || filter.has_alias_filter() {
+        if selects || mutation.doc_ids.is_some() {
             // The write decides on every document these scans read, related
             // ones included, so a concurrent change to any of them aborts it.
             fetcher.set_scans_validated(true);
             let found = self
                 .selected_doc_ids(
                     &mutation.collection_name,
+                    mutation.doc_ids.clone(),
                     filter.clone(),
                     None,
                     false,
@@ -202,7 +222,11 @@ impl QueryRunner {
     }
 
     /// Build document mapping for mutation result fields.
-    pub(crate) fn build_mutation_mapping(&self, mutation: &Mutation) -> Result<DocumentMapping> {
+    pub(crate) fn build_mutation_mapping(
+        &self,
+        mutation: &Mutation,
+        collection: &schema::CollectionVersion,
+    ) -> Result<DocumentMapping> {
         let mut mapping = DocumentMapping::new();
 
         // Always reserve index 0 for _docID (matches Go DefraDB DocumentMapping pattern).
@@ -211,16 +235,55 @@ impl QueryRunner {
 
         // Add requested fields (starting at index 1+ since 0 is reserved for _docID)
         let mut has_docid_render = false;
-        for field in mutation.requested_fields() {
-            if field.name == "_docID" {
-                // _docID is already at index 0, just add render key
-                mapping.add_render_key(0, field.output_name());
-                has_docid_render = true;
-                continue;
+        for requestable in &mutation.fields {
+            match requestable {
+                Requestable::Field(field) => {
+                    if field.name == "_docID" {
+                        // _docID is already at index 0, just add render key
+                        mapping.add_render_key(0, field.output_name());
+                        has_docid_render = true;
+                        continue;
+                    }
+                    let index = mapping.next_index();
+                    mapping.add_schema_field_named(collection, index, &field.name);
+                    mapping.add_render_key(index, field.output_name());
+                }
+                Requestable::Blob(blob) => {
+                    let index = mapping.next_index();
+                    mapping.add_schema_field_named(collection, index, &blob.field.name);
+                    if collection
+                        .field_by_name(&blob.field.name)
+                        .is_some_and(|field| field.kind.is_blob())
+                    {
+                        mapping.add_blob_render_key(
+                            index,
+                            blob.field.output_name(),
+                            blob.read(&collection.name),
+                        );
+                    } else {
+                        mapping.add_render_key(index, blob.field.output_name());
+                    }
+                }
+                _ => {}
             }
-            let index = mapping.next_index();
-            mapping.add(index, &field.name);
-            mapping.add_render_key(index, field.output_name());
+        }
+
+        // The filter is re-checked against the document the write decides on,
+        // so its fields must be present, and a Blob among them marked, or the
+        // whole stored object is compared instead of its identity.
+        if let Some(ref filter) = mutation.filter {
+            for field_name in filter.referenced_fields() {
+                if mapping.first_index_of_name(&field_name).is_none() {
+                    let index = mapping.next_index();
+                    mapping.add(index, &field_name);
+                }
+                if collection
+                    .field_by_name(&field_name)
+                    .is_some_and(|field| field.kind.is_blob())
+                {
+                    mapping.add_blob_field(&field_name);
+                }
+            }
         }
 
         // When _version or relation sub-selects are requested, ensure _docID

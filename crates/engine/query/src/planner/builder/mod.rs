@@ -34,6 +34,7 @@ use crate::plan::{IndexScanNode, PermissionFilterNode, SEFilterNode, ScanNode, S
 use crate::planner::index_selection::{IndexScanParams, SelectEstimates};
 use crate::planner::vector_routing;
 use crate::planner::PlanNode;
+use crate::planner::ViewOrders;
 
 /// Maximum allowed nesting depth for nested queries (0-indexed).
 /// A depth of 0 is the root query, depth 1 is the first nested level, etc.
@@ -85,6 +86,14 @@ pub struct Planner {
     pub(super) cutters: chunk_split::split::Cutters,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// A view's outputs carry their source document as their `_docID`.
+    pub(crate) view_sources: bool,
+    /// How the views the request reads order their documents
+    /// ([`Planner::with_view_orders`]).
+    pub(crate) view_orders: ViewOrders,
+    /// The stored views that run live now, by root ID
+    /// ([`DocFetcher::view_runs_live`]).
+    pub(super) live_views: rapidhash::RapidHashSet<u32>,
     /// Optional ACP for permission filtering in plans
     acp: Option<Arc<dyn DocumentACP>>,
     pub(super) acp_registration_projection: Option<Arc<crate::txn::AcpRegistrationProjection>>,
@@ -143,6 +152,9 @@ impl Planner {
             chunk_cuts: None,
             cutters: Default::default(),
             lens_store: None,
+            view_sources: false,
+            view_orders: ViewOrders::default(),
+            live_views: Default::default(),
             acp: None,
             acp_registration_projection: None,
             identity_did: None,
@@ -178,6 +190,27 @@ impl Planner {
     /// Set a lens transform store for view queries with transforms.
     pub fn with_lens_store(mut self, store: Arc<dyn lens::TransformStore>) -> Self {
         self.lens_store = Some(store);
+        self
+    }
+
+    /// Makes a view's outputs carry the source document each came from as
+    /// their `_docID` (`QueryRunner::with_view_sources`).
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
+        self
+    }
+
+    /// Orders the documents of the views the request reads as `orders` says;
+    /// a view it does not name is All scope (`QueryRunner::view_orders`).
+    pub(crate) fn with_view_orders(mut self, orders: ViewOrders) -> Self {
+        self.view_orders = orders;
+        self
+    }
+
+    /// The stored views that run live now, by root ID
+    /// (`runner::live_views::live_views`).
+    pub(crate) fn with_live_views(mut self, views: rapidhash::RapidHashSet<u32>) -> Self {
+        self.live_views = views;
         self
     }
 
@@ -281,8 +314,9 @@ impl Planner {
         &self,
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
+        accepted: Option<vector_routing::AcceptedRows>,
     ) -> Box<dyn PlanNode> {
-        self.wrap_reporting_gate(plan, collection).0
+        self.wrap_reporting_gate(plan, collection, accepted).0
     }
 
     /// [`Self::maybe_wrap_with_acp_filter`], and whether it wrapped: whether
@@ -291,6 +325,7 @@ impl Planner {
         &self,
         plan: Box<dyn PlanNode>,
         collection: &CollectionVersion,
+        accepted: Option<vector_routing::AcceptedRows>,
     ) -> (Box<dyn PlanNode>, bool) {
         if let Some(check) = self.chunk_read_check(collection) {
             return (Box::new(PermissionFilterNode::inherited(plan, check)), true);
@@ -298,12 +333,13 @@ impl Planner {
         let acp = self.acp_read(collection);
         let app = self.app_read(collection);
         let gated = acp.is_some() || app.is_some();
-        let plan = PermissionFilterNode::wrap_with_projection_and_inputs(
+        let plan = PermissionFilterNode::wrap_with_accepted_rows(
             plan,
             acp,
             app,
             self.acp_registration_projection.clone(),
             self.retry_inputs.clone(),
+            accepted,
         );
         (plan, gated)
     }
@@ -345,12 +381,10 @@ impl Planner {
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?
             .clone();
 
-        // Route views through either the cached or live view planner based on materialization.
+        let settled = crate::blob_select::settled(select, &collection, self);
+        let select = settled.as_ref().unwrap_or(select);
         if let Some(ref query_source) = collection.query {
-            if collection.is_materialized {
-                return self.build_cached_view_plan(select, &collection);
-            }
-            return self.build_view_plan(select, &collection, query_source);
+            return self.plan_view(select, &collection, query_source, false);
         }
 
         if let Some(plan) = self.plan_grouped_similarity(select, &collection)? {
@@ -401,17 +435,38 @@ impl Planner {
         // therefore always right. A non-empty scalar filter can change the
         // candidate set before the similarity order, so it takes the exhaustive
         // path; an empty filter selects every row and keeps vector routing.
+        // A passage search checks every chunk in its scan, so read rules drop
+        // none above it; it keeps routing.
         let rows_rejected_above_the_scan = filter_has_relations
             || is_complex_filter
             || select.group_by.is_some()
             // prepare_filter removes computed aliases before classifying the filter.
             || select.filter.as_ref().is_some_and(|filter| filter.waits_for_scores())
-            || (self.acp.is_some() && collection.policy.is_some())
-            // A passage search checks every chunk in its scan, so read rules drop none above it.
-            || (collection.chunk_of.is_none() && self.app_gates_reads(&collection))
             || (collection.chunk_of.is_some() && select.doc_ids.is_some())
-            // The route reads chunks before their own app check could hide them.
             || self.chunks_gate_reads(&collection);
+
+        // A document policy or an app read check above the scan drops rows the
+        // scan cannot see, but unlike the shapes above it only drops them: it
+        // does not change which documents qualify or how they rank. So a
+        // protected collection still routes, and the routed scan fills a page
+        // of rows this check let through, widening the index search and finally
+        // reading the collection when it cannot. The check reports what it let
+        // through to [`vector_routing::AcceptedRows`], which the scan reads;
+        // without this the scan would stop at `k` emitted candidates and return
+        // a short page whenever some of them were hidden.
+        let read_gated = collection.chunk_of.is_none()
+            && ((self.acp.is_some() && collection.policy.is_some())
+                || self.app_gates_reads(&collection));
+
+        // A chunked similarity ranks parents by the chunks the index returned
+        // and counts its page in parents, before the read check above it runs.
+        // That page cannot be widened from here, so a protected collection
+        // keeps the exhaustive path for it.
+        let gated_chunk_rank = read_gated
+            && select.fields.iter().any(|field| {
+                matches!(field, Requestable::Similarity(similarity)
+                    if self.chunk_target(&collection, similarity).is_some())
+            });
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
 
@@ -425,7 +480,7 @@ impl Planner {
                 .filter
                 .as_ref()
                 .is_some_and(|filter| !filter.conditions().is_empty());
-            if rows_rejected_above_the_scan || filter_has_conditions {
+            if rows_rejected_above_the_scan || gated_chunk_rank || filter_has_conditions {
                 if let Some(field) = warning_field {
                     warnings.push(vector_routing::vector_index_unused_warning_for_filter(
                         field,
@@ -511,6 +566,12 @@ impl Planner {
         let routes_chunks = chunk_scan.is_some();
         let routes_passages = passage_scan.is_some();
 
+        // A routed self scan under a read check fills its page with the rows
+        // the check let through, not with the candidates it emitted: one page
+        // of them is shared by the scan and the check above it.
+        let routed = !routes_chunks && !routes_passages && vector_route.is_some();
+        let accepted_rows = (routed && read_gated).then(vector_routing::AcceptedRows::new);
+
         // 1. Choose between IndexScanNode and ScanNode based on index availability
         let mut plan: Box<dyn PlanNode> = if let Some(scan) = chunk_scan.or(passage_scan) {
             scan
@@ -549,6 +610,9 @@ impl Planner {
             }
             if let Some(route) = vector_route {
                 scan = scan.with_vector_route(route);
+                if let Some(page) = &accepted_rows {
+                    scan = scan.with_vector_page(page.clone());
+                }
             } else if let Some(index) = self.chunk_source_index(select, &collection) {
                 scan = scan.with_chunk_source_index(index);
             }
@@ -778,7 +842,8 @@ impl Planner {
         // arrive. Then add the BM25Nodes for the full-text search fields.
         let mut reads_gated = routes_passages;
         if !routes_passages {
-            (plan, reads_gated) = self.wrap_reporting_gate(plan, &collection);
+            (plan, reads_gated) =
+                self.wrap_reporting_gate(plan, &collection, accepted_rows.clone());
         }
         plan = self.add_bm25_nodes(
             plan,
@@ -807,6 +872,9 @@ impl Planner {
         {
             index_scan
                 .as_ref()
+                // Concatenating individually ordered branches guarantees no
+                // common prefix. A later branch can still win the first page.
+                .filter(|scan| !index_methods::is_merged(scan))
                 .and_then(|scan| {
                     let index = collection
                         .indexes
@@ -834,6 +902,7 @@ impl Planner {
             index_provides_ordering,
             join_provides_ordering,
             ordered_prefix,
+            &aggregate_internal_keys,
         )?;
 
         Ok(PlanResult {

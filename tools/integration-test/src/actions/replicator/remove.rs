@@ -52,7 +52,7 @@ impl Op for DeleteReplicator {
 }
 
 impl DeleteReplicator {
-    fn collections(&self) -> Vec<String> {
+    pub(crate) fn collections(&self) -> Vec<String> {
         self.collections
             .iter()
             .map(|collection| collection.as_str().to_owned())
@@ -60,7 +60,7 @@ impl DeleteReplicator {
     }
 
     /// The peer ID of the node the action names.
-    fn peer_id(&self, state: &State) -> crate::Result<String> {
+    pub(crate) fn peer_id(&self, state: &State) -> crate::Result<String> {
         let addresses = addresses_of(state, &[self.target.as_str()])?;
         Ok(addresses
             .first()

@@ -108,6 +108,15 @@ fn accepted_mutation(start: &SessionStart, limits: QueryLimits) -> bool {
         }
 }
 
+/// Why a session does not take the key its start names.
+///
+/// The key is Ed25519, in lowercase hex: the hex text is what every block the
+/// session signs records as its signer, and so what a created document's ID is
+/// made of, so one key has one spelling.
+#[derive(Debug, thiserror::Error)]
+#[error("the public key is not valid: client signing takes an Ed25519 public key in hex")]
+struct InvalidKey;
+
 /// Send one frame; `false` ends the session. A frame too large for the
 /// transport is answered with [`ServerFrame::MessageTooLarge`].
 async fn send<T>(transport: &mut T, frame: ServerFrame) -> bool
@@ -128,7 +137,9 @@ where
 /// (seconds since the Unix epoch), on `transport`.
 ///
 /// The first frame must start a mutation the session accepts, signed by the
-/// caller's own key; anything else ends the session without a frame. While
+/// caller's own key; anything else ends the session without a frame, except a
+/// key that is not an Ed25519 public key in lowercase hex, which is answered
+/// with a [`ServerFrame::Response`] that says so before the session ends. While
 /// `execution` runs the mutation, each wave its signer asks for goes out as
 /// one [`ServerFrame::Wave`], and the next waits for this one's answer. An
 /// answer the ledger refuses fails the signing, and the refusal is final for
@@ -170,9 +181,11 @@ where
     if current_lifetime(expiration).is_none() || !accepted_mutation(&start, limits) {
         return SessionEnd::Closed;
     }
-    let Ok(public) =
-        crypto::public_key_from_string(crypto::KeyType::Ed25519, &start.public_key_hex)
+    let Some(public) =
+        crypto::public_key_from_canonical_hex(crypto::KeyType::Ed25519, &start.public_key_hex)
     else {
+        let refusal = QueryResponse::error(InvalidKey.to_string());
+        send(transport, ServerFrame::Response(refusal)).await;
         return SessionEnd::Closed;
     };
     let public: Arc<dyn crypto::PublicKey> = Arc::from(public);

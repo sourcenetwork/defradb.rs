@@ -174,7 +174,11 @@ impl Planner {
                                             .first_index_of_name(&filter_field)
                                             .is_none()
                                         {
-                                            child_mapping.add(idx, &filter_field);
+                                            child_mapping.add_schema_field_named(
+                                                &target_collection,
+                                                idx,
+                                                &filter_field,
+                                            );
                                         }
                                         if !child_mapping
                                             .render_keys
@@ -209,7 +213,11 @@ impl Planner {
                                     {
                                         if child_mapping.first_index_of_name(order_field).is_none()
                                         {
-                                            child_mapping.add(idx, order_field);
+                                            child_mapping.add_schema_field_named(
+                                                &target_collection,
+                                                idx,
+                                                order_field,
+                                            );
                                         }
                                         if !child_mapping
                                             .render_keys
@@ -239,14 +247,19 @@ impl Planner {
                             .iter()
                             .position(|f| f.name == *field_name)
                         {
-                            child_mapping.add(idx, field_name);
+                            child_mapping.add_schema_field_named(
+                                &target_collection,
+                                idx,
+                                field_name,
+                            );
                             child_mapping.add_render_key(idx, field_name);
                         }
                     }
 
                     // Add fields referenced by the filter so they appear in the output
-                    // for post-processing filter evaluation
-                    if let Some(ref filter) = target.filter {
+                    // for post-processing filter evaluation.
+                    let mut needs_filter_join = false;
+                    if let Some(filter) = &target.filter {
                         for filter_field in filter.referenced_fields() {
                             // Skip special fields
                             if filter_field.starts_with('_') {
@@ -258,9 +271,17 @@ impl Planner {
                                 .iter()
                                 .position(|f| f.name == filter_field)
                             {
+                                // A logical wrapper can hide every nested field name. The
+                                // relation itself still needs to be joined before matching.
+                                needs_filter_join |=
+                                    target_collection.fields[idx].kind.is_relation();
                                 // Add to child mapping if not already present
                                 if child_mapping.first_index_of_name(&filter_field).is_none() {
-                                    child_mapping.add(idx, &filter_field);
+                                    child_mapping.add_schema_field_named(
+                                        &target_collection,
+                                        idx,
+                                        &filter_field,
+                                    );
                                     child_mapping.add_render_key(idx, &filter_field);
                                 }
                             }
@@ -281,7 +302,11 @@ impl Planner {
                                     .position(|f| f.name == *order_field)
                                 {
                                     if child_mapping.first_index_of_name(order_field).is_none() {
-                                        child_mapping.add(idx, order_field);
+                                        child_mapping.add_schema_field_named(
+                                            &target_collection,
+                                            idx,
+                                            order_field,
+                                        );
                                         child_mapping.add_render_key(idx, order_field);
                                     }
                                 }
@@ -315,7 +340,11 @@ impl Planner {
                                     .max(target_collection.fields.len()),
                             };
                             if child_mapping.first_index_of_name(&group_field) != Some(idx) {
-                                child_mapping.add(idx, &group_field);
+                                child_mapping.add_schema_field_named(
+                                    &target_collection,
+                                    idx,
+                                    &group_field,
+                                );
                             }
                             child_mapping.add_render_key(idx, &group_field);
                         }
@@ -371,10 +400,11 @@ impl Planner {
                         }
                     };
 
-                    let child_index_result = if scan_filter
-                        .as_ref()
-                        .is_some_and(|filter| filter.has_relation_filters())
-                    {
+                    let defer_filter = needs_filter_join
+                        || scan_filter
+                            .as_ref()
+                            .is_some_and(|filter| filter.has_relation_filters());
+                    let child_index_result = if defer_filter {
                         None
                     } else {
                         self.try_select_child_index(
@@ -409,10 +439,8 @@ impl Planner {
                             child_scan = child_scan.with_fetcher(fetcher.clone());
                         }
                         // Go places aggregate target filters on the scanNode in explain output.
-                        if let Some(ref filter) = scan_filter {
-                            if !filter.has_relation_filters() {
-                                child_scan = child_scan.with_filter(filter.clone());
-                            }
+                        if let Some(filter) = scan_filter.as_ref().filter(|_| !defer_filter) {
+                            child_scan = child_scan.with_filter(filter.clone());
                         }
                         Box::new(child_scan)
                     };
@@ -507,23 +535,22 @@ impl Planner {
                     }
 
                     // Insert ACP permission filter for the aggregate child collection (if ACP-protected).
-                    child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection);
+                    child_plan =
+                        self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
 
                     // Set up child mapping in parent for TypeJoin (after sub-join modifications)
                     mapping.set_child_at(effective_relation_index, child_scan_mapping.clone());
 
-                    // Find the back-reference field
-                    let target_relation_field = target_collection.fields.iter().find(|f| {
-                        if !f.kind.is_relation() {
-                            return false;
-                        }
-                        if let Some(rel_id) = f.kind.relation_collection_id() {
-                            rel_id == parent_collection.version_id
-                                || rel_id == parent_collection.name
-                        } else {
-                            false
-                        }
-                    });
+                    // The other side of this relation, found as a selection's join
+                    // finds it: another relation may link the same collections.
+                    let target_relation_field =
+                        relation_field.relation_name.as_deref().and_then(|name| {
+                            target_collection.field_by_relation(
+                                name,
+                                &parent_collection.name,
+                                relation_field_name,
+                            )
+                        });
 
                     let child_relation_index = target_relation_field
                         .and_then(|f| {

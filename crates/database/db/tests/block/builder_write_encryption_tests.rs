@@ -584,7 +584,7 @@ fn delete_block_links_no_encryption() {
             &blockstore,
             &headstore,
             &created.doc_id,
-            8,
+            DocRef::new(8, 8),
             "schema-v1",
             None,
         )

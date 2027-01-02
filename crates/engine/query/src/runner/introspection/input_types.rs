@@ -1,4 +1,7 @@
-use async_graphql::dynamic::*;
+use super::schema_model::{
+    EnumDef as Enum, EnumValueDef as EnumItem, InputObjectDef as InputObject,
+    InputValueDef as InputValue, TypeRef,
+};
 use rapidhash::{RapidHashMap, RapidHashSet};
 use schema::{CollectionVersion, FieldKind, ScalarArrayKind, ScalarKind};
 
@@ -194,6 +197,10 @@ pub(super) fn build_mutation_input_type(collection: &CollectionVersion) -> Input
 
 /// Convert field kind to input type ref (for mutation inputs).
 pub(super) fn field_kind_to_input_type_ref(kind: &FieldKind) -> TypeRef {
+    if kind.is_blob() {
+        // A Blob is written as the base64 of its bytes, which no object holds.
+        return TypeRef::named("String");
+    }
     match kind {
         FieldKind::Scalar(scalar) => {
             let name = scalar_to_gql_name(scalar);
@@ -229,7 +236,7 @@ pub(super) fn get_filter_type_for_field(
             ScalarKind::NillableBool => "BooleanOperatorBlock".to_string(),
             ScalarKind::NillableDateTime => "DateTimeOperatorBlock".to_string(),
             ScalarKind::NillableJson => "JSON".to_string(),
-            ScalarKind::NillableBlob | ScalarKind::None => "StringOperatorBlock".to_string(),
+            ScalarKind::NillableBlob => "BlobOperatorBlock".to_string(),
             _ => "StringOperatorBlock".to_string(),
         },
         FieldKind::ScalarArray(arr) => match arr {

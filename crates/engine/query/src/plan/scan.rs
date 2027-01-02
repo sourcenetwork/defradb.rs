@@ -110,6 +110,15 @@ pub struct ScanNode {
     vector_returned: RapidHashSet<String>,
     /// Whether the exhaustive fallback has been opened.
     vector_fell_back: bool,
+    /// The rows the read checks above this scan let through, when they can
+    /// hide candidates it cannot see. A routed page is full when this reaches
+    /// `k`, not when the scan has emitted `k` candidates.
+    vector_page: Option<crate::planner::vector_routing::AcceptedRows>,
+    /// How many enclosing joins are draining this scan for parent IDs. While
+    /// any is, the read checks above it are not deciding a page, so it reads
+    /// the collection directly. Drains nest (an inner join's init runs inside
+    /// an outer join's drain), so this counts them instead of flagging one.
+    parent_drains: usize,
     /// Whether to show deleted documents
     show_deleted: bool,
     /// Current document
@@ -167,6 +176,8 @@ impl ScanNode {
             vector_k: 0,
             vector_returned: RapidHashSet::new(),
             vector_fell_back: false,
+            vector_page: None,
+            parent_drains: 0,
             show_deleted: false,
             current_doc: Doc::default(),
             docs: Vec::new(),
@@ -221,6 +232,14 @@ impl ScanNode {
         self
     }
 
+    /// Set the read checks above this scan, whose accepted-row count says
+    /// whether a routed page is full. Without them a page is `k` emitted
+    /// candidates; with them it is `k` rows that cleared the checks.
+    pub fn with_vector_page(mut self, page: crate::planner::vector_routing::AcceptedRows) -> Self {
+        self.vector_page = Some(page);
+        self
+    }
+
     /// Only activate this route when a join supplies its parent scope.
     pub fn with_parent_vector_route(mut self, route: VectorRoute) -> Self {
         self.parent_vector_route = Some(route);
@@ -243,7 +262,7 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_exhausted {
+        if self.drain_disables_route() || self.vector_exhausted {
             return Ok(false);
         }
 
@@ -311,6 +330,12 @@ impl ScanNode {
         // Only once a stream is actually open, so an explain never names an
         // index for a scan that fell through to reading the whole collection.
         self.vector_indexed = true;
+        // The read checks above this scan decide what the page's `k` rows are,
+        // so they are told what to count now that this scan really streams from
+        // the index: rows that cleared them, not rows it emitted.
+        if let Some(page) = &self.vector_page {
+            page.set_target(route.k);
+        }
         Ok(true)
     }
 
@@ -332,7 +357,11 @@ impl ScanNode {
         let (Some(route), Some(fetcher)) = (self.vector_route.clone(), self.fetcher.clone()) else {
             return Ok(false);
         };
-        if self.vector_fell_back || !self.vector_exhausted || self.emitted >= route.k {
+        if self.drain_disables_route()
+            || self.vector_fell_back
+            || !self.vector_exhausted
+            || !self.page_is_short(route.k)
+        {
             return Ok(false);
         }
 
@@ -340,6 +369,7 @@ impl ScanNode {
             collection = %self.collection.name,
             index_id = route.index_id,
             emitted = self.emitted,
+            accepted = self.vector_page.as_ref().map(|page| page.count()),
             wanted = route.k,
             returned = self.vector_returned.len(),
             "vector index exhausted before the page filled, reading the collection"
@@ -353,15 +383,64 @@ impl ScanNode {
             .await?;
         self.stream = Some(self.projected(stream));
         self.vector_fell_back = true;
+        // The page below is now the whole collection's, not the index's, so the
+        // filter pulls whatever it needs again: leaving a target here would pin
+        // it to one check in flight for the rest of the scan.
+        if let Some(page) = &self.vector_page {
+            page.clear_target();
+        }
+        // A fallen-back scan reads the collection; naming the index would
+        // describe a search that never served the page.
+        self.vector_indexed = false;
         Ok(true)
+    }
+
+    /// Whether an enclosing join is draining this scan and the page is counted
+    /// in rows a read check above the join accepts. During the drain that check
+    /// does not run, so the routed page can never fill: read the collection.
+    fn drain_disables_route(&self) -> bool {
+        self.parent_drains > 0 && self.vector_page.is_some()
+    }
+
+    /// Whether the index has already produced the routed page. Under read
+    /// checks the page is the first `k` candidates they let through, and every
+    /// later candidate is farther than those rows, so the rest of the batch
+    /// need not be read: doing so would hand the consumer rows it discards,
+    /// serialize the tail's checks, and leave a trace of documents beyond the
+    /// page in an explain. A fallback reads the collection in storage order, so
+    /// its page is never decided by a prefix.
+    fn routed_page_is_full(&self) -> bool {
+        let (Some(route), Some(_)) = (&self.vector_route, &self.vector_page) else {
+            return false;
+        };
+        self.vector_indexed
+            && !self.vector_fell_back
+            && !self.drain_disables_route()
+            && !self.page_is_short(route.k)
+    }
+
+    /// The index entries this scan reports having read.
+    ///
+    /// A protected routed scan reads entries for candidates the reader may not
+    /// read, so once it has given up on the index its count says how many such
+    /// documents the index holds: it reports none, in its explain and in the
+    /// counters a join reads from it. While the index still serves the page the
+    /// read check above caps the count at the rows it let through.
+    fn reported_index_reads(&self) -> u64 {
+        if self.vector_page.is_some() && self.vector_fell_back {
+            0
+        } else {
+            self.exec_info.indexes_fetched
+        }
     }
 
     /// The vector index serving this scan, by name.
     ///
     /// `indexFetches` alone cannot say which index was used, so a scan narrowed
-    /// by a vector index names it. Its absence means the scan was not routed,
-    /// which is the difference between "the index answered this" and "some
-    /// index was read".
+    /// by a vector index names it. Its absence means the index did not serve
+    /// the page: the scan was not routed, or it fell back to reading the
+    /// collection, which is the difference between "the index answered this"
+    /// and "some index was read".
     fn vector_index_name(&self) -> Option<&str> {
         if !self.vector_indexed {
             return None;
@@ -374,16 +453,35 @@ impl ScanNode {
             .map(|index| index.name.as_str())
     }
 
+    /// Whether the routed page still owes rows `k`.
+    ///
+    /// A page is `k` emitted candidates, or under read checks that can hide
+    /// them, `k` rows those checks let through.
+    fn page_is_short(&self, k: usize) -> bool {
+        match &self.vector_page {
+            Some(page) => page.count() < k,
+            None => self.emitted < k,
+        }
+    }
+
     /// Whether a short page is worth asking the index to widen for.
     ///
     /// Counted at this scan, which is sound only because the planner refuses to
     /// route a query whose rows can be rejected above it: an `OrderNode` blocks
     /// and consumes everything, so widening cannot be driven by the consumer
-    /// still pulling.
+    /// still pulling. A routed scan under a document policy or an app read
+    /// check is the exception: rows it emits can be dropped above it, so a
+    /// page is full when those checks accepted `k` rows, not when this scan
+    /// emitted `k`. [`AcceptedRows`](crate::planner::vector_routing::AcceptedRows)
+    /// carries that count.
     fn wants_more_candidates(&self) -> bool {
-        self.vector_route
-            .as_ref()
-            .is_some_and(|route| !self.vector_exhausted && self.emitted < route.k)
+        let Some(route) = self.vector_route.as_ref() else {
+            return false;
+        };
+        if self.vector_exhausted {
+            return false;
+        }
+        self.page_is_short(route.k)
     }
 
     pub fn with_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
@@ -479,6 +577,14 @@ impl PlanNode for ScanNode {
         true
     }
 
+    fn set_parent_drain(&mut self, draining: bool) {
+        if draining {
+            self.parent_drains += 1;
+        } else {
+            self.parent_drains = self.parent_drains.saturating_sub(1);
+        }
+    }
+
     fn accepts_chunk_source_ids(&self) -> bool {
         self.chunk_source_index.is_some()
     }
@@ -491,6 +597,11 @@ impl PlanNode for ScanNode {
         self.position = 0;
         // Reset execution stats
         self.exec_info = ExecInfo::default();
+        // A target left by an earlier run would pin the filter above to one
+        // check in flight; the index stream sets a fresh one when it opens.
+        if let Some(page) = &self.vector_page {
+            page.clear_target();
+        }
 
         // If docs weren't provided and we have a fetcher, open a stream over the
         // collection instead of materializing it - callers that stop pulling
@@ -506,10 +617,19 @@ impl PlanNode for ScanNode {
         self.emitted = 0;
 
         if !self.docs_provided {
-            if self.vector_route.is_some() && self.open_vector_stream().await? {
+            if self.vector_route.is_some()
+                && !self.drain_disables_route()
+                && self.open_vector_stream().await?
+            {
                 self.initialized = true;
                 return Ok(());
             }
+            // The routed stream did not serve the page (a drain, an index that
+            // is exhausted or too wide for the budget, a search with nothing
+            // new), so whatever this scan reads below is the collection's: a
+            // point read, a chunk scope or the full stream. Marking it here
+            // covers every one of them.
+            self.vector_fell_back = self.vector_route.is_some();
             if let Some(ref fetcher) = self.fetcher {
                 // get_by_ids excludes deleted documents; showDeleted retains
                 // the existing stream so tombstones keep their deletion status.
@@ -556,7 +676,6 @@ impl PlanNode for ScanNode {
                     }
                 };
                 self.stream = Some(self.projected(stream));
-                self.vector_fell_back = self.vector_route.is_some();
             } else {
                 // No docs provided and no fetcher - this is a programming error.
                 // Either pre-load docs with with_docs() or attach a fetcher with with_fetcher().
@@ -597,6 +716,9 @@ impl PlanNode for ScanNode {
         // examined document instead of only the returned ones.
         if self.stream.is_some() {
             loop {
+                if self.routed_page_is_full() {
+                    return Ok(false);
+                }
                 let pulled = match self.stream.as_mut() {
                     Some(stream) => stream.next_with_budget(&mut self.scan_budget).await?,
                     None => None,
@@ -608,11 +730,13 @@ impl PlanNode for ScanNode {
                         is_deleted,
                     )?,
                     None => {
-                        if self.wants_more_candidates() && self.open_vector_stream().await? {
-                            continue;
-                        }
-                        if self.open_vector_fallback_scan().await? {
-                            continue;
+                        if !self.drain_disables_route() {
+                            if self.wants_more_candidates() && self.open_vector_stream().await? {
+                                continue;
+                            }
+                            if self.open_vector_fallback_scan().await? {
+                                continue;
+                            }
                         }
                         return Ok(false);
                     }
@@ -652,8 +776,14 @@ impl PlanNode for ScanNode {
 
                 if self.vector_route.is_some() {
                     match (doc.doc_id(), self.vector_fell_back) {
-                        // Already returned by the routed phase.
-                        (Some(doc_id), true) if self.vector_returned.contains(doc_id) => continue,
+                        // Already returned by the routed phase: the fallback
+                        // re-read a row the page already had, so its read is
+                        // taken back off the counters the explain shows.
+                        (Some(doc_id), true) if self.vector_returned.contains(doc_id) => {
+                            self.exec_info.docs_fetched -= 1;
+                            self.exec_info.fields_fetched -= doc.stored_field_count as u64;
+                            continue;
+                        }
                         (Some(doc_id), false) => {
                             self.vector_returned.insert(doc_id.to_string());
                         }
@@ -714,6 +844,13 @@ impl PlanNode for ScanNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        // `current_doc` is this row alone: a stream pull moves the document in,
+        // and the pre-loaded path copies it out of the vector, which it keeps
+        // for a re-init (a join re-scans its child per parent).
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -785,7 +922,10 @@ impl PlanNode for ScanNode {
     }
 
     fn exec_info(&self) -> ExecInfo {
-        self.exec_info.clone()
+        ExecInfo {
+            indexes_fetched: self.reported_index_reads(),
+            ..self.exec_info.clone()
+        }
     }
 
     fn explain_execute_inner(&self) -> serde_json::Value {
@@ -806,7 +946,7 @@ impl PlanNode for ScanNode {
         // A routed search already counted every index entry it read. A scan
         // narrowed by a search run elsewhere did not see those reads, so it
         // reports the search as one fetch.
-        let index_fetches = self.exec_info.indexes_fetched
+        let index_fetches = self.reported_index_reads()
             + u64::from(self.vector_indexed && self.vector_route.is_none());
         obj.insert("indexFetches".to_string(), serde_json::json!(index_fetches));
         if let Some(name) = self.vector_index_name() {

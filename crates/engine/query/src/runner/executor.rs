@@ -159,9 +159,7 @@ impl ScopedDecision {
     /// The walk could not finish: the provider's error is the request's
     /// answer, not a refusal the node arm decided.
     fn failed(error: crate::error::QueryError) -> Self {
-        Self::refused(QueryResponse::error(QueryResponseError::from_query_error(
-            error,
-        )))
+        Self::refused(QueryResponse::from_query_error(error))
     }
 
     fn allowed(backstop: Option<Arc<super::scoped_fetcher::DecidedCollections>>) -> Self {
@@ -386,7 +384,7 @@ impl QueryExecutor for QueryRunner {
     async fn execute(&self, request: QueryRequest) -> QueryResponse {
         let mut prepared = match self.prepare_request(&request).await {
             Ok(prepared) => prepared,
-            Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
+            Err(error) => return QueryResponse::from_query_error(error),
         };
         loop {
             let response = self
@@ -405,9 +403,7 @@ impl QueryExecutor for QueryRunner {
                         "retry input resolution returned no preparation capsule",
                     )
                 }
-                Err(error) => {
-                    return QueryResponse::error(QueryResponseError::from_query_error(error))
-                }
+                Err(error) => return QueryResponse::from_query_error(error),
             }
         }
     }
@@ -464,6 +460,46 @@ impl QueryExecutor for QueryRunner {
     ) -> Result<Arc<dyn crate::CollectionProvider>> {
         self.for_request(context)
             .transaction_collection_provider(handle)
+    }
+
+    async fn on_commit_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnCommit,
+    ) -> Result<()> {
+        let job = crate::txn::txn_job(move |turn| {
+            Box::pin(async move {
+                let registered: Result<()> = turn
+                    .context()
+                    .and_then(|transaction| transaction.on_commit(callback));
+                crate::txn::TxnOutput::from_value(registered)
+            })
+        });
+        self.registry
+            .run_as_erased(context, handle, None, job)
+            .await?
+            .into_value()
+    }
+
+    async fn on_abort_in_txn(
+        &self,
+        context: &RequestContext,
+        handle: &TransactionHandle,
+        callback: storage::corekv::OnAbort,
+    ) -> Result<()> {
+        let job = crate::txn::txn_job(move |turn| {
+            Box::pin(async move {
+                let registered: Result<()> = turn
+                    .context()
+                    .and_then(|transaction| transaction.on_abort(callback));
+                crate::txn::TxnOutput::from_value(registered)
+            })
+        });
+        self.registry
+            .run_as_erased(context, handle, None, job)
+            .await?
+            .into_value()
     }
 
     async fn observe_document_owners_in_txn(
@@ -599,6 +635,18 @@ impl QueryExecutor for QueryRunner {
         rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
     )> {
         self.registry.indexes_in_txn_as(context, collection).await
+    }
+
+    async fn all_indexes_in_txn_as(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<
+        Vec<(
+            schema::CollectionVersion,
+            rapidhash::RapidHashMap<u32, defra_core::ActionExecution>,
+        )>,
+    > {
+        self.registry.all_indexes_in_txn_as(context).await
     }
 
     async fn set_active_collection_version_as(
@@ -948,7 +996,7 @@ impl QueryRunner {
         };
         let parsed = match parsed {
             Ok(parsed) => parsed,
-            Err(error) => return QueryResponse::error(QueryResponseError::from_query_error(error)),
+            Err(error) => return QueryResponse::from_query_error(error),
         };
 
         let read = matches!(&parsed, ParsedOperation::Query { .. })
@@ -979,9 +1027,7 @@ impl QueryRunner {
         )
         .await
         {
-            return QueryResponse::error(
-                QueryResponseError::new(e.to_string()).with_invalid_request(e.is_invalid_request()),
-            );
+            return QueryResponse::from_query_error(e);
         }
 
         let decision = check_nac(self, &request.identity, &parsed).await;
@@ -1001,6 +1047,7 @@ impl QueryRunner {
         };
 
         let mut warnings: Vec<GqlWarning> = Vec::new();
+        let mut refusals: Vec<crate::error::QueryError> = Vec::new();
 
         // Route to appropriate handler based on operation type
         // Pass identity and variables through for ACP permission checks and variable substitution
@@ -1024,6 +1071,7 @@ impl QueryRunner {
                             runner.read_fetcher(),
                             identity,
                             &mut warnings,
+                            &mut refusals,
                         )
                         .await
                 }
@@ -1054,6 +1102,7 @@ impl QueryRunner {
                                 runner.read_fetcher().as_ref(),
                                 identity,
                                 &mut warnings,
+                                &mut refusals,
                             )
                             .await?;
                         // `run_prepared` serves one request outside any explicit
@@ -1148,7 +1197,10 @@ impl QueryRunner {
         match result {
             Ok(data) => QueryResponse {
                 data: Some(data),
-                errors: vec![],
+                errors: refusals
+                    .into_iter()
+                    .map(QueryResponseError::from_query_error)
+                    .collect(),
                 extensions: None,
             }
             .with_warnings(warnings),

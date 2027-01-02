@@ -63,13 +63,11 @@ impl crate::database::DB {
         let name_key = CollectionNameKey::new(actual_name);
         {
             let systemstore = txn.systemstore()?;
+            let replaces_on_demand = !old_schema.is_active
+                && new_schema.is_active
+                && crate::view::activation::serves_on_demand(&systemstore, actual_name).await?;
             let key = CollectionKey::new(old_version_id);
-            let data = serde_json::to_vec(&new_schema).map_err(|e| {
-                Error::collection_schema_json(
-                    format!("failed to serialize updated schema version '{old_version_id}'"),
-                    e,
-                )
-            })?;
+            let data = crate::definition::stored_definition(&new_schema)?;
             systemstore.set(&key.bytes(), &data).await?;
             // The collection's name belongs to its active version: only this
             // version's own activation or deactivation moves it. An inactive
@@ -81,6 +79,11 @@ impl crate::database::DB {
             } else if old_schema.is_active {
                 systemstore.delete(&name_key.bytes()).await?;
             }
+            // Between plain rows and view blocks, the view is built again.
+            let changes_form = new_schema.query.is_some()
+                && old_schema.view_storage.is_stored()
+                && new_schema.view_storage.is_stored()
+                && old_schema.view_storage != new_schema.view_storage;
             if !old_schema.is_active && new_schema.is_active {
                 crate::database::action::retire_active_refresh(
                     &systemstore,
@@ -90,8 +93,48 @@ impl crate::database::DB {
             } else if !new_schema.is_active
                 || old_schema.query != new_schema.query
                 || crate::is_refreshable_view(old_schema) != crate::is_refreshable_view(&new_schema)
+                || changes_form
             {
                 crate::database::action::retire_view_refresh(&systemstore, old_schema).await?;
+            }
+            if new_schema.is_active && !old_schema.is_active {
+                self.activate_view_generation(
+                    txn,
+                    &new_schema,
+                    old_schema.is_active,
+                    replaces_on_demand,
+                )
+                .await?;
+            }
+            // An `OnDemand` view patched to a stored mode goes on running
+            // live until its build completes.
+            if new_schema.is_active
+                && old_schema.is_active
+                && new_schema.query.is_some()
+                && !old_schema.view_storage.is_stored()
+                && new_schema.view_storage.is_stored()
+            {
+                views::generation::run_live_until_built(&txn.headstore()?, new_schema.root_id)
+                    .await?;
+            }
+            // The active version patched to `OnDemand` runs live at once: a
+            // running build is abandoned and the truncated mark cleared
+            // (`defra.view.settings.storage.change`). An inactive version's
+            // value only waits for its activation.
+            if new_schema.is_active
+                && new_schema.query.is_some()
+                && old_schema.view_storage.is_stored()
+                && !new_schema.view_storage.is_stored()
+            {
+                views::generation::abandon_build(&txn.headstore()?, new_schema.root_id, true)
+                    .await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
+            }
+            if new_schema.is_active && old_schema.is_active && changes_form {
+                views::generation::change_form(&txn.headstore()?, new_schema.root_id).await?;
+                self.sweep_view_generations_on_commit(&txn.datastore()?)
+                    .await?;
             }
         }
         let has_transform = |schema: &CollectionVersion| {
@@ -114,6 +157,18 @@ impl crate::database::DB {
             )
             .await?;
         }
+        // An activation or a changed transform changes how stored documents
+        // migrate to the active version, which no write notes.
+        let transform_changed = new_schema.previous_version != old_schema.previous_version;
+        if (is_isactive_only_change && new_schema.is_active) || transform_changed {
+            crate::sync_query::restart_backfills(
+                &txn.systemstore()?,
+                &txn.datastore()?,
+                old_schema.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
+        }
         let lens_collection = has_transform(&new_schema).then(|| new_schema.collection_id.clone());
         if new_schema.is_active || old_schema.is_active {
             let cached_collection = match new_schema.is_active {
@@ -130,6 +185,8 @@ impl crate::database::DB {
             }
             let collections = std::sync::Arc::clone(&self.collections);
             let registered_name = actual_name.to_owned();
+            let switches = std::sync::Arc::clone(&self.view_switches);
+            let deactivated = (!new_schema.is_active).then(|| new_schema.clone());
             txn.on_commit(OnCommit::OrderedAndWait(Box::new(move || {
                 collections.rcu(|old| {
                     let mut cache = old.clone();
@@ -147,6 +204,9 @@ impl crate::database::DB {
                     }
                     cache
                 });
+                if let Some(deactivated) = &deactivated {
+                    switches.end_latest(deactivated, views::AbandonReason::Deactivated);
+                }
             })))?;
         }
         if let Some(collection_id) = lens_collection {

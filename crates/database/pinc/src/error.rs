@@ -29,6 +29,8 @@ pub enum Error {
     TooManyHubs { max: usize, count: usize },
     #[error("the pinc connection limit must be between 1 and {max}, not {count}")]
     MaxConnections { max: usize, count: usize },
+    #[error("the pinc topic limit must be between 1 and {max}, not {count}")]
+    MaxTopics { max: usize, count: usize },
     #[error(
         "pinc hub {ticket} names {count} addresses: a hub is named by one, its UDP socket or a stream carrier"
     )]
@@ -73,6 +75,10 @@ pub enum Error {
         #[source]
         source: pinc::Error,
     },
+    #[error("stream code {code} is reserved; application codes start at {min}")]
+    ReservedStreamCode { code: u64, min: u64 },
+    #[error("stream code {code} is too large; application codes end at {max}")]
+    StreamCodeTooLarge { code: u64, max: u64 },
     #[error("connection closed")]
     ConnectionClosed {
         #[source]
@@ -85,6 +91,9 @@ pub enum Error {
     Stream(#[source] pinc::Error),
     #[error("failed to generate a peer key: {0}")]
     GenerateSeed(#[source] crypto::Error),
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("peer key file task failed: {0}")]
+    SeedTask(#[source] edge::EdgeError),
     #[error("{operation} '{}': {source}", path.display())]
     SeedIo {
         operation: &'static str,
@@ -92,6 +101,21 @@ pub enum Error {
         #[source]
         source: std::io::Error,
     },
+    #[error(transparent)]
+    Prolly(#[from] prolly::Error),
+    /// A pull's peer gave no answer the opener can take: none in time, or
+    /// one that is not signed by it or not well formed, a node that fails the
+    /// walk's checks included (`cause`). Ask the next peer.
+    #[error("prolly pull from {peer} got no answer: {reason}")]
+    PullUnanswered {
+        peer: String,
+        reason: String,
+        #[source]
+        cause: Option<prolly::Error>,
+    },
+    /// A pull's peer does not hold a node of the tree it offered.
+    #[error("prolly pull from {peer}: the peer does not hold node {hash} of the tree it offered")]
+    PullNodeMissing { peer: String, hash: String },
     #[error("transport error: {context}: {source}")]
     PeerIdentity {
         context: &'static str,

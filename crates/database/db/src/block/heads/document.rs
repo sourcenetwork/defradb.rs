@@ -40,6 +40,23 @@ pub const PUBLISHED: &[u8] = &[];
 /// that links it): the delta is applied, and the head is not published.
 pub const APPLIED: &[u8] = b"a";
 
+/// The name in a document's set that marks it as having held an encrypted
+/// block. Every head's name has a `/`, so this is no head's.
+const ENCRYPTED: &[u8] = b"!encrypted";
+
+/// Mark the document as having held an encrypted block, for good: the mark is
+/// only ever superseded ahead, and with no head of its name to add, nothing
+/// takes it out of the set (`proofs/lean/ViewEncryptedSkip.lean`).
+pub fn mark_encrypted(write: &mut Write) {
+    write.supersede_ahead(ENCRYPTED);
+}
+
+/// Whether the document ever held an encrypted block. Nothing else says so to
+/// a view that syncs, so whatever stores an encrypted block must set the mark.
+pub fn is_marked_encrypted(set: &Set) -> bool {
+    set.is_ahead(ENCRYPTED)
+}
+
 /// The name of a head in its document's set.
 pub fn name(field: &str, cid: &Cid) -> Vec<u8> {
     let cid = CidText::new(cid);
@@ -75,13 +92,21 @@ pub async fn load(reader: &dyn Reader, doc_short_id: u64) -> crate::Result<Set> 
         .map_err(crate::Error::from)
 }
 
-/// Merge a write into the document's set. One per set per transaction.
+/// Merge a write into the document's set, and note the document for every
+/// sync query of its collection (`note`; `None` only where the collection is
+/// unknown, or where the write moves heads between layouts without changing
+/// them). One per set per transaction.
 pub async fn commit(
     writer: &datastore::NamespaceView,
     doc_short_id: u64,
     write: &Write,
+    note: Option<crate::sync_query::NoteTo<'_>>,
 ) -> crate::Result<()> {
-    merge_set(writer, &set_key(doc_short_id), write).await
+    merge_set(writer, &set_key(doc_short_id), write).await?;
+    match note {
+        Some(to) => crate::sync_query::note(writer, to, doc_short_id).await,
+        None => Ok(()),
+    }
 }
 
 /// The key of a head's publication guard in the earlier layout, which the

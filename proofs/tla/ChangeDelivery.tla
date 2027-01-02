@@ -36,7 +36,8 @@
 \* once_key), crates/database/db/src/event/gate.rs (Gate::admits),
 \* crates/database/db/src/merge/merge_handler/composite_persist.rs
 \* (persist_merged_document), crates/foundation/events/src/channel_bus.rs
-\* (ChannelBus::publish_raw, LossCounter::reserve),
+\* (ChannelBus::publish_raw), crates/foundation/events/src/subscription.rs
+\* (LossCounter::reserve),
 \* crates/foundation/events/src/document_changes.rs (ChangePublisher::publish)
 \* and crates/engine/query/src/runner/arrivals.rs (execute_arrivals_query).
 EXTENDS Integers, FiniteSets, Sequences

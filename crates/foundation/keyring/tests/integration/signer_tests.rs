@@ -3,6 +3,35 @@
 use std::sync::Arc;
 
 use keyring::{Error, FileKeyring, KeyHandle, KeyType, Keyring};
+use zeroize::Zeroizing;
+
+struct HardwareKeyring;
+
+impl Keyring for HardwareKeyring {
+    fn set(&self, _name: &str, _key: &[u8]) -> keyring::Result<()> {
+        unreachable!()
+    }
+
+    fn get(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+        unreachable!()
+    }
+
+    fn get_private_key(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+        Err(Error::YubiKeyPrivateOperation)
+    }
+
+    fn public_key(&self, _name: &str) -> keyring::Result<Zeroizing<Vec<u8>>> {
+        Ok(Zeroizing::new(vec![0; 65]))
+    }
+
+    fn delete(&self, _name: &str) -> keyring::Result<()> {
+        unreachable!()
+    }
+
+    fn list(&self) -> keyring::Result<Vec<String>> {
+        unreachable!()
+    }
+}
 
 #[test]
 fn test_key_handle_creation() {
@@ -64,6 +93,14 @@ fn test_key_handle_verify_key_missing() {
     let handle = KeyHandle::new(keyring, "nonexistent", KeyType::Secp256k1).unwrap();
     let result = handle.verify_key();
     assert!(result.is_err());
+}
+
+#[test]
+fn verified_handle_accepts_a_hardware_public_key() {
+    let handle =
+        KeyHandle::new_verified(Arc::new(HardwareKeyring), "9c", KeyType::Secp256r1).unwrap();
+
+    assert_eq!(handle.public_key_bytes().unwrap().len(), 65);
 }
 
 #[test]

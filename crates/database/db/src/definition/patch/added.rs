@@ -15,12 +15,7 @@ impl crate::database::DB {
         version: CollectionVersion,
     ) -> Result<()> {
         let version_id = &version.version_id;
-        let data = serde_json::to_vec(&version).map_err(|e| {
-            Error::collection_schema_json(
-                format!("failed to serialize added schema version '{version_id}'"),
-                e,
-            )
-        })?;
+        let data = crate::definition::stored_definition(&version)?;
         {
             let systemstore = txn.systemstore()?;
             systemstore
@@ -38,11 +33,15 @@ impl crate::database::DB {
                     &version.collection_id,
                 )
                 .await?;
+                let replaces_on_demand =
+                    crate::view::activation::serves_on_demand(&systemstore, &version.name).await?;
                 systemstore
                     .set(
                         &CollectionNameKey::new(&version.name).bytes(),
                         version_id.as_bytes(),
                     )
+                    .await?;
+                self.activate_new_view_version(txn, &version, replaces_on_demand)
                     .await?;
             }
         }
@@ -54,9 +53,20 @@ impl crate::database::DB {
             .then(|| version.collection_id.clone());
 
         if version.is_active {
+            let systemstore = txn.systemstore()?;
+            let mut rooted = version.clone();
+            crate::collection::populate_collection_root_id(&systemstore, &mut rooted).await?;
+            crate::sync_query::refuse_filtered_field_change(&systemstore, &rooted).await?;
+            crate::sync_query::restart_backfills(
+                &systemstore,
+                &txn.datastore()?,
+                rooted.resolved_root_id(),
+                Some(&self.owed.requests),
+            )
+            .await?;
             let registered_name = version.name.clone();
             let cached_collection =
-                Collection::load_index_actions(version, &txn.systemstore()?).await?;
+                Collection::load_index_actions(rooted, &txn.systemstore()?).await?;
             if txn.is_explicit() {
                 txn.cache_collection(cached_collection.clone());
             }

@@ -11,6 +11,7 @@ use crate::plan::{
     AllDocsNode, GroupAlias, GroupByNode, InnerAggregateDef, LimitNode, OrderByNode, SelectNode,
 };
 use crate::planner::PlanNode;
+use rapidhash::RapidHashMap;
 
 impl super::Planner {
     /// Apply GroupBy/OrderBy/Limit nodes to the plan.
@@ -18,6 +19,7 @@ impl super::Planner {
     /// Handles two paths:
     /// - With GROUP BY: GroupByNode → Aggregates → alias filter → OrderBy → Limit
     /// - Without GROUP BY: OrderBy → [AllDocsNode] → Aggregates → Limit
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::planner) fn apply_groupby_ordering_limit(
         &self,
         mut plan: Box<dyn PlanNode>,
@@ -26,6 +28,7 @@ impl super::Planner {
         index_provides_ordering: bool,
         join_provides_ordering: bool,
         ordered_prefix: usize,
+        aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
     ) -> Result<Box<dyn PlanNode>> {
         let has_group_by = select.group_by.is_some();
         let mut groups_keep_source_order = true;
@@ -98,6 +101,10 @@ impl super::Planner {
                                         // alias that shadows its name.
                                         inner_aggs.push(InnerAggregateDef {
                                             aggregate_type: inner_agg.aggregate_type,
+                                            filter: inner_agg
+                                                .targets
+                                                .first()
+                                                .and_then(|target| target.filter.clone()),
                                             output_key: inner_agg.output_name().to_string(),
                                             field_index,
                                             // Read the physical field, not a child alias shadowing its name.
@@ -160,6 +167,9 @@ impl super::Planner {
                                                         };
                                                     third_aggs.push(InnerAggregateDef {
                                                         aggregate_type: third_agg.aggregate_type,
+                                                        filter: third_agg.targets.first().and_then(
+                                                            |target| target.filter.clone(),
+                                                        ),
                                                         output_key: third_agg
                                                             .output_name()
                                                             .to_string(),
@@ -315,7 +325,7 @@ impl super::Planner {
             }
 
             // 5. Add aggregate nodes (after grouping)
-            plan = self.add_aggregate_nodes(plan, select, scan_mapping)?;
+            plan = self.add_aggregate_nodes(plan, select, scan_mapping, aggregate_internal_keys)?;
 
             // 5b. Apply _alias filter AFTER aggregation
             // Alias filters on aggregate fields (e.g., filter: {_alias: {Total: {_gt: 100}}})
@@ -398,7 +408,7 @@ impl super::Planner {
             }
 
             // 7. Add aggregate nodes (for top-level aggregates without GROUP BY)
-            plan = self.add_aggregate_nodes(plan, select, scan_mapping)?;
+            plan = self.add_aggregate_nodes(plan, select, scan_mapping, aggregate_internal_keys)?;
 
             // 8. Apply limit/offset or cursor pagination node (AFTER aggregates, matching Go behavior)
             if select.is_cursor {

@@ -9,7 +9,7 @@ use regolith::{KeyClass, KeyClassifier};
 use super::DefraKeyClassifier;
 use crate::corekv::{Error, Key, Store};
 use crate::keys::{HeadstoreColPublishedKey, HeadstoreColSetKey, HeadstoreDocSetKey};
-use crate::stores::piece_keys::{piece_key, piece_part_key};
+use crate::stores::piece_keys::{list_key, piece_key, piece_part_key};
 use crate::{RegolithStore, RegolithStoreOptions};
 
 const CID: &str = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
@@ -86,6 +86,9 @@ fn every_other_family_has_its_declared_class() {
         b"d/iplog/7/3/head",
         b"d/iplog/7/3/row/00000000000000000001",
         b"/iplog/7/3/head",
+        b"d/sqlog/7/3/head",
+        b"d/sqlog/7/3/row/00000000000000000001",
+        b"/sqlog/7/3/head",
     ] {
         assert_eq!(class(key), KeyClass::Log, "{key:?}");
     }
@@ -98,6 +101,11 @@ fn every_other_family_has_its_declared_class() {
         b"d/vplog",
         b"d/iplog",
         b"d/iprec/7/3/\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"d/sqlog",
+        b"d/sqroot/7/3",
+        b"d/sqm/7/3/\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"d/sqfill/7/3",
+        b"s/sq/reg/7",
         b"h/p/\x01/0000000000000001/cid",
         b"h/p/applied",
         b"h/r/\x01/field/cid",
@@ -107,6 +115,11 @@ fn every_other_family_has_its_declared_class() {
         b"d/del/collection/\x01",
         b"d/v/collection/\x01",
         b"d/\x01/\x02/value",
+        b"h/vh/\x07/\x03/////////////////////////////////",
+        b"h/vh/\x07",
+        b"h/vn/\x07/\x03",
+        b"d/vi/\x07/\x03//////////////////////////////////\x00",
+        b"d/vi/\x07/\x03//////////////////////////////////\xfb\xff\xff\xff\xff",
         b"s/d/p/doc",
         b"s/seq/doc",
         b"a/zanzibar/7/rel/users/bae-1/owner/subject",
@@ -166,6 +179,28 @@ fn pieces_and_their_parts_are_content_addressed() {
     assert_eq!(class(&part[..part.len() - 1]), KeyClass::Ordinary);
     assert_eq!(
         class(&[part.as_slice(), b"\x00"].concat()),
+        KeyClass::Ordinary
+    );
+}
+
+/// A piece list's key names its bytes, and no other shape is a list key.
+#[test]
+fn a_piece_list_key_is_content_addressed() {
+    let cid = blake3_raw_cid();
+    assert_eq!(class(&list_key(&cid)), KeyClass::ContentAddressed);
+    for key in [
+        b"l".as_slice(),
+        b"l\x01",
+        b"l\x01\x55",
+        b"l\x01\x55\x1e",
+        b"l\x01\x55\x00\x03ab",
+    ] {
+        assert_eq!(class(key), KeyClass::Ordinary, "{key:?}");
+    }
+    let list = list_key(&cid);
+    assert_eq!(class(&list[..list.len() - 1]), KeyClass::Ordinary);
+    assert_eq!(
+        class(&[list.as_slice(), b"\x00"].concat()),
         KeyClass::Ordinary
     );
 }
@@ -241,6 +276,9 @@ fn ordinary_decision_keys_have_one_winner() {
             b"h/p/applied",
             b"h/r/\x01/field/cid",
             b"h/rc/1/cid",
+            b"h/vh/\x07/\x03/////////////////////////////////",
+            b"h/vn/\x07/\x03",
+            b"d/vi/\x07/\x03//////////////////////////////////\x00",
             b"s/d/p/doc",
             b"a/zanzibar/owner",
             b"d/del/doc",

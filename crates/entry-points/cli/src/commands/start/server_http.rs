@@ -37,6 +37,7 @@ fn query_limits(config: &Config) -> query::QueryLimits {
         max_filter_depth: config.api.query_max_filter_depth,
         max_fragment_nesting: config.api.query_max_fragment_nesting,
         max_join_rows: config.api.query_max_join_rows,
+        max_blob_response_bytes: config.api.query_max_blob_response_bytes,
     }
 }
 
@@ -190,13 +191,16 @@ impl Node {
     }
 
     #[cfg(feature = "postgres")]
-    pub(super) fn build_pg_server(
+    pub(super) async fn build_pg_server(
         client: Arc<dyn db::Client>,
         config: &Config,
         query_setup: &QueryRunnerSetup,
         edge: &edge::Edge,
     ) -> Result<Option<pg_compat::PgServer>> {
         if config.api.pg_address.is_empty() {
+            if config.api.pg_require_tls {
+                tracing::warn!("api.pg_require_tls is set but api.pg_address is empty; no Postgres endpoint runs");
+            }
             return Ok(None);
         }
 
@@ -212,15 +216,21 @@ impl Node {
         let pg_schema_manager: Arc<dyn pg_compat::SchemaManager> =
             Arc::new(crate::pg_schema::PgSchema(client));
 
-        Ok(Some(
-            pg_compat::PgServer::new(
-                pg_addr,
-                query_setup.runner.clone(),
-                query_setup.collection_provider.clone(),
-                Some(pg_schema_manager),
-                edge.clone(),
-            )
-            .with_join_memory_bytes(config.api.pg_join_memory_bytes),
-        ))
+        let mut server = pg_compat::PgServer::new(
+            pg_addr,
+            query_setup.runner.clone(),
+            query_setup.collection_provider.clone(),
+            Some(pg_schema_manager),
+            edge.clone(),
+        )
+        .with_join_memory_bytes(config.api.pg_join_memory_bytes)
+        .require_tls(config.api.pg_require_tls);
+        if config.api.tls_enabled() {
+            server = server
+                .with_tls(&config.api.pubkey_path, &config.api.privkey_path)
+                .await
+                .map_err(|e| Error::InvalidConfig(format!("Postgres TLS: {e}")))?;
+        }
+        Ok(Some(server))
     }
 }

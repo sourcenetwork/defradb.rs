@@ -48,11 +48,11 @@ impl QueryRunner {
     /// 2. Computes the aggregate (count, sum, avg, etc.)
     /// 3. Stores the result under the aggregate's output name
     pub(crate) fn compute_relation_aggregates(
-        &self,
         mut results: Vec<JsonValue>,
         select: &Select,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
+        blob_targets: &RapidHashMap<String, RapidHashSet<String>>,
     ) -> Result<Vec<JsonValue>> {
         let mut aggregates_info = Vec::new();
         for requestable in &select.fields {
@@ -67,7 +67,7 @@ impl QueryRunner {
                     continue;
                 }
                 let precision = if agg.aggregate_type == AggregateType::Sum {
-                    float32_targets.get(&float32_target_key(target)).copied()
+                    float32_targets.get(&target_key(target)).copied()
                 } else {
                     None
                 };
@@ -127,6 +127,9 @@ impl QueryRunner {
                             }
                             Requestable::FullTextSearch(fts) => {
                                 fields.insert(fts.output_name().to_string());
+                            }
+                            Requestable::Blob(blob) => {
+                                fields.insert(blob.field.output_name().to_string());
                             }
                         }
                     }
@@ -205,119 +208,30 @@ impl QueryRunner {
                             });
                         if let Some(relation_data) = relation_data {
                             if let JsonValue::Array(items) = relation_data {
-                                // Array data: relation or inline array aggregate
-                                // Step 1: Apply filter to array elements
-                                let filtered_items: Vec<&JsonValue> = if let Some(ref filter) =
-                                    target.filter
-                                {
-                                    // Check if the filter has field-based conditions
-                                    // (keys that are not operators like _gt, _eq, etc.)
-                                    let has_field_conditions = filter.has_field_conditions();
-
-                                    items
-                                        .iter()
-                                        .filter(|item| {
-                                            if has_field_conditions {
-                                                // Field-based filter like {rating: {_gt: 4.8}}
-                                                // Match against the entire item object
-                                                filter.matches_json_object(item).unwrap_or(false)
-                                            } else {
-                                                // Operator-only filter like {_gt: 4.8}
-                                                // Extract the field value and match against it
-                                                let val = match field_name {
-                                                    Some(f) => item
-                                                        .as_object()
-                                                        .and_then(|o| o.get(f))
-                                                        .unwrap_or(&JsonValue::Null),
-                                                    None => *item,
-                                                };
-                                                filter.matches_scalar_value(val).unwrap_or(false)
-                                            }
-                                        })
-                                        .collect()
-                                } else {
-                                    items.iter().collect()
-                                };
-
-                                // Step 2: Apply order (sort array elements before limit/offset)
-                                // The order field may differ from the aggregate field (e.g., order by "name", sum "rating")
-                                // Supports nested paths (e.g., order: {publisher: {yearOpened: ASC}})
-                                let mut ordered_items = filtered_items;
-                                if let Some(ref order) = target.order {
-                                    if let Some(condition) = order.conditions.first() {
-                                        let fields = &condition.fields;
-                                        let desc = matches!(
-                                            condition.direction,
-                                            crate::mapper::OrderDirection::Desc
-                                        );
-                                        ordered_items.sort_by(|a, b| {
-                                            let resolve_value =
-                                                |item: &&JsonValue| -> Option<JsonValue> {
-                                                    // For scalar inline arrays, order: ASC/DESC has no field path
-                                                    // (fields is either empty or contains a single empty string)
-                                                    if fields.is_empty()
-                                                        || (fields.len() == 1
-                                                            && fields[0].is_empty())
-                                                    {
-                                                        return Some((*item).clone());
-                                                    }
-                                                    // Start with the first field
-                                                    let first = &fields[0];
-                                                    let mut current = item
-                                                        .as_object()
-                                                        .and_then(|o| o.get(first.as_str()))
-                                                        .cloned()?;
-                                                    // Resolve remaining nested fields
-                                                    for key in &fields[1..] {
-                                                        current = match current {
-                                                            JsonValue::Object(ref obj) => {
-                                                                obj.get(key.as_str())?.clone()
-                                                            }
-                                                            _ => return None,
-                                                        };
-                                                    }
-                                                    Some(current)
-                                                };
-                                            let a_val = resolve_value(a);
-                                            let b_val = resolve_value(b);
-                                            let cmp = crate::plan::compare_json_values(
-                                                a_val.as_ref(),
-                                                b_val.as_ref(),
-                                            );
-                                            if desc {
-                                                cmp.reverse()
-                                            } else {
-                                                cmp
-                                            }
+                                use crate::plan::aggregate::select_target_items_with_blobs;
+                                let blobs = blob_targets.get(&target_key(target));
+                                // A deferred filter or a reused join can supply nulls
+                                // even though AVG normally excludes them on the scan.
+                                // They must not consume a slot in the target's page.
+                                let final_items = match (agg_type, field_name) {
+                                    (AggregateType::Average, Some(field))
+                                        if target.limit.is_some() =>
+                                    {
+                                        let present = items.iter().filter(|row| {
+                                            row.get(field).is_some_and(|v| !v.is_null())
                                         });
+                                        select_target_items_with_blobs(present, target, blobs)?
                                     }
-                                }
-
-                                // Step 3: Apply limit/offset
-                                let final_items: Vec<&JsonValue> =
-                                    if let Some(ref limit) = target.limit {
-                                        let offset = limit.offset as usize;
-                                        let sliced = if offset < ordered_items.len() {
-                                            &ordered_items[offset..]
-                                        } else {
-                                            &[][..]
-                                        };
-                                        match limit.limit {
-                                            Some(l) => {
-                                                sliced.iter().take(l as usize).copied().collect()
-                                            }
-                                            None => sliced.to_vec(),
-                                        }
-                                    } else {
-                                        ordered_items
-                                    };
-
-                                // Step 4: Compute aggregate over final items
+                                    _ => select_target_items_with_blobs(items, target, blobs)?,
+                                };
                                 match agg_type {
                                     AggregateType::Count => {
                                         total_count += match target.group_by {
                                             Some(ref group_by) => {
-                                                distinct_group_count(&final_items, group_by)
+                                                crate::plan::aggregate::distinct_group_count(
+                                                    &final_items,
+                                                    group_by,
+                                                )
                                             }
                                             None => final_items.len() as i64,
                                         };
@@ -564,33 +478,6 @@ impl QueryRunner {
     }
 }
 
-/// Number of distinct `group_by` keys across relation items.
-///
-/// An item missing a grouped field is keyed as null, so all such items share
-/// one group. A single relation is fetched under its ID field, so `author`
-/// falls back to `_authorID` (see `GroupBy::resolved_fields`).
-fn distinct_group_count(items: &[&JsonValue], group_by: &crate::mapper::GroupBy) -> i64 {
-    items
-        .iter()
-        .map(|item| {
-            group_by
-                .fields
-                .iter()
-                .map(|name| {
-                    item.get(name.as_str())
-                        .or_else(|| {
-                            item.get(CollectionVersion::relation_id_field_name(name).as_str())
-                        })
-                        .unwrap_or(&JsonValue::Null)
-                        .to_string()
-                })
-                .collect::<Vec<_>>()
-                .join("\u{1}")
-        })
-        .collect::<RapidHashSet<_>>()
-        .len() as i64
-}
-
 /// Extract a numeric value from a JSON item for aggregate computation.
 ///
 /// Handles two cases:
@@ -613,8 +500,9 @@ fn extract_value<'item>(
     }
 }
 
-/// The key [`float32_relation_targets`] records a target under.
-fn float32_target_key(target: &AggregateTarget) -> String {
+/// The key a per-target lookup ([`float32_relation_targets`],
+/// [`blob_relation_targets`]) records a target under.
+fn target_key(target: &AggregateTarget) -> String {
     format!(
         "{}.{}",
         target.host_name,
@@ -708,7 +596,62 @@ pub(crate) fn float32_relation_targets(
                 _ => None,
             };
             if let Some(sum) = sum {
-                targets.insert(float32_target_key(target), sum);
+                targets.insert(target_key(target), sum);
+            }
+        }
+    }
+    targets
+}
+
+/// The aggregate targets of `select` that filter a related collection holding
+/// Blobs, keyed like [`float32_relation_targets`], each mapped to the Blob field
+/// names of that collection.
+///
+/// A relation aggregate filters rendered JSON rather than the mapping, so it
+/// needs to know which of the target collection's fields are Blobs to compare
+/// them by identity, as every mapping-driven filter path already does.
+pub(crate) fn blob_relation_targets(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &RapidHashMap<String, Arc<CollectionVersion>>,
+) -> RapidHashMap<String, RapidHashSet<String>> {
+    let by_id = |id: &str| {
+        collections
+            .values()
+            .find(|c| c.collection_id == id || c.version_id == id)
+    };
+    let mut targets = RapidHashMap::new();
+    for field in &select.fields {
+        let Requestable::Aggregate(agg) = field else {
+            continue;
+        };
+        for target in &agg.targets {
+            if target.filter.is_none() {
+                continue;
+            }
+            let Some(host) = collection.field_by_name(&target.host_name) else {
+                continue;
+            };
+            if !host.kind.is_relation() {
+                continue;
+            }
+            // An empty target id is a self-reference, as in the join planner.
+            let related = match host.kind.relation_collection_id() {
+                Some("") => Some(collection),
+                Some(id) => by_id(id).or_else(|| collections.get(id)).map(Arc::as_ref),
+                None => None,
+            };
+            let Some(related) = related else {
+                continue;
+            };
+            let blobs: RapidHashSet<String> = related
+                .fields
+                .iter()
+                .filter(|f| f.kind.is_blob())
+                .map(|f| f.name.clone())
+                .collect();
+            if !blobs.is_empty() {
+                targets.insert(target_key(target), blobs);
             }
         }
     }
@@ -818,8 +761,9 @@ mod float32_tests {
                         }
                     }"#,
                 )
-                .await
-                .unwrap();
+                .await;
+            assert!(!result.has_errors(), "{:?}", result.errors);
+            let result = result.data.unwrap();
 
             assert_eq!(
                 result,

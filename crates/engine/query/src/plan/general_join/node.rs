@@ -3,7 +3,7 @@ use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
-use crate::error::{QueryError, Result};
+use crate::error::{BlobRefusal, QueryError, Result};
 use crate::planner::{Doc, ExecInfo, PlanNode};
 
 /// The fields and page that define one general join.
@@ -110,12 +110,9 @@ impl GeneralJoinNode {
                 return Err(join_cap_error(self.fields.max_rows));
             }
 
-            let child = self.child_plan.value();
-            if let Some(key) = Self::join_key(child, &self.fields.child_field_indices) {
-                self.child_cache
-                    .entry(key)
-                    .or_default()
-                    .push(child.deep_clone());
+            let child = self.child_plan.take_value();
+            if let Some(key) = Self::join_key(&child, &self.fields.child_field_indices) {
+                self.child_cache.entry(key).or_default().push(child);
             }
         }
 
@@ -137,15 +134,17 @@ impl GeneralJoinNode {
             .unwrap_or(usize::MAX);
         let children = children.iter().skip(offset).take(limit).collect::<Vec<_>>();
 
-        parent.set(
-            self.fields.output_index,
-            JsonValue::Array(
-                children
-                    .iter()
-                    .map(|child| self.child_mapping.render_doc_to_json(child))
-                    .collect(),
-            ),
-        );
+        let mut refusals: Vec<BlobRefusal> = Vec::new();
+        let children = children
+            .iter()
+            .map(|child| {
+                let (rendered, child_refusals) = self.child_mapping.render_child_to_json(child);
+                refusals.extend(child_refusals);
+                rendered
+            })
+            .collect();
+        parent.set(self.fields.output_index, JsonValue::Array(children));
+        parent.refuse(self.fields.output_index, refusals);
     }
 }
 
@@ -177,7 +176,7 @@ impl PlanNode for GeneralJoinNode {
             return Ok(false);
         }
 
-        let mut parent = self.parent_plan.value().deep_clone();
+        let mut parent = self.parent_plan.take_value();
         self.attach_children(&mut parent);
         self.current_doc = parent;
         Ok(true)
@@ -185,6 +184,10 @@ impl PlanNode for GeneralJoinNode {
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {
@@ -197,6 +200,10 @@ impl PlanNode for GeneralJoinNode {
 
     fn source(&self) -> Option<&dyn PlanNode> {
         Some(self.parent_plan.as_ref())
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
     }
 
     async fn join_fetched(

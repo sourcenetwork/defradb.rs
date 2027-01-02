@@ -1,7 +1,9 @@
-//! Shared SDL and matchers for the `@pieces` tests.
+//! Shared SDL, values and matchers for the Blob tests.
 
-use integration_test::actions::{Actions, AddCollection, GetCollections};
+use defra_core::BlobValue;
+use integration_test::actions::{Actions, AddCollection, GetCollections, Request};
 use integration_test::m;
+use integration_test::scenario::Common;
 use serde_json::{json, Value};
 
 /// `Recording` with `audio` cut at `@pieces`.
@@ -85,5 +87,43 @@ pub fn lists_pieces(collection: &str, field: &str, record: Value) -> Actions {
         }),
         ..Default::default()
     }
+    .into()
+}
+
+/// Past the inline limit, so the value is cut.
+pub const LARGE: usize = 200 * 1024;
+
+pub fn bytes_of(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+pub fn blob_hash(bytes: &[u8]) -> String {
+    BlobValue::inline(bytes.to_vec()).id().to_cid().to_string()
+}
+
+/// A query every client must answer with exactly `expected`.
+pub fn reads(request: &str, expected: serde_json::Value) -> Request {
+    Request {
+        request: request.into(),
+        expected_data: expected,
+        common: Common {
+            compare: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A cut value that still fits, in base64, in the one argument the CLI's update
+/// takes it as: Linux caps an argument at 128 KiB.
+pub const LARGE_UPDATE: usize = 80 * 1024;
+
+/// The one commit of `field` carries `stored` bytes.
+pub fn delta_holds(field: &str, stored: usize) -> Actions {
+    let encoded = stored.div_ceil(3) * 4;
+    reads(
+        &format!("query {{ _commits(filter: {{fieldName: {{_eq: \"{field}\"}}}}) {{ delta }} }}"),
+        json!({ "_commits": [{ "delta": m::length(encoded as u64) }] }),
+    )
     .into()
 }

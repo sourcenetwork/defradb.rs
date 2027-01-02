@@ -17,7 +17,8 @@ use crate::collection::Collection;
 use crate::database::DB;
 use crate::index::IndexManager;
 use crate::write::autocommit::helpers::{
-    register_block_doc_id_mappings, write_branchable_collection_block, write_local_update,
+    register_block_doc_id_mappings, register_piece_owners, write_branchable_collection_block,
+    write_local_update,
 };
 use crate::write::WriteStores;
 
@@ -88,8 +89,25 @@ pub(crate) async fn write_blocks(
     heads: DocHeadsSnapshot,
     context: &RequestContext,
     inputs: Option<&PreparedInputMemo>,
+    cut_roots: &[defra_core::ListRoot],
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
+    register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
+    if collection.schema().is_dagless {
+        if context
+            .encryption()
+            .is_some_and(|config| config.is_enabled())
+        {
+            collection.schema().require_history("field encryption")?;
+        }
+        let written = crate::write::dagless::changed(target.doc_id, heads.max_priority() + 1)?;
+        collection.resolve_update_fields(doc, modified_fields);
+        return Ok(Updated {
+            cid: written.cid,
+            block: written.block,
+            collection_block: None,
+        });
+    }
     let built = build_document_blocks(
         stores.blockstore,
         stores.headstore,
@@ -115,6 +133,7 @@ pub(crate) async fn write_blocks(
         stores.headstore,
         &built,
         context.batch_session(),
+        Some(&db.owed.requests),
     )
     .await
     .map_err(|error| {

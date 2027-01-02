@@ -1,14 +1,15 @@
 //! Condition analysis and scoring for index selection.
 
 use document::{JsonPathPart, NormalValue};
-use schema::{FieldKind, IndexDescription};
+use schema::{CollectionVersion, FieldKind, IndexDescription};
 use serde_json::Map;
 use serde_json::Value as JsonValue;
 
-use crate::mapper::{Filter, FilterOp, OrderBy, OrderDirection};
+use crate::mapper::{Filter, FilterOp, OrderBy, OrderDirection, Select};
 
 use super::estimate::IndexEstimates;
-use super::types::{ConditionValue, FieldCondition};
+use super::filter_to_scan::filter_to_index_scan;
+use super::types::{ConditionValue, FieldCondition, IndexScanType};
 
 /// Determines if a filter condition should force a fallback to full scan instead of using the index.
 /// Matches Go's `shouldFallbackToFullScan` in indexer_iterators.go.
@@ -45,6 +46,10 @@ pub(super) fn should_fallback_to_full_scan(
     // JSON indexes only store leaf values (scalars), not objects or arrays.
     // If the filter value is a complex type, fall back to full scan.
     if is_json_field {
+        if holds_object(&cond.value) {
+            return true;
+        }
+
         // An element that is an object or an array has no entry, and a negative
         // op passes it, so the index would miss the document. A property under
         // an array operator is an error the full scan must raise.
@@ -103,6 +108,14 @@ pub(super) fn should_fallback_to_full_scan(
     field_kind.map(|kind| kind.is_array()).unwrap_or(false)
         && matches!(cond.op, FilterOp::Eq | FilterOp::Ne)
         && matches!(cond.value, ConditionValue::Multiple(_))
+}
+
+fn holds_object(value: &ConditionValue) -> bool {
+    match value {
+        ConditionValue::Single(value) => value.as_blob().is_some(),
+        ConditionValue::Multiple(values) => values.iter().any(|value| value.as_blob().is_some()),
+        ConditionValue::Pattern(_) => false,
+    }
 }
 
 fn looks_for_null(cond: &FieldCondition) -> bool {
@@ -373,6 +386,16 @@ pub fn can_be_ordered_by_filtered_index(
         }
         reversed = Some(reverse);
     }
+    // InScan can reverse the lookup keys, but scans each matching prefix
+    // forward. Leave the varying suffix to the per-prefix sort before paging.
+    if reversed == Some(true)
+        && ordered.len() > 1
+        && conditions.iter().any(|condition| {
+            condition.field_name == index.fields[0].name && condition.op == FilterOp::In
+        })
+    {
+        return (false, false);
+    }
     (true, reversed.unwrap_or(false))
 }
 
@@ -440,6 +463,65 @@ pub fn select_best_index_with_estimates<'a>(
     } else {
         best_shape.map(|(index, _)| index)
     }
+}
+
+/// Two composite indexes can cover the same equality prefix but have unrelated
+/// suffixes. Break a filter tie by the full requested order, not installation
+/// order. A cursor's seek key must stay on the index that issued it.
+pub(crate) fn prefer_ordered_sibling<'a>(
+    select: &Select,
+    collection: &'a CollectionVersion,
+    estimates: &IndexEstimates,
+) -> Option<&'a IndexDescription> {
+    let filter = select.filter.as_ref()?;
+    let best = select_best_index_with_estimates(filter, &collection.indexes, estimates)?;
+    let Some(order) = &select.order_by else {
+        return Some(best);
+    };
+    if select.is_cursor
+        || select.cursor_params.is_some()
+        || select.group_by.is_some()
+        || best.fields.len() < 2
+        || collection.indexes.len() < 2
+        || order.conditions.iter().any(|condition| {
+            condition.fields.first().is_some_and(|name| {
+                collection
+                    .fields
+                    .iter()
+                    .any(|field| field.name == *name && field.kind.is_array())
+            })
+        })
+        || can_be_ordered_by_filtered_index(order, best, filter).0
+    {
+        return Some(best);
+    }
+    let prefix = |index: &IndexDescription| {
+        let scan = filter_to_index_scan(filter, index, None, &collection.fields, None, 0)?;
+        match scan.scan_type {
+            // A full scan for `_ne` or `_like` also has this shape, but
+            // an empty prefix does not establish a shared equality scope.
+            IndexScanType::PrefixScan { prefix_values, .. } if !prefix_values.is_empty() => {
+                Some(prefix_values.len())
+            }
+            _ => None,
+        }
+    };
+    let Some(fixed) = prefix(best) else {
+        return Some(best);
+    };
+    let scope = &best.fields[..fixed];
+    let score = score_index_for_filter(filter, best);
+    let count = estimates.get(&best.name);
+    let sibling = collection.indexes.iter().find(|index| {
+        index.name != best.name
+            && index.fields.len() > fixed
+            && index.fields.starts_with(scope)
+            && estimates.get(&index.name) == count
+            && can_be_ordered_by_filtered_index(order, index, filter).0
+            && score_index_for_filter(filter, index) == score
+            && prefix(index) == Some(fixed)
+    });
+    Some(sibling.unwrap_or(best))
 }
 
 /// Score an index for a filter (higher is better).

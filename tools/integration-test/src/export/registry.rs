@@ -84,6 +84,19 @@ macro_rules! registry {
             })*
             Err(format!("no action for op {}", step.op))
         }
+
+        /// The action a scenario step is.
+        pub fn action_from_wire(step: &WireStep) -> crate::Result<Actions> {
+            $({
+                let variants: Vec<Variant> = vec![$($variant),+];
+                if variants.iter().any(|v| v.op == step.op) {
+                    return from_wire_harness::<$op>(step, &variants)
+                        .map(Actions::$op)
+                        .map_err(crate::Error::operation);
+                }
+            })*
+            Err(crate::Error::operation(format!("no action for op {}", step.op)))
+        }
     };
 }
 
@@ -108,6 +121,7 @@ registry! {
     AddDoc => [v("document.createManyEncrypted").all(&["documents", "encryptDoc"]), v("document.createMany").all(&["documents"]), v("document.createEncrypted").all(&["encryptDoc"]), v("document.save").all(&["upsert"]).implied(&[("upsert", "true")]), v("document.create")],
     AddDocumentSubscription => [v("peer.documents.add")],
     AddLens => [v("lens.add")],
+    ExpectLog => [v("node.expectLog")],
     LensFile => [v("lens.file")],
     AddNACActorRelationship => [v("nac.addActorRelationship")],
     AddNACCollectionRelationship => [v("nac.addCollectionRelationship")],
@@ -119,6 +133,7 @@ registry! {
     Benchmark => [v("query.benchmarkIndex")],
     Close => [v("node.stopForRestart").all(&["keepData"]).implied(&[("keepData", "true")]), v("node.close")],
     ConfigureMigration => [v("migration.set")],
+    ConvertGoStore => [v("backup.convertGoStore")],
     ConnectPeers => [v("peer.connect")],
     DeleteCollection => [v("collection.delete")],
     DeleteCollectionSubscription => [v("peer.collections.remove")],
@@ -156,6 +171,9 @@ registry! {
     NodeVersion => [v("node.version")],
     ObserveDocumentAccess => [v("dac.observeDocumentAccess")],
     OpenApiDocument => [v("http.openapiAlias").all(&["alias"]).implied(&[("alias", "true")]), v("http.openapi")],
+    HoldReplicatorChange => [v("replicator.holdChange")],
+    WhileReplicatorChangeHeld => [v("replicator.whileChangeHeld")],
+    AbandonReplicatorRemoval => [v("replicator.abandonRemoval")],
     Parallel => [v("scenario.expectPending").all(&["expectPending"]).implied(&[("expectPending", "true")]), v("action.parallel").when(all_safe), v("document.parallel")],
     PatchCollection => [v("schema.patchWhileCreating").all(&["collection", "document"]), v("schema.patchWithLensAsync").all(&["lens", "async"]).implied(&[("async", "true")]), v("schema.patchWithLens").all(&["lens"]), v("schema.patch")],
     PeerInfo => [v("peer.infoValidated").all(&["validated"]).implied(&[("validated", "true")]), v("peer.id").all(&["idOnly"]).implied(&[("idOnly", "true")]), v("peer.info")],
@@ -182,6 +200,7 @@ registry! {
     SyncBranchableCollection => [v("collection.syncBranchable")],
     SyncCollectionVersions => [v("collection.syncVersions")],
     SyncDocs => [v("document.sync")],
+    StageDocSync => [v("block.stageDocSync")],
     Truncate => [v("collection.truncate")],
     TxnBegin => [v("transaction.begin")],
     TxnCommit => [v("transaction.commit")],
@@ -196,4 +215,24 @@ registry! {
     WaitForSESync => [v("peer.awaitSESync")],
     WaitCompiledQueryHeld => [v("node.waitCompiledQueryHeld")],
     WaitForSync => [v("peer.awaitMerge").all(&["docID", "blockCID"]), v("peer.awaitUpdateFields").all(&["updatedFields"]).implied(&[("updatedFields", "true")]), v("peer.awaitUpdates").all(&["docIDs"]), v("peer.awaitUpdate")],
+    AddViewToSync => [v("viewSync.addView")],
+    ExpectViewPushRefused => [v("viewSync.expectPushRefused")],
+    ExpectViewStatus => [v("viewSync.awaitStatus")],
+    ReceiveView => [v("viewSync.receiveView")],
+    SyncView => [v("viewSync.syncView")],
+    ExpectCrowdedTreeWalked => [v("viewSync.expectCrowdedTreeWalked")],
+    ExpectForgedHistoryTaken => [v("viewSync.expectForgedHistoryTaken")],
+    ExpectJunkItemsTaken => [v("viewSync.expectJunkItemsTaken")],
+    ExpectHeldViewPushes => [v("viewSync.expectHeldPushes")],
+    ExpectPushUnanswered => [v("viewSync.expectPushUnanswered")],
+    HoldViewPushes => [v("viewSync.holdPushes")],
+    OpenViewPull => [v("viewSync.openPull")],
+    ReadForeignBlock => [v("viewSync.readForeignBlock")],
+    ReadViewPull => [v("viewSync.readPull")],
+    ServeCrowdedTree => [v("viewSync.serveCrowdedTree")],
+    ServeForgedHistory => [v("viewSync.serveForgedHistory")],
+    ServeJunkItems => [v("viewSync.serveJunkItems")],
+    StallVersions => [v("viewSync.stallVersions")],
+    WaitForGroupHeads => [v("viewSync.awaitGroupHeads")],
+    WaitForViewBuild => [v("viewSync.awaitBuild")],
 }

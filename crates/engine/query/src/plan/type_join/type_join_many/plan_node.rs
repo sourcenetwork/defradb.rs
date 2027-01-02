@@ -123,7 +123,7 @@ impl PlanNode for TypeJoinMany {
                 return Ok(false);
             }
 
-            let mut parent_doc = self.parent_plan.value().deep_clone();
+            let mut parent_doc = self.parent_plan.take_value();
 
             // Get parent's _docID for the lookup (O(1) cache lookup)
             let parent_doc_id = match parent_doc.doc_id() {
@@ -222,6 +222,10 @@ impl PlanNode for TypeJoinMany {
         &self.current_doc
     }
 
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
+    }
+
     async fn close(&mut self) -> Result<()> {
         self.parent_plan.close().await?;
         // child_plan was already closed in build_child_cache()
@@ -236,6 +240,10 @@ impl PlanNode for TypeJoinMany {
 
     fn source(&self) -> Option<&dyn PlanNode> {
         Some(self.parent_plan.as_ref())
+    }
+
+    fn set_parent_drain(&mut self, draining: bool) {
+        self.parent_plan.set_parent_drain(draining);
     }
 
     async fn join_fetched(

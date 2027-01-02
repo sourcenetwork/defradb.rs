@@ -32,8 +32,39 @@ pub(crate) fn view_outcome_drive(db: &Arc<DB>) -> Box<dyn Drive> {
 }
 
 impl DB {
+    /// Settles the batches an earlier process left, once per open: whoever
+    /// comes first sweeps them all, and the others wait for it. Until it is
+    /// done, such a batch owns its views' actions, and registering a build of
+    /// one is refused (`proofs/tla/ViewTxnBuildStart.tla`'s `Settle`). A batch
+    /// that cannot be settled is left to recovery's later turns.
+    pub(crate) async fn settle_leftover_view_batches(self: &Arc<Self>) {
+        self.active_actions
+            .leftover_batches
+            .get_or_init(async {
+                let mut after = None;
+                loop {
+                    let (id, batch) = match next_batch(self, after).await {
+                        Ok(Some(found)) => found,
+                        Ok(None) => return,
+                        Err(error) => {
+                            tracing::warn!(%error, "the view action batches left by a stop could not be read");
+                            return;
+                        }
+                    };
+                    after = Some(id);
+                    if let Err(error) = self.recover_view_action_batch(id, batch).await {
+                        tracing::warn!(batch = id, %error, "a view action batch left by a stop could not be settled");
+                    }
+                    workers::yield_now().await;
+                }
+            })
+            .await;
+    }
+
     /// Drive one bounded page of view action recovery on an embedded host
     /// that does not run the node's background maintenance task.
+    /// The first call after an open also settles every batch an earlier
+    /// process left.
     pub async fn resume_view_actions(self: &Arc<Self>) -> Result<()> {
         let saved = &self.active_actions.view_resume_after;
         let start = saved.load(Ordering::Relaxed);
@@ -73,8 +104,11 @@ impl Drive for ViewOutcomeDrive {
         TARGET.kind
     }
 
-    fn targets(&self, _db: &DB) -> std::result::Result<Vec<(String, Target)>, String> {
-        Ok(vec![(TARGET.kind.into(), TARGET)])
+    fn targets<'a>(
+        &'a self,
+        _db: &'a DB,
+    ) -> LocalBoxFuture<'a, std::result::Result<Vec<(String, Target)>, String>> {
+        Box::pin(async move { Ok(vec![(TARGET.kind.into(), TARGET)]) })
     }
 
     fn turn<'a>(
@@ -99,6 +133,7 @@ impl Drive for ViewOutcomeDrive {
             let Some(db) = self.db.upgrade() else {
                 return report;
             };
+            db.settle_leftover_view_batches().await;
             for _ in 0..pages {
                 let (id, batch) = match next_batch(&db, self.after.get()).await {
                     Ok(Some(batch)) => batch,

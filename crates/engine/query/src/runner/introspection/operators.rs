@@ -1,4 +1,4 @@
-use async_graphql::dynamic::*;
+use super::schema_model::{InputObjectDef as InputObject, InputValueDef as InputValue, TypeRef};
 
 /// Generates a `pub(super) fn build_*() -> InputObject` for scalar operator blocks.
 macro_rules! scalar_operator_block {
@@ -245,6 +245,45 @@ scalar_operator_block!(
     "DateTime",
     comparison
 );
+
+/// The `{hash, size}` a Blob filter compares by identity: the hash and the size.
+pub(super) fn build_blob_identity() -> InputObject {
+    InputObject::new("BlobIdentity")
+        .description("\nA Blob's identity: the hash of its bytes and how many bytes it holds.\n")
+        .field(
+            InputValue::new("hash", TypeRef::named_nn("String"))
+                .description(super::descriptions::BLOB_HASH),
+        )
+        .field(
+            InputValue::new("size", TypeRef::named_nn("Int"))
+                .description(super::descriptions::BLOB_SIZE),
+        )
+}
+
+/// `BlobOperatorBlock`: equality and membership by `{hash, size}`, a Rust
+/// extension Go generates no block for.
+pub(super) fn build_blob_operator_block() -> InputObject {
+    InputObject::new("BlobOperatorBlock")
+        .description(
+            "\nThese are the set of filter operators available for use when filtering on Blob\n values.\n",
+        )
+        .field(
+            InputValue::new("_eq", TypeRef::named("BlobIdentity"))
+                .description(super::descriptions::EQ_OPERATOR),
+        )
+        .field(
+            InputValue::new("_in", TypeRef::named_list("BlobIdentity"))
+                .description(super::descriptions::IN_OPERATOR),
+        )
+        .field(
+            InputValue::new("_neq", TypeRef::named("BlobIdentity"))
+                .description(super::descriptions::NEQ_OPERATOR),
+        )
+        .field(
+            InputValue::new("_nin", TypeRef::named_list("BlobIdentity"))
+                .description(super::descriptions::NIN_OPERATOR),
+        )
+}
 
 // --- Filter arg types ---
 

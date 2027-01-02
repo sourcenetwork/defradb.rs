@@ -33,7 +33,10 @@ impl RankedDoc {
                 return cmp;
             }
         }
-        self.sequence.cmp(&other.sequence)
+        self.doc
+            .row_key()
+            .cmp(&other.doc.row_key())
+            .then(self.sequence.cmp(&other.sequence))
     }
 }
 
@@ -65,7 +68,8 @@ impl Ord for RankedDoc {
 /// Follows Go DefraDB semantics:
 /// - Null values sort before non-null values (nulls first)
 /// - Multi-field ordering with proper precedence
-/// - Stable sort preserves original order for equal elements
+/// - Stable sort preserves original order for equal elements, except that the
+///   rows a view reads from another view then sort by row key
 pub struct OrderByNode {
     source: Box<dyn PlanNode>,
     order_by: OrderBy,
@@ -126,7 +130,7 @@ impl OrderByNode {
                 self.exhausted = true;
                 break;
             }
-            let doc = self.source.value().deep_clone();
+            let doc = self.source.take_value();
             if let Some(first) = self.buffer.first() {
                 let same_prefix =
                     self.order_by.conditions[..self.ordered_prefix]
@@ -244,7 +248,7 @@ impl OrderByNode {
                 return cmp;
             }
         }
-        Ordering::Equal
+        a.row_key().cmp(&b.row_key())
     }
 
     /// Static version of compare_by_condition
@@ -420,7 +424,7 @@ impl PlanNode for OrderByNode {
 
         // Buffer all documents from source
         while self.source.next().await? {
-            self.buffer.push(self.source.value().deep_clone());
+            self.buffer.push(self.source.take_value());
         }
 
         // Extract references for use in closure to avoid borrowing issues
@@ -444,13 +448,17 @@ impl PlanNode for OrderByNode {
             return Ok(false);
         }
 
-        self.current_doc = self.buffer[self.position].deep_clone();
+        self.current_doc = std::mem::take(&mut self.buffer[self.position]);
         self.position += 1;
         Ok(true)
     }
 
     fn value(&self) -> &Doc {
         &self.current_doc
+    }
+
+    fn take_value(&mut self) -> Doc {
+        std::mem::take(&mut self.current_doc)
     }
 
     async fn close(&mut self) -> Result<()> {

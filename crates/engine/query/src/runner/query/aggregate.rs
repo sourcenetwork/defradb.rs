@@ -330,6 +330,7 @@ impl QueryRunner {
             show_deleted: false,
             is_encrypted: false,
             exhaustive: false,
+            read_once: false,
             selection_type: crate::mapper::SelectionType::Object,
             document_mapping: crate::document::DocumentMapping::default(),
             is_cursor: false,
@@ -343,6 +344,15 @@ impl QueryRunner {
             Some(collection) => estimate_select(fetcher, collection, &filter_select).await?,
             None => None,
         };
+        let view_orders = self
+            .view_orders(&filter_select.collection_name, &collections_map)
+            .await;
+        let live_views = super::super::live_views::live_views(
+            fetcher,
+            &filter_select.collection_name,
+            &collections_map,
+        )
+        .await?;
         let fetcher_arc = FetcherWrapper::new(fetcher);
         let collections: Vec<CollectionVersion> =
             collections_map.values().map(|c| (**c).clone()).collect();
@@ -358,9 +368,14 @@ impl QueryRunner {
             .with_retry_inputs(self.retry_inputs.clone())
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
-            .with_index_estimates(index_estimates);
+            .with_index_estimates(index_estimates)
+            .with_live_views(live_views)
+            .with_view_orders(view_orders);
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
+        }
+        if self.view_sources {
+            planner = planner.with_view_sources();
         }
         let plan_result = planner.plan_with_index_info(&filter_select)?;
         warnings.extend(plan_result.warnings);
@@ -374,8 +389,7 @@ impl QueryRunner {
 
             let mut docs = Vec::new();
             while plan.next().await? {
-                let doc = plan.value().deep_clone();
-                docs.push(doc);
+                docs.push(plan.take_value());
             }
             Ok(docs)
         }

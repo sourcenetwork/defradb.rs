@@ -715,6 +715,11 @@ impl NamespaceView {
         }
     }
 
+    /// The rootstore of the same transaction, with no namespace prefix.
+    pub fn root(&self) -> RootView {
+        RootView::new(self.txn.clone())
+    }
+
     /// A handle to this view that does not keep the transaction in use, so
     /// the transaction can still commit or roll back while it is held.
     pub fn downgrade(&self) -> WeakNamespaceView {
@@ -765,6 +770,16 @@ impl NamespaceView {
     /// Register `callback` to run once if the shared transaction commits.
     pub async fn on_commit(&self, callback: OnCommit) -> crate::Result<()> {
         (self.txn.on_commit_engine(callback).await).map_err(crate::Error::Engine)
+    }
+
+    /// Get a key outside every namespace, such as a prolly tree node's.
+    pub async fn root_get(&self, key: &[u8]) -> crate::Result<Option<Bytes>> {
+        self.txn.root_get(key).await
+    }
+
+    /// Set a key outside every namespace, such as a prolly tree node's.
+    pub async fn root_set(&self, key: &[u8], value: &[u8]) -> crate::Result<()> {
+        self.txn.root_set(key, value).await
     }
 }
 
@@ -875,6 +890,32 @@ impl RootView {
     /// Delete a key.
     pub async fn delete(&self, key: &[u8]) -> crate::Result<()> {
         (self.txn.root_delete_engine(key).await).map_err(crate::Error::Engine)
+    }
+}
+
+/// A prolly publication staged through the root view commits with the rest
+/// of its transaction (`Publication::stage`).
+impl storage::stores::prolly_nodes::ProllyTxn for RootView {
+    fn read<'txn>(
+        &'txn self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, Option<Bytes>> {
+        Box::pin(self.txn.root_get_engine(key))
+    }
+
+    fn write<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+        value: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_set_engine(key, value))
+    }
+
+    fn remove<'txn>(
+        &'txn mut self,
+        key: &'txn [u8],
+    ) -> storage::stores::prolly_nodes::ProllyTxnFuture<'txn, ()> {
+        Box::pin(self.txn.root_delete_engine(key))
     }
 }
 

@@ -1,14 +1,61 @@
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use serde_json::Value as JsonValue;
 use std::fmt::Write;
 
-use crate::document::{DocumentMapping, RenderKey};
-use crate::mapper::{AggregateType, Filter, Limit, OrderBy, OrderDirection};
+use crate::document::{project_blob_partial, BlobRead, DocumentMapping, RenderKey};
+use crate::error::{BlobRefusal, Result};
+use crate::mapper::{AggregateType, OrderDirection};
 use crate::plan::aggregate::{AggregateOp, Extreme, Extremum, SumOp};
 use crate::planner::Doc;
 
 use super::node::GroupByNode;
-use super::types::InnerAggregateDef;
+use super::types::{GroupAlias, InnerAggregateDef};
+
+/// What rendering one group refused.
+#[derive(Default)]
+pub(super) struct GroupRefusals {
+    refusals: Vec<BlobRefusal>,
+    /// The documents and fields whose refusals are in, as two aliases may show one document.
+    joined: RapidHashSet<(usize, usize)>,
+}
+
+impl GroupRefusals {
+    fn extend(&mut self, refusals: impl IntoIterator<Item = BlobRefusal>) {
+        self.refusals.extend(refusals);
+    }
+
+    /// Takes over what the join of `field` refused in `doc`.
+    pub(super) fn join(&mut self, doc: &Doc, field: usize) {
+        let mut refused = doc.refusals_of(field).peekable();
+        let shown = (std::ptr::from_ref(doc) as usize, field);
+        if refused.peek().is_some() && self.joined.insert(shown) {
+            self.refusals.extend(refused.cloned());
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Vec<BlobRefusal> {
+        std::mem::take(&mut self.refusals)
+    }
+}
+
+/// The value `render_key` renders of `doc`, with a Blob projected as asked.
+fn render_blob(render_key: &RenderKey, doc: &Doc, refusals: &mut GroupRefusals) -> JsonValue {
+    let value = doc
+        .get(render_key.index)
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    match &render_key.blob {
+        Some(read) => {
+            let (projected, refusal) = project_blob_partial(&value, read);
+            refusals.extend(refusal);
+            projected
+        }
+        None => {
+            refusals.join(doc, render_key.index);
+            value
+        }
+    }
+}
 
 impl GroupByNode {
     /// Build a JSON array of documents for the _group field.
@@ -18,11 +65,13 @@ impl GroupByNode {
         &self,
         docs: &[Doc],
         group_index: usize,
-        alias_filter: Option<&Filter>,
-        alias_order: Option<&OrderBy>,
-        alias_limit: Option<&Limit>,
-        alias_doc_ids: Option<&[String]>,
-    ) -> JsonValue {
+        alias: Option<&GroupAlias>,
+        refusals: &mut GroupRefusals,
+    ) -> Result<JsonValue> {
+        let alias_filter = alias.and_then(|alias| alias.filter.as_ref());
+        let alias_order = alias.and_then(|alias| alias.order.as_ref());
+        let alias_limit = alias.and_then(|alias| alias.limit.as_ref());
+        let alias_doc_ids = alias.and_then(|alias| alias.doc_ids.as_deref());
         // Get the child mapping for _group to determine which fields to render
         let child_mapping = self.document_mapping.child_at(group_index);
         let render_keys = if let Some(mapping) = child_mapping {
@@ -46,11 +95,12 @@ impl GroupByNode {
             && self.inner_group_by_fields.is_empty()
             && nested_group_index.is_none()
         {
-            return Self::render_docs_with_keys(
+            return Ok(Self::render_docs_with_keys(
                 docs.iter(),
                 render_keys,
                 self.collection_name.as_deref(),
-            );
+                refusals,
+            ));
         }
 
         let mut docs_to_render: Vec<&Doc> = if alias_filter.is_some() || alias_doc_ids.is_some() {
@@ -125,21 +175,27 @@ impl GroupByNode {
 
         // Check if we need to sub-group docs (inner groupBy)
         if !self.inner_group_by_fields.is_empty() {
-            return self.build_subgrouped_array(&docs_to_render, child_mapping);
+            return self.build_subgrouped_array(&docs_to_render, child_mapping, refusals);
         }
 
         // Check if child_mapping has a nested _group that requires sub-grouping
         if let Some((mapping, inner_group_index)) = child_mapping.zip(nested_group_index) {
             // Nested _group: sub-group the docs and produce nested arrays
-            return self.build_nested_group_array(&docs_to_render, mapping, inner_group_index);
+            return self.build_nested_group_array(
+                &docs_to_render,
+                mapping,
+                inner_group_index,
+                refusals,
+            );
         }
 
         // Simple case: no nested _group, just render fields
-        Self::render_docs_with_keys(
+        Ok(Self::render_docs_with_keys(
             docs_to_render.iter().copied(),
             render_keys,
             self.collection_name.as_deref(),
-        )
+            refusals,
+        ))
     }
 
     /// Build a sub-grouped _group array using inner_group_by_fields.
@@ -152,7 +208,8 @@ impl GroupByNode {
         &self,
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
-    ) -> JsonValue {
+        refusals: &mut GroupRefusals,
+    ) -> Result<JsonValue> {
         // Sub-group documents by the inner groupBy field values
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
         let mut sub_group_map: RapidHashMap<String, usize> =
@@ -192,10 +249,7 @@ impl GroupByNode {
                             }
                             continue;
                         }
-                        let value = first_doc
-                            .get(render_key.index)
-                            .cloned()
-                            .unwrap_or(JsonValue::Null);
+                        let value = render_blob(render_key, first_doc, refusals);
                         obj.insert(render_key.key.clone(), value);
                     }
                 } else {
@@ -211,7 +265,7 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
@@ -272,12 +326,17 @@ impl GroupByNode {
                     };
 
                     let inner_array = if !self.third_level_group_by_fields.is_empty() {
-                        self.build_innermost_group_array(&inner_ordered, inner_child_mapping)
+                        self.build_innermost_group_array(
+                            &inner_ordered,
+                            inner_child_mapping,
+                            refusals,
+                        )?
                     } else {
                         Self::render_docs_with_keys(
                             inner_ordered.iter().copied(),
                             inner_render_keys,
                             self.collection_name.as_deref(),
+                            refusals,
                         )
                     };
                     obj.insert("GROUP".to_string(), inner_array);
@@ -287,7 +346,7 @@ impl GroupByNode {
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     /// Build the innermost (3rd-level) _group array with sub-grouping and aggregates.
@@ -298,7 +357,8 @@ impl GroupByNode {
         &self,
         docs: &[&Doc],
         child_mapping: Option<&DocumentMapping>,
-    ) -> JsonValue {
+        refusals: &mut GroupRefusals,
+    ) -> Result<JsonValue> {
         // Sub-group documents by the third-level groupBy fields
         let mut sub_groups: Vec<Vec<&Doc>> = Vec::new();
         let mut sub_group_map: RapidHashMap<String, usize> =
@@ -330,7 +390,7 @@ impl GroupByNode {
                         if rk.key == "GROUP" || rk.key == "__typename" {
                             continue;
                         }
-                        let value = first_doc.get(rk.index).cloned().unwrap_or(JsonValue::Null);
+                        let value = render_blob(rk, first_doc, refusals);
                         obj.insert(rk.key.clone(), value);
                     }
                 } else {
@@ -346,14 +406,14 @@ impl GroupByNode {
 
             // Compute 3rd-level aggregates for this sub-group
             for agg_def in &self.third_level_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     /// Build a nested _group array by sub-grouping documents.
@@ -366,7 +426,8 @@ impl GroupByNode {
         docs: &[&Doc],
         child_mapping: &DocumentMapping,
         inner_group_index: usize,
-    ) -> JsonValue {
+        refusals: &mut GroupRefusals,
+    ) -> Result<JsonValue> {
         // Sub-group fields: all render_keys except _group
         let sub_group_fields: Vec<_> = child_mapping
             .render_keys
@@ -403,10 +464,7 @@ impl GroupByNode {
             // Add sub-grouping field values from the first doc in the sub-group
             if let Some(first_doc) = sub_group_docs.first() {
                 for field in &sub_group_fields {
-                    let value = first_doc
-                        .get(field.index)
-                        .cloned()
-                        .unwrap_or(JsonValue::Null);
+                    let value = render_blob(field, first_doc, refusals);
                     obj.insert(field.key.clone(), value);
                 }
             }
@@ -425,12 +483,14 @@ impl GroupByNode {
                         sub_group_docs,
                         inner_mapping,
                         inner_inner_group_index,
-                    )
+                        refusals,
+                    )?
                 } else {
                     Self::render_docs_with_keys(
                         sub_group_docs.iter().copied(),
                         &inner_mapping.render_keys,
                         self.collection_name.as_deref(),
+                        refusals,
                     )
                 }
             } else {
@@ -439,6 +499,7 @@ impl GroupByNode {
                     sub_group_docs.iter().copied(),
                     &child_mapping.render_keys,
                     self.collection_name.as_deref(),
+                    refusals,
                 )
             };
 
@@ -446,14 +507,14 @@ impl GroupByNode {
 
             // Compute inner aggregates for this sub-group
             for agg_def in &self.inner_aggregates {
-                let value = Self::compute_inline_aggregate(agg_def, sub_group_docs);
+                let value = self.compute_inline_aggregate(agg_def, sub_group_docs)?;
                 obj.insert(agg_def.output_key.clone(), value);
             }
 
             array.push(JsonValue::Object(obj));
         }
 
-        JsonValue::Array(array)
+        Ok(JsonValue::Array(array))
     }
 
     pub(super) fn build_group_key_for_fields(
@@ -486,30 +547,44 @@ impl GroupByNode {
         }
     }
 
-    /// Compute an aggregate value inline for a sub-group of documents.
-    fn compute_inline_aggregate(agg_def: &InnerAggregateDef, docs: &[&Doc]) -> JsonValue {
-        let visible_docs: Vec<&&Doc> = docs.iter().filter(|d| !d.hidden).collect();
-
-        match agg_def.aggregate_type {
-            AggregateType::Count => JsonValue::Number((visible_docs.len() as i64).into()),
+    /// Apply each alias's predicate to the original scan rows. Filtering the
+    /// rendered GROUP would lose unselected fields and affect sibling totals.
+    fn compute_inline_aggregate(
+        &self,
+        agg_def: &InnerAggregateDef,
+        docs: &[&Doc],
+    ) -> Result<JsonValue> {
+        let mut members = docs
+            .iter()
+            .copied()
+            .filter(|doc| !doc.hidden)
+            .filter_map(|doc| {
+                let Some(filter) = &agg_def.filter else {
+                    return Some(Ok(doc));
+                };
+                filter
+                    .matches(doc.fields(), &self.document_mapping)
+                    .map(|matched| matched.then_some(doc))
+                    .transpose()
+            });
+        Ok(match agg_def.aggregate_type {
+            AggregateType::Count => {
+                JsonValue::from(members.try_fold(0_u64, |n, doc| doc.map(|_| n + 1))?)
+            }
             AggregateType::Sum => {
                 let mut sum = SumOp::init_accumulator_as(agg_def.float);
-                for doc in visible_docs {
-                    SumOp::accumulate(&mut sum, doc.get(agg_def.field_index));
+                for doc in members {
+                    SumOp::accumulate(&mut sum, doc?.get(agg_def.field_index));
                 }
                 SumOp::finalize(&sum)
             }
             AggregateType::Average => {
-                // As AVG always accumulated: the rendered values in `f64`.
-                // Only numbers are counted.
                 let mut sum = 0.0;
                 let mut count = 0usize;
-                for doc in &visible_docs {
-                    if let Some(JsonValue::Number(number)) = doc.get(agg_def.field_index) {
-                        if let Some(value) = number.as_f64() {
-                            sum += value;
-                            count += 1;
-                        }
+                for doc in members {
+                    if let Some(value) = doc?.get(agg_def.field_index).and_then(JsonValue::as_f64) {
+                        sum += value;
+                        count += 1;
                     }
                 }
                 let avg = if count == 0 { 0.0 } else { sum / count as f64 };
@@ -517,25 +592,21 @@ impl GroupByNode {
                     .map(JsonValue::Number)
                     .unwrap_or_else(|| JsonValue::Number(serde_json::Number::from(0)))
             }
-            AggregateType::Min => {
-                let mut min = Extremum::new(Extreme::Min);
-                for doc in &visible_docs {
-                    if let Some(value) = doc.get(agg_def.field_index) {
-                        min.offer(value);
+            AggregateType::Min | AggregateType::Max => {
+                let direction = if matches!(agg_def.aggregate_type, AggregateType::Min) {
+                    Extreme::Min
+                } else {
+                    Extreme::Max
+                };
+                let mut extreme = Extremum::new(direction);
+                for doc in members {
+                    if let Some(value) = doc?.get(agg_def.field_index) {
+                        extreme.offer(value);
                     }
                 }
-                min.to_json()
+                extreme.to_json()
             }
-            AggregateType::Max => {
-                let mut max = Extremum::new(Extreme::Max);
-                for doc in &visible_docs {
-                    if let Some(value) = doc.get(agg_def.field_index) {
-                        max.offer(value);
-                    }
-                }
-                max.to_json()
-            }
-        }
+        })
     }
 
     /// Render a list of documents to a JSON array using the given render keys.
@@ -543,6 +614,7 @@ impl GroupByNode {
         docs: impl IntoIterator<Item = &'a Doc>,
         render_keys: &[crate::document::RenderKey],
         type_name: Option<&str>,
+        refusals: &mut GroupRefusals,
     ) -> JsonValue {
         enum PreparedValueSource {
             Field(usize),
@@ -552,6 +624,7 @@ impl GroupByNode {
         struct PreparedRenderField {
             key: String,
             source: PreparedValueSource,
+            blob: Option<BlobRead>,
         }
 
         let docs = docs.into_iter();
@@ -573,15 +646,18 @@ impl GroupByNode {
                 PreparedValueSource::Field(render_key.index)
             };
 
+            let blob = render_key.blob.clone();
             if let Some(existing_field) = prepared_fields
                 .iter_mut()
                 .find(|field| field.key == render_key.key)
             {
                 existing_field.source = source;
+                existing_field.blob = blob;
             } else {
                 prepared_fields.push(PreparedRenderField {
                     key: render_key.key.clone(),
                     source,
+                    blob,
                 });
             }
         }
@@ -596,11 +672,22 @@ impl GroupByNode {
         for doc in docs {
             let mut obj = template.clone();
             for (value_slot, field) in obj.values_mut().zip(&prepared_fields) {
-                *value_slot = match &field.source {
+                let value = match &field.source {
                     PreparedValueSource::Field(index) => {
+                        if field.blob.is_none() {
+                            refusals.join(doc, *index);
+                        }
                         doc.get(*index).cloned().unwrap_or(JsonValue::Null)
                     }
                     PreparedValueSource::Static(value) => value.clone(),
+                };
+                *value_slot = match &field.blob {
+                    Some(read) => {
+                        let (projected, refusal) = project_blob_partial(&value, read);
+                        refusals.extend(refusal);
+                        projected
+                    }
+                    None => value,
                 };
             }
             array.push(JsonValue::Object(obj));
@@ -707,9 +794,12 @@ mod tests {
             field_index: count_index,
             // The physical field decides: Float `COUNT`.
             float: true,
+            filter: None,
         }]);
 
-        let rendered = node.build_group_array(&docs, 0, None, None, None, None);
+        let rendered = node
+            .build_group_array(&docs, 0, None, &mut super::GroupRefusals::default())
+            .unwrap();
         let groups = rendered.as_array().expect("an array of groups");
         assert_eq!(groups.len(), 2, "one group per age");
         // The exact JSON value, not a rounded float comparison: an integer
@@ -728,8 +818,9 @@ mod tests {
             for group in groups {
                 <SumOp as AggregateOp>::accumulate_from_group(
                     &mut acc,
-                    std::slice::from_ref(group),
+                    std::iter::once(group),
                     "SUM",
+                    None,
                 );
             }
             <SumOp as AggregateOp>::finalize(&acc)

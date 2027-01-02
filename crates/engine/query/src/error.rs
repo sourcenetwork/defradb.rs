@@ -55,6 +55,13 @@ pub enum TransactionError {
     #[error("{0}")]
     Operation(String),
 
+    /// An operation inside the transaction was refused as invalid (a patch, a
+    /// document, a name). It is answered as an invalid request whatever its
+    /// message says, so a name or other text in the message cannot change the
+    /// answer. The message is the same as [`Self::Operation`]'s.
+    #[error("{0}")]
+    Invalid(String),
+
     /// A field type declaration inside the transaction was refused, in Go's
     /// words, with the code it reaches a client with.
     #[error(transparent)]
@@ -99,6 +106,11 @@ impl TransactionError {
         Self::Operation(msg.into())
     }
 
+    /// Create an invalid-operation error.
+    pub fn invalid(msg: impl Into<String>) -> Self {
+        Self::Invalid(msg.into())
+    }
+
     /// Create a write-conflict error.
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
@@ -125,7 +137,7 @@ impl TransactionError {
     /// - `AlreadyFinalized`: Not retryable - the transaction was already committed
     ///   or rolled back.
     /// - `NotSupported`: Not retryable - transactions aren't available in this config.
-    /// - `Operation`, `UnsupportedFieldType`: Not retryable - the operation
+    /// - `Operation`, `Invalid`, `UnsupportedFieldType`: Not retryable - the operation
     ///   itself was refused.
     /// - `Execution`: Retryable - transient storage errors that may succeed on retry
     ///   with a new transaction.
@@ -144,7 +156,7 @@ impl TransactionError {
             Self::NotFound(_) => false,
             Self::AlreadyFinalized(_) => false,
             Self::NotSupported(_) => false,
-            Self::Operation(_) | Self::UnsupportedFieldType(_) => false,
+            Self::Operation(_) | Self::Invalid(_) | Self::UnsupportedFieldType(_) => false,
             Self::Execution(_) | Self::CommitRefused(_) => true,
             Self::Storage(source) => source.is_retriable(),
             Self::Conflict(_) => true,
@@ -193,6 +205,8 @@ pub struct Missing {
 /// Query error types
 #[derive(Debug, Error)]
 pub enum QueryError {
+    #[error("signature verification failed")]
+    SignatureVerification(#[source] identity::Error),
     #[error(transparent)]
     Rest(Box<crate::rest::RestError>),
     #[error(transparent)]
@@ -236,9 +250,61 @@ pub enum QueryError {
         source: defra_core::Error,
     },
 
+    #[error(
+        "bytes response size exceeds the cap. Field: {field}, Size: {size}, Cap: {cap}; \
+         read it with bytes(offset:, length:)"
+    )]
+    BlobOverCap { field: String, size: u64, cap: u64 },
+
+    #[error("bytes offset is past the end. Field: {field}, Offset: {offset}, Size: {size}")]
+    BlobOffsetPastEnd {
+        field: String,
+        offset: u64,
+        size: u64,
+    },
+
+    #[error("bytes offset must not be negative. Field: {field}, Offset: {offset}")]
+    BlobOffsetNegative { field: String, offset: i64 },
+
+    #[error("bytes length must not be negative. Field: {field}, Length: {length}")]
+    BlobLengthNegative { field: String, length: i64 },
+
+    #[error("bytes are held in pieces and cannot be read here. Field: {field}")]
+    BlobBytesInPieces { field: String },
+
+    #[error("cut blob: {0}")]
+    BlobCut(#[source] pieces::Error),
+
+    #[error("reading bytes from pieces failed. Field: {field}: {source}")]
+    BlobPieceRead {
+        field: String,
+        #[source]
+        source: storage::Error,
+    },
+
+    /// graphql-go's ScalarLeafs, for a Blob field selected without its members.
+    #[error(
+        "Field \"{field}\" of type \"Blob\" must have a selection of subfields. \
+         Did you mean \"{field} {{ ... }}\"?"
+    )]
+    BlobNeedsSubfields { field: String },
+
+    /// A Blob has no text form for the pattern operators to match.
+    #[error("{operator} is not supported on a Blob field. Field: {field}")]
+    BlobPatternUnsupported { operator: String, field: String },
+
+    /// A Blob's order would come from where it is stored, not what it is.
+    #[error("ordering is not supported on a Blob field. Field: {field}")]
+    BlobOrderUnsupported { field: String },
+
     /// GraphQL parse error
     #[error("parse error: {0}")]
     Parse(String),
+
+    /// A view setting directive (`@storage`, `@headMerge`,
+    /// `@sourceRetention`, or the `@materialized` they replace) refused.
+    #[error("{0}")]
+    ViewSettingDirective(String),
 
     /// A write asked for no signature on a node in Vera mode.
     #[error(transparent)]
@@ -457,6 +523,56 @@ pub enum QueryError {
     Introspection(String),
 }
 
+/// What a Blob read refused; `Clone` so a `Doc` holding it can be cloned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobRefusal {
+    OverCap {
+        field: String,
+        size: u64,
+        cap: u64,
+    },
+    OffsetPastEnd {
+        field: String,
+        offset: u64,
+        size: u64,
+    },
+    OffsetNegative {
+        field: String,
+        offset: i64,
+    },
+    LengthNegative {
+        field: String,
+        length: i64,
+    },
+    BytesInPieces {
+        field: String,
+    },
+}
+
+impl From<BlobRefusal> for QueryError {
+    fn from(refusal: BlobRefusal) -> Self {
+        match refusal {
+            BlobRefusal::OverCap { field, size, cap } => Self::BlobOverCap { field, size, cap },
+            BlobRefusal::OffsetPastEnd {
+                field,
+                offset,
+                size,
+            } => Self::BlobOffsetPastEnd {
+                field,
+                offset,
+                size,
+            },
+            BlobRefusal::OffsetNegative { field, offset } => {
+                Self::BlobOffsetNegative { field, offset }
+            }
+            BlobRefusal::LengthNegative { field, length } => {
+                Self::BlobLengthNegative { field, length }
+            }
+            BlobRefusal::BytesInPieces { field } => Self::BlobBytesInPieces { field },
+        }
+    }
+}
+
 impl QueryError {
     /// Whether this error says the request itself is invalid, so running it
     /// again unchanged can only fail the same way: it does not parse or
@@ -468,6 +584,7 @@ impl QueryError {
             #[cfg(target_arch = "wasm32")]
             Self::FullTextAnalyzerUnavailable(_) => true,
             Self::Parse(_)
+            | Self::ViewSettingDirective(_)
             | Self::UnsignedWriteInVeraMode(_)
             | Self::MutationName(_)
             | Self::UnknownMutationCollection(_)
@@ -493,7 +610,14 @@ impl QueryError {
             | Self::DelegationOutsideWindow { .. }
             | Self::Introspection(_)
             | Self::DocumentAlreadyExists(_)
-            | Self::DocumentDeleted(_) => true,
+            | Self::DocumentDeleted(_)
+            | Self::BlobOverCap { .. }
+            | Self::BlobOffsetPastEnd { .. }
+            | Self::BlobOffsetNegative { .. }
+            | Self::BlobLengthNegative { .. }
+            | Self::BlobNeedsSubfields { .. }
+            | Self::BlobPatternUnsupported { .. }
+            | Self::BlobOrderUnsupported { .. } => true,
             Self::Storage(_)
             | Self::Rest(_)
             | Self::Acp(_)
@@ -507,6 +631,7 @@ impl QueryError {
             | Self::Transaction(_)
             | Self::Core(_)
             | Self::CoreContext { .. }
+            | Self::SignatureVerification(_)
             | Self::TransactionConflict(_)
             | Self::OwnerChanged(_)
             | Self::TransactionRetryExhausted(_)
@@ -524,6 +649,9 @@ impl QueryError {
             | Self::AcpRegistrationFailed { .. }
             | Self::AcpCheckFailed { .. }
             | Self::CommitAccessCheckFailed(_)
+            | Self::BlobBytesInPieces { .. }
+            | Self::BlobPieceRead { .. }
+            | Self::BlobCut(_)
             | Self::AcpRegistrationCheckFailed { .. }
             | Self::CorruptViewCacheRow { .. } => false,
         }
@@ -596,6 +724,34 @@ impl QueryError {
         Self::UnknownField(format!(
             "Cannot query field \"{field}\" on type \"{type_name}\"."
         ))
+    }
+
+    /// `field` is named with its collection, as `Recording.audio`.
+    pub fn blob_member_alias(field: &str, alias: &str) -> Self {
+        Self::UnknownField(format!(
+            "a member of a Blob cannot be renamed. Field: {field}, Alias: {alias}"
+        ))
+    }
+
+    pub fn blob_needs_subfields(field: &str) -> Self {
+        Self::BlobNeedsSubfields {
+            field: field.to_string(),
+        }
+    }
+
+    /// A pattern operator on a Blob field, naming the field as `Collection.field`.
+    pub fn blob_pattern_unsupported(operator: &str, collection: &str, field: &str) -> Self {
+        Self::BlobPatternUnsupported {
+            operator: operator.to_string(),
+            field: format!("{collection}.{field}"),
+        }
+    }
+
+    /// Ordering by a Blob field, naming the field as `Collection.field`.
+    pub fn blob_order_unsupported(collection: &str, field: &str) -> Self {
+        Self::BlobOrderUnsupported {
+            field: format!("{collection}.{field}"),
+        }
     }
 
     /// Create a sub-selection-on-scalar error

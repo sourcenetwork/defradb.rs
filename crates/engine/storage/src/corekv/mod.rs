@@ -76,9 +76,9 @@ pub mod types;
 
 // Re-export commonly used types and traits for convenience
 pub use callbacks::{
-    make_async_callback, make_callback, AsyncTxnCallback, BeforeCommit, CallOnce, CallbackMark,
-    CallbackSink, CommitHook, Committed, Ended, OnAbort, OnCommit, QueuedCallbacks, Registration,
-    TxnCallback, TxnCallbacks,
+    make_async_callback, make_callback, Aborted, AsyncTxnCallback, BeforeCommit, CallOnce,
+    CallbackMark, CallbackSink, CommitHook, Committed, Ended, OnAbort, OnCommit, QueuedCallbacks,
+    Registration, TxnCallback, TxnCallbacks,
 };
 pub use errors::{Error, Result, TransactionConflict, UNIQUE_CONSTRAINT_VIOLATION_MESSAGE};
 pub use io_failure::IoFailure;

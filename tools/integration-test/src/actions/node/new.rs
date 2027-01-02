@@ -110,6 +110,11 @@ pub struct NewNode {
     /// many times, in place of its default retry budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_txn_retries: Option<u32>,
+    /// A Rust node hosted by the test harness that runs its database work on
+    /// this many worker threads. By default they share out the machine's
+    /// cores, which leaves a test's node with one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
     /// The sweep interval of a Rust node hosted by the test harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_index_sweep_ms: Option<u64>,
@@ -166,6 +171,10 @@ pub struct NewNode {
     /// A Rust node whose explicit commits pass the test's commit gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit_gate: bool,
+    /// A Rust node whose replicator adds and removals pass the test's
+    /// replicator gate between their durable write and their live apply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replicator_gate: bool,
     /// A Rust node whose HTTP server bounds its answer on a commit to this
     /// many milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,6 +212,12 @@ pub struct NewNode {
     /// gives no URL, every vector moved by this much in each dimension.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding_shift: Option<u32>,
+    /// The trusted endpoint for the node's embedding credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_endpoint: Option<String>,
+    /// A test credential for the node's embedding endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_api_key: Option<String>,
     /// Install an in-process validator that accepts (`true`) or refuses (`false`)
     /// truncate requests. `None` leaves truncate without a validator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +252,14 @@ pub struct NewNode {
     /// place of the process's shared hubs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pinc_hubs: Vec<Text>,
+    /// A Rust node whose pinc endpoint tracks at most this many topics at
+    /// once (`PincConfig::max_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinc_max_topics: Option<usize>,
+    /// A Rust node with per-document broadcast topics enabled or disabled
+    /// (`SyncTuning::publish_document_topics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish_document_topics: Option<bool>,
     /// The certificate this node trusts besides the system's roots for a
     /// `wss://` hub carrier, as the PEM path a `StartCliHub { ws_tls: true }`
     /// captured at `/ca`. Boxed to keep `Actions` within clippy's
@@ -353,6 +376,8 @@ impl Op for NewNode {
         probe.refuse_reads = None;
         probe.genesis_read_access = None;
         probe.embedding_shift = None;
+        probe.embedding_endpoint = None;
+        probe.embedding_api_key = None;
         probe.accept_truncate = None;
         probe.expected_truncate_filters.clear();
         probe.registered_identity = false;
@@ -360,6 +385,8 @@ impl Op for NewNode {
         probe.go_config = None;
         probe.go_datastore = false;
         probe.pinc_hubs = Vec::new();
+        probe.pinc_max_topics = None;
+        probe.publish_document_topics = None;
         probe.pinc_hub_ca = None;
         probe.peer_key_seed = None;
         probe.relay_hub = false;
@@ -385,9 +412,11 @@ impl Op for NewNode {
         probe.embedder_transactions = false;
         probe.index_gate = None;
         probe.commit_gate = false;
+        probe.replicator_gate = false;
         probe.commit_timeout_ms = None;
         probe.max_backup_size = None;
         probe.max_txn_retries = None;
+        probe.workers = None;
         probe.deferred_index_sweep_ms = None;
         probe.vector_index_sweep_ms = None;
         probe.orphan_sweep = None;
@@ -443,6 +472,12 @@ impl Op for NewNode {
         }
         let embedding_url = self.embedding_url(client)?;
         let max_txn_retries = self.max_txn_retries(state.client_type())?;
+        if self.workers.is_some() && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "workers requires a Rust node hosted by the test harness",
+            ));
+        }
         if self.deferred_index_sweep_ms.is_some()
             && (self.own_process || state.client_type() == ClientType::GoHttp)
         {
@@ -462,6 +497,13 @@ impl Op for NewNode {
         {
             return Err(Failure::unsupported(
                 "orphanSweep requires a Rust node hosted by the test harness",
+            ));
+        }
+        if (self.pinc_max_topics.is_some() || self.publish_document_topics.is_some())
+            && (self.own_process || state.client_type() == ClientType::GoHttp)
+        {
+            return Err(Failure::unsupported(
+                "pincMaxTopics and publishDocumentTopics require a Rust node hosted by the test harness",
             ));
         }
         let vector_memory_budget = self.vector_memory_budget(state.client_type())?;
@@ -539,6 +581,8 @@ impl Op for NewNode {
             network: self.spec_network(&start),
             store_tuning: store.0,
             store_profile: store.1,
+            compact_idle_after: start.compact_idle_after,
+            compact_on_close_budget: start.compact_on_close_budget,
             dir,
             pinc_bind: start.pinc_bind,
             pinc_public_addrs: start.pinc_public_addrs,
@@ -555,10 +599,16 @@ impl Op for NewNode {
                 .iter()
                 .map(|hub| hub.as_str().to_owned())
                 .collect(),
+            pinc_max_topics: self.pinc_max_topics,
+            publish_document_topics: self.publish_document_topics,
             pinc_hub_ca: self.pinc_hub_ca.as_ref().map(|ca| ca.as_str().into()),
-            peer_key: self
-                .peer_key_seed
-                .map(|seed| crate::scenario::identity::peer_key_seed(seed.into())),
+            peer_key: self.peer_key_seed.map(|seed| {
+                let seed = seed.into();
+                (
+                    crate::scenario::identity::peer_key_seed(seed),
+                    crate::scenario::identity::peer_ml_dsa_seed(seed),
+                )
+            }),
             without_hub: self.without_hub,
             go_datastore: self.go_datastore,
             admission: self.admission.as_deref().cloned(),
@@ -566,6 +616,7 @@ impl Op for NewNode {
             refused_reads: self.refuse_reads.clone(),
             genesis_read_access: self.genesis_read_access.as_deref().cloned(),
             embedding_url,
+            embedding_api_key: self.embedding_api_key.clone(),
             accept_truncate: self.accept_truncate,
             expected_truncate_filters: self.expected_truncate_filters.clone(),
             node_identity,
@@ -583,8 +634,13 @@ impl Op for NewNode {
                 .then(crate::commit_gate::TestCommitGate::default)
                 .map(Arc::new),
             commit_timeout: self.commit_timeout_ms.map(Duration::from_millis),
+            replicator_gate: self
+                .replicator_gate
+                .then(crate::replicator_gate::TestReplicatorGate::default)
+                .map(Arc::new),
             max_backup_size: self.max_backup_size,
             max_txn_retries,
+            workers: self.workers,
             deferred_index_sweep: self.deferred_index_sweep_ms.map(Duration::from_millis),
             vector_index_sweep: self.vector_index_sweep_ms.map(Duration::from_millis),
             orphan_sweep: self
@@ -671,6 +727,10 @@ struct CliStart {
     node_acp_owner: Option<String>,
     /// The store sizing the node opens with: its tuning and its profile.
     store: CliStore,
+    /// The store's idle compaction period, when the CLI or config names one.
+    compact_idle_after: Option<Duration>,
+    /// The store's close compaction budget, when the CLI or config names one.
+    compact_on_close_budget: Option<Duration>,
     /// Whether the flags or the config name pinc hubs.
     pinc_hubs_named: bool,
     /// Whether the flags or the config set P2P: `network` otherwise only
@@ -764,6 +824,8 @@ fn cli_config_start(
             config.datastore.store_tuning(),
             config.datastore.store_profile.into(),
         ),
+        compact_idle_after: Some(Duration::from_secs(config.datastore.compact_idle_secs)),
+        compact_on_close_budget: Some(Duration::from_secs(config.datastore.compact_on_close_secs)),
         pinc_hubs_named: !config.net.pinc_hubs.is_empty(),
         log_level: match config.log.level {
             cli::config::LogLevel::Debug => "debug",
@@ -909,6 +971,9 @@ impl NewNode {
     /// The model URL the node embeds with when an `@embedding` gives none.
     /// Go has no chunk vectors to compare.
     fn embedding_url(&self, client: ClientType) -> Result<Option<String>, Failure> {
+        if let Some(url) = &self.embedding_endpoint {
+            return Ok(Some(url.clone()));
+        }
         match (self.embedding_shift, client) {
             (None, _) => Ok(None),
             (Some(_), ClientType::GoHttp) => Err(Failure::unsupported(format!(
@@ -1010,6 +1075,8 @@ impl NewNode {
             node_acp_owner: None,
             max_merge_depth: None,
             store: Default::default(),
+            compact_idle_after: None,
+            compact_on_close_budget: None,
             pinc_hubs_named: false,
             p2p_named: false,
             log_level: "info",
@@ -1311,6 +1378,28 @@ impl Action for NewNode {
 mod tests {
     use super::*;
     use crate::scenario::FailureKind;
+
+    /// The compaction flags reach the CLI-loaded start as the node's
+    /// periods, and the config keys do too when no flag replaces them.
+    #[test]
+    fn a_cli_node_forwards_its_compaction_periods() {
+        let start = cli_config_start(
+            None,
+            &["--compact-idle-secs", "1", "--compact-on-close-secs", "30"],
+            false,
+        )
+        .unwrap();
+        assert_eq!(start.compact_idle_after, Some(Duration::from_secs(1)));
+        assert_eq!(start.compact_on_close_budget, Some(Duration::from_secs(30)));
+        let start = cli_config_start(
+            Some("datastore:\n  compact_idle_secs: 5\n  compact_on_close_secs: 0\n"),
+            &[],
+            false,
+        )
+        .unwrap();
+        assert_eq!(start.compact_idle_after, Some(Duration::from_secs(5)));
+        assert_eq!(start.compact_on_close_budget, Some(Duration::ZERO));
+    }
 
     /// Only a node on disk the harness builds here gets its backup
     /// directory: a process node would never be told of it.

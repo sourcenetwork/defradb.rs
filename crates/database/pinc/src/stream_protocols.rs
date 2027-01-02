@@ -59,6 +59,16 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// while one that meets [`RESET_CANCELLED`] fails, so data a handler cut at
 /// its deadline never took does not read as delivered.
 ///
+/// Codes below [`APP_CODE_MIN`] belong to the node: 2 (`RESET_UNKNOWN_SERVICE`),
+/// 3 (`RESET_MESSAGE_TOO_LARGE`), 4 (`RESET_BUSY`), 5 (`RESET_STALLED`), 7
+/// (`RESET_CANCELLED` and dropped replies) and 8 (`STOP_HANDLED`). A handler
+/// ends a half of its stream with its own code: [`ProtocolSendStream::reset`]
+/// the reply, [`ProtocolRecvStream::stop`] the upload. Codes from
+/// [`APP_CODE_MIN`] to [`APP_CODE_MAX`] reach the other side unchanged.
+/// pinc itself refuses a stream with 66 ([`pinc::BUSY`]) when the session's
+/// queue of streams waiting to be accepted is full, so a protocol whose opener
+/// must tell the two apart leaves 66 out of its own codes.
+///
 /// A peer may hold at most [`max_streams_per_peer`](Self::max_streams_per_peer)
 /// streams of one protocol open at once; a stream past that is reset with
 /// [`RESET_BUSY`] before its handler runs. The node does not budget reply
@@ -71,10 +81,12 @@ pub const MAX_STREAMS_PER_CONNECTION: u16 = 100;
 /// [`RESET_STALLED`]: crate::RESET_STALLED
 /// [`RESET_CANCELLED`]: crate::RESET_CANCELLED
 /// [`STOP_HANDLED`]: crate::STOP_HANDLED
+/// [`APP_CODE_MIN`]: crate::APP_CODE_MIN
+/// [`APP_CODE_MAX`]: crate::APP_CODE_MAX
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamProtocol {
-    /// Names the protocol in a stream's first frame: 1 to 64 bytes, not
-    /// starting with [`RESERVED_TAG_PREFIX`].
+    /// Names the protocol in a stream's first frame: 1 to 64 bytes. Only
+    /// Defra's own pieces tag may start with [`RESERVED_TAG_PREFIX`].
     pub tag: &'static [u8],
     /// The inbound budget the request is admitted under, and the priority
     /// the stream is sent at both ways.
@@ -130,7 +142,7 @@ impl StreamProtocol {
                 pinc::MAX_TAG
             ));
         }
-        if self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some() {
+        if self.is_taken_tag() {
             return refuse(format!(
                 "is in Defra's reserved {} namespace",
                 String::from_utf8_lossy(RESERVED_TAG_PREFIX)
@@ -155,6 +167,13 @@ impl StreamProtocol {
             ));
         }
         Ok(())
+    }
+
+    /// The pieces tag is Defra's own, yet it is registered as a stream protocol.
+    fn is_taken_tag(&self) -> bool {
+        let reserved =
+            self.tag.starts_with(RESERVED_TAG_PREFIX) || services::lookup(self.tag).is_some();
+        reserved && self.tag != services::STREAM_PIECES
     }
 
     fn service(&self) -> Service {
@@ -210,6 +229,8 @@ impl std::ops::Deref for ProtocolRequest {
 /// already read and admitted.
 #[non_exhaustive]
 pub struct InboundStream {
+    /// The peer ID of the node serving this stream.
+    pub local: PeerId,
     /// The peer that opened the stream, authenticated by its connection.
     pub peer: PeerId,
     /// The stream's first message, holding its room in the budget.
@@ -418,6 +439,29 @@ mod tests {
         }
         assert!(protocol(b"/defra-pinc/new/1").validate().is_err());
         assert!(protocol(b"/defra-pinc").validate().is_ok());
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_is_accepted_and_its_neighbours_are_refused() {
+        assert!(protocol(services::STREAM_PIECES).validate().is_ok());
+        let refused: [&'static [u8]; 4] = [
+            b"/defra-pinc/new/1",
+            b"/defra-pinc/pieces/2",
+            b"/defra-pinc/1",
+            b"/defra-pinc/",
+        ];
+        for tag in refused {
+            assert!(protocol(tag).validate().is_err(), "{tag:?}");
+        }
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.stream_protocols.registration")]
+    fn the_pieces_tag_registered_twice_is_refused() {
+        let pieces = protocol(services::STREAM_PIECES);
+        assert!(register(&[pieces]).is_ok());
+        assert!(register(&[pieces, pieces]).is_err());
     }
 
     #[test]

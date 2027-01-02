@@ -255,19 +255,12 @@ impl TransportDocPusher for PooledDocPusher {
         self.inner.list_collections()
     }
 
-    fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
-        self.inner.validate_replication_filters(filters)
+    fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
+        self.inner.require_history(name, operation)
     }
 
-    async fn remove_persisted_collections(
-        &self,
-        peer_id: &str,
-        removed: &[String],
-    ) -> P2PResult<()> {
-        let (peer_id, removed) = (peer_id.to_owned(), removed.to_vec());
-        run_on_pool!(self, |inner| async move {
-            inner.remove_persisted_collections(&peer_id, &removed).await
-        })
+    fn validate_replication_filters(&self, filters: &p2p::ReplicationFilters) -> P2PResult<()> {
+        self.inner.validate_replication_filters(filters)
     }
 
     async fn persist_replicator_info(&self, info: &p2p::ReplicatorInfo) -> P2PResult<()> {
@@ -277,10 +270,16 @@ impl TransportDocPusher for PooledDocPusher {
         })
     }
 
-    async fn delete_persisted_replicator(&self, peer_id: &str) -> P2PResult<()> {
-        let peer_id = peer_id.to_owned();
+    async fn remove_persisted_replicator_collections(
+        &self,
+        peer_id: &str,
+        collections: &[String],
+    ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+        let (peer_id, collections) = (peer_id.to_owned(), collections.to_vec());
         run_on_pool!(self, |inner| async move {
-            inner.delete_persisted_replicator(&peer_id).await
+            inner
+                .remove_persisted_replicator_collections(&peer_id, &collections)
+                .await
         })
     }
 
@@ -313,6 +312,27 @@ impl TransportDocPusher for PooledDocPusher {
 
     fn validate_collection_exists(&self, name: &str) -> P2PResult<()> {
         self.inner.validate_collection_exists(name)
+    }
+
+    async fn refuse_unsyncable_views(&self, collection_ids: &[String]) -> P2PResult<()> {
+        let collection_ids = collection_ids.to_vec();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_views(&collection_ids).await
+        })
+    }
+
+    async fn warn_unsyncable_views(&self, collections: &[String]) -> P2PResult<()> {
+        let collections = collections.to_vec();
+        run_on_pool!(self, |inner| async move {
+            inner.warn_unsyncable_views(&collections).await
+        })
+    }
+
+    async fn refuse_unsyncable_view_pull(&self, collection: &str) -> P2PResult<()> {
+        let collection = collection.to_owned();
+        run_on_pool!(self, |inner| async move {
+            inner.refuse_unsyncable_view_pull(&collection).await
+        })
     }
 
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {
@@ -371,11 +391,16 @@ mod tests {
         fn list_collections(&self) -> P2PResult<Vec<String>> {
             Ok(Vec::new())
         }
-        async fn remove_persisted_collections(&self, _: &str, _: &[String]) -> P2PResult<()> {
-            self.note()
-        }
-        async fn delete_persisted_replicator(&self, _: &str) -> P2PResult<()> {
-            self.note()
+        async fn remove_persisted_replicator_collections(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> P2PResult<crate::PersistedReplicatorRemoval> {
+            self.note().map(|()| crate::PersistedReplicatorRemoval {
+                incarnation: 0,
+                info: None,
+                removed: None,
+            })
         }
         async fn persist_p2p_documents(&self, _: &[String]) -> P2PResult<()> {
             self.note()

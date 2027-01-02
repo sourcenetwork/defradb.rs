@@ -12,6 +12,7 @@ use super::config::PincPeerConfig;
 use super::events::spawn_event_handler;
 use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
+use crate::pieces;
 use crate::{
     DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
     P2POperations, PincP2PAdapter, TransportDocPusher,
@@ -79,7 +80,7 @@ impl PincPeer {
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
         let PincPeerConfig {
-            endpoint,
+            mut endpoint,
             edge,
             document_acp,
             strict_replicated_doc_access,
@@ -92,6 +93,7 @@ impl PincPeer {
             replay_rate_limit_rate,
             load_persisted_collections,
             replicator_push_options,
+            replicator_change_gate,
             governance_sweep_interval,
         } = config;
         // A zero interval is a loop with no pause: the sweep would run
@@ -100,8 +102,48 @@ impl PincPeer {
             return Err(crate::Error::ZeroGovernanceSweepInterval);
         }
 
+        let serve_acp = Arc::new(LateBoundServeAcp::new());
+        let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
+        let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
+        let piece_merges = Arc::new(regolith::sync::OnceCell::new());
+        let piece_server = pieces::PieceServer::new(
+            Arc::clone(&database),
+            Arc::clone(&classifier),
+            Arc::clone(&serve_acp),
+            Arc::clone(&piece_replicators),
+            Arc::clone(&piece_merges),
+        );
+        endpoint
+            .stream_protocols
+            .push(pieces::registration(piece_server));
+        // Views are pulled under their own tag, answered from the database.
+        endpoint
+            .stream_protocols
+            .push(crate::view_pull::view_pull_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
+            ));
+        // Direct view pushes are answered from the database too; what they
+        // bring is taken in once the transport exists.
+        let view_intake = crate::view_push::intake_cell();
+        endpoint
+            .stream_protocols
+            .push(crate::view_push::view_push_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
+                Arc::clone(&view_intake),
+            ));
+        // The items of a version pushed with its header alone are fetched
+        // a group page at a time, answered from the database.
+        endpoint
+            .stream_protocols
+            .push(crate::view_push::view_group_registration(
+                Arc::clone(&database),
+                defra_pinc::MessageSigner::from_seeds(&endpoint.seeds)?,
+            ));
         let (transport, events, replicators, endpoint_task) =
             defra_pinc::spawn_endpoint(endpoint, edge.clone()).await?;
+        let _ = piece_replicators.set(Arc::clone(&replicators));
         let dyn_transport = p2p::DynTransport::from_transport(transport.clone());
         let endpoint_task = p2p::Completion::new(endpoint_task);
         let application_topics = ApplicationTopics::new(transport.clone());
@@ -115,7 +157,6 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
-        let serve_acp = Arc::new(LateBoundServeAcp::new());
         let (mut coordinator, sync_events) =
             match p2p::sync::SyncCoordinator::with_head_provider_and_serve_gate(
                 dyn_transport.clone(),
@@ -133,7 +174,7 @@ impl PincPeer {
                 ),
                 Arc::new(db::merge::create_head_provider(Arc::clone(&database))),
                 Arc::new(replication_filter::QueryReplicationFilterMatcher::new()),
-                DbBlockClassifier::new_arc(Arc::clone(&database)),
+                Arc::clone(&classifier),
                 Arc::clone(&serve_acp),
             )
             .await
@@ -211,6 +252,7 @@ impl PincPeer {
             gate: DbBlockReadGate::new_arc(Arc::clone(&document_acp)),
         });
         coordinator.set_document_acp(Arc::clone(&document_acp));
+        let _ = piece_merges.set(Arc::clone(&replication.merge_handler_inner));
         replication
             .merge_handler
             .set_strict_replicated_doc_access(strict_replicated_doc_access);
@@ -303,6 +345,24 @@ impl PincPeer {
             coordinator.shutdown_handle(),
         );
 
+        // The view versions this node writes are pushed and broadcast once
+        // they commit; the views among the P2P collections are subscribed.
+        let (view_pusher, view_push_task) = crate::view_push::ViewPusher::start(
+            Arc::clone(&database),
+            transport.clone(),
+            Arc::clone(&coordinator),
+            Arc::clone(&view_intake),
+            &edge,
+        );
+        match coordinator.get_subscribed_collections().await {
+            Ok(collections) => {
+                if let Err(error) = view_pusher.subscribe_views(&collections).await {
+                    tracing::warn!(%error, "failed to subscribe to the P2P views' topics");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "failed to read the P2P collections"),
+        }
+
         let event_handler_task = spawn_event_handler(
             events,
             Arc::clone(&coordinator),
@@ -313,6 +373,7 @@ impl PincPeer {
             application_topics.clone(),
             manage_hooks.clone(),
             se_correlator.clone(),
+            Arc::clone(&view_pusher),
             &edge,
         );
 
@@ -351,6 +412,31 @@ impl PincPeer {
         )
         .await;
         p2p::model_trace!(RestoreReplicators);
+        let view_puller = Arc::new(crate::view_pull::ViewPuller::new(
+            Arc::clone(&database),
+            transport.clone(),
+            transport.message_signer(),
+        ));
+        let view_scope = edge.scope();
+        let switch_pull: Arc<dyn db::ViewSwitchDriver> = Arc::new(
+            crate::view_pull::SwitchPull::new(Arc::clone(&view_puller), view_scope.edge().clone()),
+        );
+        if let Err(error) = database.set_view_switch_driver(&switch_pull).await {
+            tracing::warn!(%error, "could not resume the view switches that run");
+        }
+        let intake = crate::view_push::PushIntake::new(
+            &database,
+            transport.clone(),
+            transport.message_signer(),
+            view_scope.edge().clone(),
+            Arc::clone(&switch_pull),
+        );
+        if view_intake.set(Arc::clone(&intake)).is_ok() {
+            view_scope
+                .edge()
+                .spawn_service(async move { intake.resume().await })
+                .detach();
+        }
         let mut adapter = PincP2PAdapter::with_full_context(
             transport.clone(),
             Arc::clone(&coordinator),
@@ -358,9 +444,15 @@ impl PincPeer {
             event_bus,
             Some(version_syncer),
             db::node_access_checker(database),
-        );
+        )
+        .with_view_puller(view_puller)
+        .with_view_pusher(view_pusher)
+        .with_switch_pull(switch_pull);
         if let Some(options) = replicator_push_options {
             adapter = adapter.with_replicator_push_options_state(options);
+        }
+        if let Some(gate) = replicator_change_gate {
+            adapter = adapter.with_replicator_change_gate(gate);
         }
         adapter.set_initial_tracked_documents(restored_doc_ids);
 
@@ -381,8 +473,9 @@ impl PincPeer {
             endpoint_task,
             retry_loop_task,
             Consumers {
-                services: vec![event_handler_task, replication_task],
+                services: vec![event_handler_task, replication_task, view_push_task],
                 merges,
+                views: view_scope,
             },
             failure_recorder_task,
             edge.clone(),

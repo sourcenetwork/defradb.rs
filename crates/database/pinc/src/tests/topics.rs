@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use bytes::Bytes;
 
-use super::{connect, hub_with, loopback, run, seed, TestNode, IO_TIMEOUT};
+use super::{connect, hub_with, loopback, run, seed, seeds, TestNode, IO_TIMEOUT};
 use crate::addr::{node_id, node_to_peer_id, socket_addrs};
 use crate::endpoint::NucleiIo;
 use crate::serve::RESET_BUSY;
 use crate::services::{self, ALPN_MUX};
 use crate::topics::DirectTopicMessage;
-use crate::PincEndpointConfig;
+use crate::{PeerSeeds, PincEndpointConfig};
 use p2p::message::PushLogBroadcast;
 use p2p::rt::{mpsc, oneshot};
 use p2p::topics::DefraTopic;
@@ -22,28 +22,29 @@ async fn hub() -> String {
 }
 
 async fn node_on(hub: &str) -> TestNode {
-    node_as(hub, seed()).await
+    node_as(hub, seeds()).await
 }
 
-async fn node_as(hub: &str, identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
+async fn node_as(hub: &str, identity: PeerSeeds) -> TestNode {
     let mut config = PincEndpointConfig::new(identity, loopback());
     config.max_connections = 8;
     config.hubs = vec![hub.to_owned()];
     TestNode::with_config(config).await
 }
 
-async fn hubless_node(identity: zeroize::Zeroizing<[u8; 32]>) -> TestNode {
+async fn hubless_node(identity: PeerSeeds) -> TestNode {
     let mut config = PincEndpointConfig::new(identity, loopback());
     config.max_connections = 8;
     TestNode::with_config(config).await
 }
 
 /// A hubless node that retries a receiver's busy refusal after a pause too
-/// short to wait on.
+/// short to wait on, and whose outbound topic budget one publish fills.
 async fn quick_retry_node() -> TestNode {
-    let mut config = PincEndpointConfig::new(seed(), loopback());
+    let mut config = PincEndpointConfig::new(seeds(), loopback());
     config.max_connections = 8;
     config.direct_send_retry_base = std::time::Duration::from_millis(10);
+    config.outbound_topic_bytes = 1;
     TestNode::with_config(config).await
 }
 
@@ -57,6 +58,24 @@ async fn failures_counted(transport: &crate::PincTransport, count: u64) {
     })
     .await
     .expect("the failed direct publish was never counted");
+}
+
+/// Publish on `topic` once the outbound budget has room for it. While a peer is
+/// connected and one publish fills the budget, that is once the publish before
+/// it has ended, its failure counted if it had one: the endpoint's one thread
+/// counts it before it takes the next publish.
+async fn publish_once_room_is_back(transport: &crate::PincTransport, topic: &str) {
+    p2p::rt::time::timeout(IO_TIMEOUT, async {
+        while transport
+            .publish(DefraTopic::document(topic), broadcast(vec![9]))
+            .await
+            .is_err()
+        {
+            p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the room of the finished send was never given back");
 }
 
 async fn joined(node: &mut TestNode, topic: &str) -> PeerId {
@@ -186,7 +205,7 @@ fn broadcast(block: Vec<u8>) -> PushLogBroadcast {
 #[test]
 fn a_hubless_topic_name_over_the_limit_is_refused() {
     run(async {
-        let node = hubless_node(seed()).await;
+        let node = hubless_node(seeds()).await;
         let error = node
             .transport
             .publish_raw("t".repeat(services::MAX_TOPIC_NAME + 1), b"x".to_vec())
@@ -283,8 +302,8 @@ fn connected_subscribers_see_each_other_join_and_leave() {
 #[test]
 fn a_direct_connection_carries_a_head_hint_without_a_hub() {
     run(async {
-        let a = hubless_node(seed()).await;
-        let mut b = hubless_node(seed()).await;
+        let a = hubless_node(seeds()).await;
+        let mut b = hubless_node(seeds()).await;
         let topic = DefraTopic::document("doc-1");
         a.transport.subscribe(topic.clone()).await.unwrap();
         b.transport.subscribe(topic.clone()).await.unwrap();
@@ -311,8 +330,8 @@ fn a_direct_connection_carries_a_head_hint_without_a_hub() {
 #[test]
 fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
     run(async {
-        let mut a = hubless_node(seed()).await;
-        let mut b = hubless_node(seed()).await;
+        let mut a = hubless_node(seeds()).await;
+        let mut b = hubless_node(seeds()).await;
         let answers = format!("encryption/{}/_response", a.id);
         b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
         b.transport
@@ -360,10 +379,14 @@ fn a_direct_connection_carries_raw_kms_messages_without_a_hub() {
 fn a_hubless_publish_retries_a_receiver_busy_refusal() {
     run(async {
         let a = quick_retry_node().await;
-        let (_hold_tx, hold_rx) = oneshot::channel();
+        let (hold_tx, hold_rx) = oneshot::channel();
         let (_peer, bare, mut seen) = gossip_peer(
             &a.transport,
-            vec![GossipAction::ResetBusy, GossipAction::Finish],
+            vec![
+                GossipAction::ResetBusy,
+                GossipAction::Finish,
+                GossipAction::Hold,
+            ],
             hold_rx,
         )
         .await;
@@ -385,10 +408,22 @@ fn a_hubless_publish_retries_a_receiver_busy_refusal() {
                 .unwrap(),
             2
         );
-        bare.await.unwrap();
+        // The receiver is held open until the counts are read: one that closes
+        // right after it takes the message can cut its confirmation off, which
+        // counts as a failed send.
+        publish_once_room_is_back(&a.transport, "doc-2").await;
         let stats = a.transport.publish_stats();
         assert_eq!(stats.failed_after_reply, 0);
         assert_eq!(stats.busy_retried, 1);
+        assert_eq!(
+            p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
+                .await
+                .expect("the publish after the retried one never came")
+                .unwrap(),
+            3
+        );
+        let _ = hold_tx.send(());
+        bare.await.unwrap();
         a.shutdown().await;
     });
 }
@@ -400,8 +435,19 @@ fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
     run(async {
         let a = quick_retry_node().await;
         let (_hold_tx, hold_rx) = oneshot::channel();
-        let (_peer, bare, mut seen) =
-            gossip_peer(&a.transport, vec![GossipAction::ResetBusy; 3], hold_rx).await;
+        // The receiver waits for a fourth stream that never comes: one that
+        // closes right after the third refusal can cut that refusal off.
+        let (_peer, bare, mut seen) = gossip_peer(
+            &a.transport,
+            vec![
+                GossipAction::ResetBusy,
+                GossipAction::ResetBusy,
+                GossipAction::ResetBusy,
+                GossipAction::Finish,
+            ],
+            hold_rx,
+        )
+        .await;
         a.transport
             .publish(DefraTopic::document("doc-1"), broadcast(vec![7]))
             .await
@@ -415,12 +461,12 @@ fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
                 attempt
             );
         }
-        bare.await.unwrap();
         failures_counted(&a.transport, 1).await;
         let stats = a.transport.publish_stats();
         assert_eq!(stats.failed_after_reply, 1);
         assert_eq!(stats.busy_retried, 2);
         a.shutdown().await;
+        drop(bare);
     });
 }
 
@@ -429,7 +475,7 @@ fn a_hubless_publish_a_receiver_keeps_refusing_busy_counts_as_failed() {
 #[test]
 fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
     run(async {
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.outbound_topic_bytes = 1;
         let a = TestNode::with_config(config).await;
@@ -463,18 +509,7 @@ fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
         assert_eq!(a.transport.publish_stats().budget_refused, 1);
         // Once the held send ends, its room is back: a publish gets through.
         let _ = hold_tx.send(());
-        p2p::rt::time::timeout(IO_TIMEOUT, async {
-            while a
-                .transport
-                .publish(DefraTopic::document("doc-3"), broadcast(vec![9]))
-                .await
-                .is_err()
-            {
-                p2p::rt::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the room of the finished send was never given back");
+        publish_once_room_is_back(&a.transport, "doc-3").await;
         assert_eq!(
             p2p::rt::time::timeout(IO_TIMEOUT, seen.recv())
                 .await
@@ -491,7 +526,7 @@ fn a_hubless_publish_with_a_full_outbound_budget_is_refused() {
 #[test]
 fn a_hubless_publish_with_no_outbound_budget_is_refused() {
     run(async {
-        let mut config = PincEndpointConfig::new(seed(), loopback());
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
         config.max_connections = 8;
         config.outbound_topic_bytes = 0;
         let a = TestNode::with_config(config).await;
@@ -518,7 +553,7 @@ fn a_hubless_publish_with_no_outbound_budget_is_refused() {
 #[test]
 fn a_hubless_publish_with_no_peer_is_not_a_failure() {
     run(async {
-        let a = hubless_node(seed()).await;
+        let a = hubless_node(seeds()).await;
         a.transport
             .subscribe(DefraTopic::document("doc-1"))
             .await
@@ -539,8 +574,8 @@ fn a_hubless_publish_with_no_peer_is_not_a_failure() {
 #[test]
 fn a_direct_connection_ignores_a_topic_its_peer_did_not_subscribe_to() {
     run(async {
-        let a = hubless_node(seed()).await;
-        let mut b = hubless_node(seed()).await;
+        let a = hubless_node(seeds()).await;
+        let mut b = hubless_node(seeds()).await;
         let skipped = DefraTopic::document("skipped");
         let subscribed = DefraTopic::document("subscribed");
         b.transport.subscribe(subscribed.clone()).await.unwrap();
@@ -582,8 +617,8 @@ fn a_direct_connection_ignores_a_topic_its_peer_did_not_subscribe_to() {
 #[test]
 fn a_direct_connection_ignores_a_raw_topic_its_peer_did_not_subscribe_to() {
     run(async {
-        let a = hubless_node(seed()).await;
-        let mut b = hubless_node(seed()).await;
+        let a = hubless_node(seeds()).await;
+        let mut b = hubless_node(seeds()).await;
         let skipped = "encryption".to_owned();
         let subscribed = format!("encryption/{}/_response", a.id);
         b.transport
@@ -842,8 +877,8 @@ fn a_relayed_raw_publish_from_a_revoked_origin_is_not_delivered() {
 #[test]
 fn a_raw_publish_of_one_whole_topic_message_is_delivered_without_a_hub() {
     run(async {
-        let a = hubless_node(seed()).await;
-        let mut b = hubless_node(seed()).await;
+        let a = hubless_node(seeds()).await;
+        let mut b = hubless_node(seeds()).await;
         b.transport.subscribe(DefraTopic::Encryption).await.unwrap();
         b.transport
             .register_pubsub_rpc_topic("encryption".to_owned())
@@ -992,7 +1027,7 @@ fn a_node_back_after_the_hub_log_moved_past_it_hears_its_topic_was_missed() {
         let bystander = node_on(&hub).await;
         let mut watcher = node_on(&hub).await;
         connect(&bystander.transport, &watcher.transport).await;
-        let identity = seed();
+        let identity = seeds();
         let mut first = node_as(&hub, identity.clone()).await;
         connect(&bystander.transport, &first.transport).await;
         assert!(first.transport.subscribe(topic.clone()).await.unwrap());
@@ -1067,5 +1102,390 @@ fn a_node_back_after_the_hub_log_moved_past_it_hears_its_topic_was_missed() {
         watcher.shutdown().await;
         bystander.shutdown().await;
         publisher.shutdown().await;
+    });
+}
+
+/// Exceeding `max_topics` returns typed `p2p::Error::TopicsFull` and increments
+/// `PublishStats::topics_full`.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn topics_full_is_classified_and_counted() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 4;
+        config.hubs = vec![hub];
+        let node = TestNode::with_config(config).await;
+
+        for idx in 0..4 {
+            let joined = node
+                .transport
+                .subscribe(DefraTopic::collection(format!("col-{idx}")))
+                .await;
+            assert!(joined.is_ok(), "topic {idx} should fit: {joined:?}");
+        }
+        let overflow = node
+            .transport
+            .publish(DefraTopic::document("doc-overflow"), broadcast(vec![99]))
+            .await;
+        assert!(
+            matches!(overflow, Err(p2p::Error::TopicsFull(_))),
+            "expected TopicsFull, got {overflow:?}"
+        );
+        assert_eq!(node.transport.publish_stats().topics_full, 1);
+        node.shutdown().await;
+    });
+}
+
+/// Hub fanout joins (`ep.join` for neighbor tracking on unsubscribed publishes)
+/// are capped at `fanout_limit(max_topics) = max_topics / 4`. Publishing to 3
+/// unsubscribed topics with `max_topics = 8` fanout-joins the first 2 (so the
+/// publisher sees a connected subscriber join them), skips the hub fanout join
+/// on the 3rd, and still leaves the remaining 5 topic slots for subscriptions.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn fanout_holds_leave_room_for_subscriptions_under_small_max_topics() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8;
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+
+        let unsub_0 = DefraTopic::document("unsub-0");
+        let unsub_1 = DefraTopic::document("unsub-1");
+        let unsub_2 = DefraTopic::document("unsub-2");
+        let fence = DefraTopic::collection("sub-0");
+
+        // Publish to 3 distinct unsubscribed topics: the first 2 fill the
+        // fanout_limit(8) = 2 join cap, and the 3rd skips `ep.join`.
+        for (idx, topic) in [&unsub_0, &unsub_1, &unsub_2].into_iter().enumerate() {
+            let published = publisher
+                .transport
+                .publish(topic.clone(), broadcast(vec![idx as u8]))
+                .await;
+            assert!(published.is_ok(), "unsub {idx} should fit: {published:?}");
+        }
+
+        // Subscriber joins all 3 unsubscribed topics plus a shared fence topic.
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_0.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_1.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .subscribe(unsub_2.clone())
+            .await
+            .unwrap());
+        assert!(publisher.transport.subscribe(fence.clone()).await.unwrap());
+        assert!(subscriber.transport.subscribe(fence.clone()).await.unwrap());
+
+        // Publisher sees subscriber join the 2 fanout-held topics and the fence.
+        let mut seen = std::collections::BTreeSet::new();
+        let expected = [unsub_0.to_string(), unsub_1.to_string(), fence.to_string()];
+        while seen.len() < expected.len() {
+            let topic = publisher
+                .next(|event| match event {
+                    TransportEvent::PeerSubscribed { peer_id, topic }
+                        if peer_id == subscriber.id =>
+                    {
+                        Some(topic)
+                    }
+                    _ => None,
+                })
+                .await;
+            assert_ne!(
+                topic,
+                unsub_2.to_string(),
+                "3rd unsubscribed topic must skip hub fanout join past fanout_limit(8) = 2"
+            );
+            if expected.contains(&topic) {
+                seen.insert(topic);
+            }
+        }
+        // Subscriber unsubscribes from unsub_2 and the fence; publisher must
+        // receive the fence leave without ever observing a join or leave on
+        // unsub_2 (which skipped fanout hold past fanout_limit(8) = 2).
+        assert!(subscriber
+            .transport
+            .unsubscribe(unsub_2.clone())
+            .await
+            .unwrap());
+        assert!(subscriber
+            .transport
+            .unsubscribe(fence.clone())
+            .await
+            .unwrap());
+        publisher
+            .next(|event| match event {
+                TransportEvent::PeerSubscribed { peer_id, topic }
+                | TransportEvent::PeerUnsubscribed { peer_id, topic }
+                    if peer_id == subscriber.id && topic == unsub_2.to_string() =>
+                {
+                    panic!("3rd unsubscribed topic must not emit fanout peer events past fanout_limit(8) = 2")
+                }
+                TransportEvent::PeerUnsubscribed { peer_id, topic }
+                    if peer_id == subscriber.id && topic == fence.to_string() =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+            .await;
+
+        // The remaining 4 topic slots (3 unsub + 1 fence + 4 = 8) stay usable
+        // for engine subscriptions.
+        for idx in 1..5 {
+            let joined = publisher
+                .transport
+                .subscribe(DefraTopic::collection(format!("sub-{idx}")))
+                .await;
+            assert!(
+                joined.is_ok(),
+                "subscription sub-{idx} must succeed inside max_topics: {joined:?}"
+            );
+        }
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn subscribed_publishes_do_not_consume_the_fanout_budget() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8; // fanout_limit(8) = 2
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+        for idx in 0..2 {
+            let topic = DefraTopic::collection(format!("sub-{idx}"));
+            publisher.transport.subscribe(topic.clone()).await.unwrap();
+            publisher
+                .transport
+                .publish(topic, broadcast(vec![idx]))
+                .await
+                .unwrap();
+        }
+        let waiting = DefraTopic::document("unsub-wait-0");
+        publisher
+            .transport
+            .publish(waiting.clone(), broadcast(vec![9]))
+            .await
+            .unwrap();
+        assert!(subscriber
+            .transport
+            .subscribe(waiting.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            joined(&mut publisher, &waiting.to_string()).await,
+            subscriber.id
+        );
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+/// A topic published before it is subscribed releases its fanout hold, so
+/// subscriptions do not consume the scaled fanout budget.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn publish_then_subscribe_does_not_consume_the_fanout_budget() {
+    run(async {
+        let hub = hub().await;
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
+        config.max_connections = 8;
+        config.max_topics = 8; // fanout_limit(8) = 2
+        config.hubs = vec![hub.clone()];
+        let mut publisher = TestNode::with_config(config).await;
+        let subscriber = node_on(&hub).await;
+        connect(&publisher.transport, &subscriber.transport).await;
+        for idx in 0..2 {
+            let topic = DefraTopic::collection(format!("sub-{idx}"));
+            publisher
+                .transport
+                .publish(topic.clone(), broadcast(vec![idx]))
+                .await
+                .unwrap();
+            publisher.transport.subscribe(topic).await.unwrap();
+        }
+        let waiting = DefraTopic::document("unsub-wait-0");
+        publisher
+            .transport
+            .publish(waiting.clone(), broadcast(vec![9]))
+            .await
+            .unwrap();
+        assert!(subscriber
+            .transport
+            .subscribe(waiting.clone())
+            .await
+            .unwrap());
+        assert_eq!(
+            joined(&mut publisher, &waiting.to_string()).await,
+            subscriber.id
+        );
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+/// Out-of-range `max_topics` is refused explicitly rather than silently clamped.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn invalid_max_topics_is_refused() {
+    assert!(matches!(
+        PincEndpointConfig::check_max_topics(0),
+        Err(crate::Error::MaxTopics {
+            max: 4096,
+            count: 0
+        })
+    ));
+    assert!(matches!(
+        PincEndpointConfig::check_max_topics(PincEndpointConfig::MAX_TOPICS + 1),
+        Err(crate::Error::MaxTopics {
+            max: 4096,
+            count: 4097
+        })
+    ));
+    assert!(PincEndpointConfig::check_max_topics(1).is_ok());
+    assert!(PincEndpointConfig::check_max_topics(PincEndpointConfig::MAX_TOPICS).is_ok());
+
+    run(async {
+        let mut config = PincEndpointConfig::new(seeds(), loopback());
+        config.max_topics = 0;
+        let err = crate::spawn_endpoint(config, edge::testing::edge())
+            .await
+            .err()
+            .expect("zero max_topics must fail");
+        assert!(
+            matches!(
+                err,
+                crate::Error::MaxTopics {
+                    max: 4096,
+                    count: 0
+                }
+            ),
+            "expected MaxTopics error, got {err:?}"
+        );
+    });
+}
+
+/// Publishing many distinct documents on their collection topic only stays well
+/// under `max_topics`, delivers every document to a connected subscriber, and
+/// leaves room for new collections afterwards.
+#[test]
+#[mantra_macros::req_test("defra.p2p.bounded_broadcast_topics")]
+fn collection_only_publishes_well_past_topic_limit_deliver_every_document() {
+    run(async {
+        let hub = hub().await;
+        let mut pub_cfg = PincEndpointConfig::new(seeds(), loopback());
+        pub_cfg.max_connections = 8;
+        pub_cfg.max_topics = 8;
+        pub_cfg.hubs = vec![hub.clone()];
+        let publisher = TestNode::with_config(pub_cfg).await;
+
+        let mut sub_cfg = PincEndpointConfig::new(seeds(), loopback());
+        sub_cfg.max_connections = 8;
+        sub_cfg.max_topics = 8;
+        sub_cfg.hubs = vec![hub];
+        let mut subscriber = TestNode::with_config(sub_cfg).await;
+
+        let collection = DefraTopic::collection("c-bounded");
+        assert!(subscriber
+            .transport
+            .subscribe(collection.clone())
+            .await
+            .unwrap());
+        assert!(publisher
+            .transport
+            .subscribe(collection.clone())
+            .await
+            .unwrap());
+        connect(&publisher.transport, &subscriber.transport).await;
+        joined(&mut subscriber, &collection.to_string()).await;
+
+        const DOC_COUNT: usize = 32;
+        for idx in 0..DOC_COUNT {
+            let msg = PushLogBroadcast::new(
+                format!("doc-{idx}"),
+                Bytes::from(vec![1, 2, idx as u8]),
+                "c-bounded".to_owned(),
+                "creator1".to_owned(),
+                Bytes::from(format!("payload-{idx}").into_bytes()),
+            );
+            publisher
+                .transport
+                .publish(collection.clone(), msg)
+                .await
+                .unwrap();
+        }
+
+        let mut received = std::collections::BTreeSet::new();
+        p2p::rt::time::timeout(IO_TIMEOUT, async {
+            while received.len() < DOC_COUNT {
+                if let Some(TransportEvent::GossipMessage { message, .. }) =
+                    subscriber.events.recv().await
+                {
+                    received.insert(message.doc_id);
+                }
+            }
+        })
+        .await
+        .expect("subscriber received every document");
+        assert_eq!(received.len(), DOC_COUNT);
+        assert_eq!(publisher.transport.publish_stats().topics_full, 0);
+
+        let later = DefraTopic::collection("c-later");
+        assert!(subscriber.transport.subscribe(later.clone()).await.unwrap());
+        let later_msg = PushLogBroadcast::new(
+            "doc-later".to_owned(),
+            Bytes::from(vec![9, 9, 9]),
+            "c-later".to_owned(),
+            "creator1".to_owned(),
+            Bytes::from(b"later".to_vec()),
+        );
+        publisher
+            .transport
+            .publish(later.clone(), later_msg)
+            .await
+            .unwrap();
+        let (_, topic, message) = head_hint(&mut subscriber).await;
+        assert_eq!(topic, later.to_string());
+        assert_eq!(message.doc_id, "doc-later");
+
+        subscriber.shutdown().await;
+        publisher.shutdown().await;
+    });
+}
+
+/// A publish is sent to a hub whoever is on the topic, and without one only to
+/// connected peers.
+#[test]
+fn a_publish_reaches_a_hub_or_a_connected_peer() {
+    run(async {
+        let hub = hub().await;
+        let on_hub = node_on(&hub).await;
+        assert!(on_hub.transport.publish_reaches().await.unwrap());
+
+        let a = hubless_node(seeds()).await;
+        let b = hubless_node(seeds()).await;
+        assert!(!a.transport.publish_reaches().await.unwrap());
+        connect(&a.transport, &b.transport).await;
+        assert!(a.transport.publish_reaches().await.unwrap());
     });
 }

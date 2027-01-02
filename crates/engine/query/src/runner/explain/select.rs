@@ -37,13 +37,23 @@ impl QueryRunner {
             return self.explain_commits_select(select, explain_type);
         }
 
+        let settled = self.settled_select(select).await?;
+        let select = settled.as_ref().unwrap_or(select);
+
         // Get collection schema
         let collection = self
             .effective_provider()
             .get_collection(&select.collection_name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(&select.collection_name))?;
-        plan::validate_root_select(select, &collection)?;
+        // A nested select's filter and order read their own collection, so the
+        // loaded collections are needed to check them here as a run would.
+        if plan::validation_needs_collections(select) {
+            let collections = self.prediction_collections().await?;
+            plan::validate_root_select_in(select, &collection, &collections)?;
+        } else {
+            plan::validate_root_select(select, &collection)?;
+        }
 
         // Check if this query has nested selections (relations)
         let has_nested = select
@@ -153,19 +163,27 @@ impl QueryRunner {
         explain_type: ExplainType,
     ) -> Result<JsonValue> {
         // Build the plan using the Planner
-        let provider = self.effective_provider();
-        let collection_names = provider.list_collections().await?;
-        let mut collections = Vec::new();
-        for name in collection_names {
-            if let Some(coll) = provider.get_collection(&name).await? {
-                collections.push((*coll).clone());
-            }
-        }
+        let collections_map = self.collections_map().await?;
+        let view_orders = self
+            .view_orders(&select.collection_name, &collections_map)
+            .await;
+        let live_views = super::super::live_views::live_views(
+            self.read_fetcher().as_ref(),
+            &select.collection_name,
+            &collections_map,
+        )
+        .await?;
+        let collections: Vec<CollectionVersion> = collections_map
+            .values()
+            .map(|collection| (**collection).clone())
+            .collect();
 
         let mut planner = Planner::new(collections)
             .with_query_limits(self.query_limits)
             .with_chunk_cut_cache(self.chunk_cuts.clone())
-            .with_cutters(self.cutters.clone());
+            .with_cutters(self.cutters.clone())
+            .with_live_views(live_views)
+            .with_view_orders(view_orders);
         if explain_type == ExplainType::Predict {
             planner = planner.with_index_estimates(
                 estimate_select(self.read_fetcher().as_ref(), root_collection, select).await?,
@@ -174,7 +192,7 @@ impl QueryRunner {
         if let Some(ref lens_store) = self.lens_store {
             planner = planner.with_lens_store(lens_store.clone());
         }
-        let plan_result = planner.plan_with_index_info(select)?;
+        let plan_result = planner.plan_request(select)?;
         let plan = plan_result.plan;
 
         // Get the plan explanation based on type

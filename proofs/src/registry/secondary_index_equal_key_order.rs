@@ -1,9 +1,27 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "db, storage";
+pub(super) const CRATES: &str = "db, storage, query";
 
 pub(super) const PROPERTIES: &[Property] = &[
+    Property {
+        family: "Secondary index equal-key order",
+        name: "INV_Ordered: installing a tied index with the requested order last still gives the ordered scan",
+        axis: Tla,
+        anchor: "crates/engine/query/src/planner/index_selection/conditions.rs prefer_ordered_sibling",
+        model_ref: "MC_OrderedIndexTie_{Green,Red_FirstInstalled}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/planner/builder/tests.rs ordered_page_uses_the_matching_suffix_in_both_catalog_orders",
+    },
+    Property {
+        family: "Secondary index equal-key order",
+        name: "OrderedIndexTie.keeps_filter / independent_of_install_order: an ordered sibling breaks a tie without changing the equality prefix, score or estimate",
+        axis: Lean,
+        anchor: "crates/engine/query/src/planner/index_selection/conditions.rs prefer_ordered_sibling",
+        model_ref: "OrderedIndexTie (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/engine/query/src/planner/builder/tests.rs ordered_page_uses_the_matching_suffix_in_both_catalog_orders",
+    },
     Property {
         family: "Secondary index equal-key order",
         name: "INV_Page: an ordered scan reserves a saturated offset plus limit and the LimitNode applies the offset once",

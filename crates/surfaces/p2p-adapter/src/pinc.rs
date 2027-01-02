@@ -116,6 +116,11 @@ pub struct PincP2PAdapter {
     tracked_documents: Arc<HopscotchMap<String, (), RandomState>>,
     nac_checker: Option<Arc<dyn db::NodeAccessChecker>>,
     network: p2p::network::Network,
+    view_puller: Option<Arc<crate::view_pull::ViewPuller>>,
+    view_pusher: Option<Arc<crate::view_push::ViewPusher>>,
+    /// The switch pull loops' driver, which the database holds only weakly.
+    switch_pull: Option<Arc<dyn db::ViewSwitchDriver>>,
+    replicator_change_gate: Option<Arc<dyn crate::ReplicatorChangeGate>>,
 }
 
 impl PincP2PAdapter {
@@ -265,7 +270,46 @@ impl PincP2PAdapter {
             tracked_documents,
             nac_checker: Some(nac_checker),
             network,
+            view_puller: None,
+            view_pusher: None,
+            switch_pull: None,
+            replicator_change_gate: None,
         }
+    }
+
+    /// Hold each replicator add and removal at `gate` between its durable
+    /// write and its live apply.
+    pub fn with_replicator_change_gate(
+        mut self,
+        gate: Arc<dyn crate::ReplicatorChangeGate>,
+    ) -> Self {
+        self.replicator_change_gate = Some(gate);
+        self
+    }
+
+    async fn pass_replicator_change_gate(&self, change: crate::ReplicatorChange) {
+        if let Some(gate) = &self.replicator_change_gate {
+            gate.between_disk_and_live(change).await;
+        }
+    }
+
+    /// Subscribes to the topics of views added to the P2P collections, and
+    /// lists its pushes' refusals in the sync status, with `pusher`.
+    pub fn with_view_pusher(mut self, pusher: Arc<crate::view_push::ViewPusher>) -> Self {
+        self.view_pusher = Some(pusher);
+        self
+    }
+
+    /// Keeps the driver of this node's switch pull loops alive with the adapter.
+    pub fn with_switch_pull(mut self, driver: Arc<dyn db::ViewSwitchDriver>) -> Self {
+        self.switch_pull = Some(driver);
+        self
+    }
+
+    /// Pulls views named by `SyncDocuments` with `puller`.
+    pub fn with_view_puller(mut self, puller: Arc<crate::view_pull::ViewPuller>) -> Self {
+        self.view_puller = Some(puller);
+        self
     }
 
     pub fn with_replicator_push_options(mut self, options: ReplicatorPushOptions) -> Self {
@@ -349,8 +393,122 @@ impl PincP2PAdapter {
     }
 
     /// Resolve collection names to CIDs for removal, mirroring `add_replicator`.
-    fn resolve_collections_for_remove(&self, collections: Vec<String>) -> Vec<String> {
+    fn resolve_collections_for_remove(&self, collections: Vec<String>) -> P2PResult<Vec<String>> {
         crate::collections_to_remove(self.doc_pusher.as_ref(), collections)
+    }
+
+    /// Commit a removal on disk and apply its snapshot live as one piece of
+    /// network work: a caller that stops waiting once the commit started
+    /// cannot leave the live registry behind the row.
+    async fn owned_persisted_removal(
+        &self,
+        peer_id: p2p::transport::PeerId,
+        collections: Vec<String>,
+        notify_completion: bool,
+    ) -> P2PResult<()> {
+        let owner = self.detached();
+        self.network
+            .run(async move {
+                owner.persisted_removal(&peer_id, collections).await?;
+                if notify_completion {
+                    if let Some(bus) = &owner.event_bus {
+                        bus.publish(events::Message::replicator_completed());
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .unwrap_or_else(|| {
+                Err(P2PError::transport(
+                    "the network stopped before the replicator removal finished",
+                ))
+            })
+    }
+
+    /// A copy of this adapter that owns everything it holds.
+    fn detached(&self) -> Self {
+        Self {
+            transport: self.transport.clone(),
+            sync_coordinator: self.sync_coordinator.clone(),
+            doc_pusher: self.doc_pusher.clone(),
+            event_bus: self.event_bus.clone(),
+            version_syncer: self.version_syncer.clone(),
+            replicator_push_options: self.replicator_push_options.clone(),
+            peer_addresses: Arc::clone(&self.peer_addresses),
+            tracked_documents: Arc::clone(&self.tracked_documents),
+            nac_checker: self.nac_checker.clone(),
+            network: self.network.clone(),
+            view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
+            replicator_change_gate: self.replicator_change_gate.clone(),
+        }
+    }
+
+    async fn persisted_removal(
+        &self,
+        peer_id: &p2p::transport::PeerId,
+        collections: Vec<String>,
+    ) -> P2PResult<()> {
+        let pusher = self
+            .doc_pusher
+            .as_ref()
+            .ok_or_else(|| P2PError::internal("a persisted removal needs a document pusher"))?;
+        let removal = pusher
+            .remove_persisted_replicator_collections(&peer_id.to_string(), &collections)
+            .await?;
+        let removed_collections = removal
+            .removed
+            .as_ref()
+            .map(|info| info.collections.clone())
+            .unwrap_or(collections);
+        let remaining = remaining_collections(removal.info.as_ref());
+        let info = crate::paired_removal_snapshot(Some(pusher), removal.info);
+        let applied = self
+            .apply_persisted_replicator_removal(
+                peer_id,
+                info,
+                remaining,
+                removal.incarnation,
+                removed_collections,
+            )
+            .await;
+        if let Some(gate) = &self.replicator_change_gate {
+            gate.after_live(crate::ReplicatorChange::Remove);
+        }
+        applied
+    }
+
+    async fn apply_persisted_replicator_removal(
+        &self,
+        peer_id: &p2p::transport::PeerId,
+        info: Option<p2p::ReplicatorInfo>,
+        remaining: Vec<String>,
+        incarnation: u64,
+        removed_collections: Vec<String>,
+    ) -> P2PResult<()> {
+        self.pass_replicator_change_gate(crate::ReplicatorChange::Remove)
+            .await;
+        if let Some(ref coordinator) = self.sync_coordinator {
+            coordinator
+                .replace_replicator_info_at(
+                    peer_id,
+                    info,
+                    remaining,
+                    incarnation,
+                    &removed_collections,
+                )
+                .await
+                .map_err(|error| P2PError::transport(error.to_string()))
+        } else {
+            // Without a coordinator nothing subscribes, so the displaced
+            // record has no topics to clean up.
+            self.transport
+                .set_replicator_info_at(peer_id, info, incarnation, Some(remaining))
+                .await
+                .map(drop)
+                .map_err(|error| P2PError::transport(error.to_string()))
+        }
     }
 
     /// Drop every trace of a revoked peer's replication, so nothing dials it
@@ -365,23 +523,23 @@ impl PincP2PAdapter {
         &self,
         peer_id: &p2p::transport::PeerId,
     ) -> P2PResult<()> {
+        if self.doc_pusher.is_some() {
+            return self
+                .owned_persisted_removal(peer_id.clone(), Vec::new(), false)
+                .await;
+        }
+
         if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .delete_replicator(peer_id)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+                .map_err(|error| P2PError::transport(error.to_string()))
         } else {
             self.transport
                 .delete_replicator(peer_id)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
-        }
-
-        if let Some(ref pusher) = self.doc_pusher {
-            pusher
-                .delete_persisted_replicator(&peer_id.to_string())
-                .await?;
-        }
+                .map_err(|error| P2PError::transport(error.to_string()))
+        }?;
 
         Ok(())
     }
@@ -407,6 +565,10 @@ impl P2POperations for PincP2PAdapter {
                 .as_ref()
                 .map(|checker| db::bound_node_access_checker(Arc::clone(checker), context.clone())),
             network: self.network.clone(),
+            view_puller: self.view_puller.clone(),
+            view_pusher: self.view_pusher.clone(),
+            switch_pull: self.switch_pull.clone(),
+            replicator_change_gate: self.replicator_change_gate.clone(),
         }))
     }
 
@@ -459,6 +621,17 @@ impl P2POperations for PincP2PAdapter {
                 "push_retry_markers".to_string(),
                 serde_json::to_value(pusher.push_retry_marker_stats().await?)
                     .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+        }
+        if let (Some(pusher), Some(object)) = (self.view_pusher.as_ref(), status.as_object_mut()) {
+            object.insert(
+                "view_push_refused".to_string(),
+                serde_json::to_value(pusher.refusals())
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            );
+            object.insert(
+                "view_push_pending_bytes".to_string(),
+                serde_json::Value::from(pusher.pending_bytes()),
             );
         }
         Ok(status)
@@ -703,16 +876,20 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
-
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
-                pusher.list_collections()?
+                let every = pusher.list_collections()?;
+                pusher.warn_unsyncable_views(&every).await?;
+                every
             } else {
                 return Err(P2PError::unsupported(
                     "no database context to list collections",
                 ));
             }
         } else {
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&collections).await?;
+            }
             collections
         };
         let effective_collections =
@@ -721,6 +898,7 @@ impl P2POperations for PincP2PAdapter {
         let mut collection_cids = Vec::new();
         if let Some(ref pusher) = self.doc_pusher {
             for name in &effective_collections {
+                pusher.require_history(name, "replication")?;
                 if let Some(cid) = pusher.get_collection_id(name) {
                     collection_cids.push(cid);
                 } else {
@@ -790,24 +968,67 @@ impl P2POperations for PincP2PAdapter {
         } else {
             None
         };
-        self.transport
-            .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
-        for (collection_id, capability) in validated_capabilities {
-            self.transport
-                .set_explicit_replay_capability(&peer_id, &collection_id, &capability)
-                .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+        let install_generation = replay
+            .as_ref()
+            .and_then(|replay| replay.plan.as_ref().map(|plan| plan.id));
+        self.pass_replicator_change_gate(crate::ReplicatorChange::Add)
+            .await;
+        match install_generation {
+            // Fenced by the install's incarnation, as its registry snapshot is.
+            Some(generation) => {
+                let applied = self
+                    .transport
+                    .replace_explicit_replay_capabilities_at(
+                        &peer_id,
+                        &validated_capabilities,
+                        generation,
+                    )
+                    .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+                if !applied {
+                    tracing::debug!(%peer_id, generation, "Replay capabilities superseded by a newer replicator add");
+                }
+            }
+            None => {
+                self.transport
+                    .clear_explicit_replay_capabilities(&peer_id, &collection_cids);
+                for (collection_id, capability) in &validated_capabilities {
+                    self.transport
+                        .set_explicit_replay_capability(&peer_id, collection_id, capability)
+                        .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+                }
+            }
         }
 
         if let Some(ref coordinator) = self.sync_coordinator {
-            coordinator
-                .create_replicator_info(&peer_id, replicator_info.clone(), false)
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => coordinator
+                    .create_replicator_info_at(&peer_id, replicator_info.clone(), false, generation)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => coordinator
+                    .create_replicator_info(&peer_id, replicator_info.clone(), false)
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         } else {
-            self.transport
-                .create_replicator_info(&peer_id, replicator_info.clone())
-                .await
-                .map_err(|error| P2PError::transport(error.to_string()))?;
+            match install_generation {
+                Some(generation) => self
+                    .transport
+                    .set_replicator_info_at(
+                        &peer_id,
+                        Some(replicator_info.clone()),
+                        generation,
+                        None,
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+                None => self
+                    .transport
+                    .create_replicator_info(&peer_id, replicator_info.clone())
+                    .await
+                    .map_err(|error| P2PError::transport(error.to_string()))?,
+            };
         }
 
         // Re-check the bar now the records exist, and undo them if the peer was
@@ -927,45 +1148,27 @@ impl P2POperations for PincP2PAdapter {
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
 
         // Push registry is CID-keyed; resolve names symmetric with add_replicator.
-        let collections = self.resolve_collections_for_remove(collections);
-        let removed = collections.clone();
+        let collections = self.resolve_collections_for_remove(collections)?;
 
-        let fully_deleted = if let Some(ref coordinator) = self.sync_coordinator {
+        if self.doc_pusher.is_some() {
+            return self
+                .owned_persisted_removal(peer_id, collections, true)
+                .await;
+        } else if let Some(ref coordinator) = self.sync_coordinator {
             coordinator
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         } else if collections.is_empty() {
             self.transport
                 .delete_replicator(&peer_id)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
-            true
         } else {
             self.transport
                 .remove_replicator_collections(&peer_id, collections)
                 .await
-                .map_err(|error| P2PError::transport(error.to_string()))?
-        };
-
-        if let Some(ref pusher) = self.doc_pusher {
-            if fully_deleted {
-                pusher
-                    .delete_persisted_replicator(&peer_id.to_string())
-                    .await?;
-            } else {
-                // Only what this removal dropped: an add since then keeps its collections.
-                if let Err(error) = pusher
-                    .remove_persisted_collections(&peer_id.to_string(), &removed)
-                    .await
-                {
-                    tracing::warn!(
-                        peer_id = %peer_id,
-                        error = %error,
-                        "Failed to update persisted replicator"
-                    );
-                }
-            }
+                .map_err(|error| P2PError::transport(error.to_string()))?;
         }
 
         if let Some(ref bus) = self.event_bus {
@@ -1012,6 +1215,7 @@ impl P2POperations for PincP2PAdapter {
                 .into_iter()
                 .map(|collection_name| {
                     if let Some(ref pusher) = self.doc_pusher {
+                        pusher.require_history(&collection_name, "replication")?;
                         pusher.get_collection_id(&collection_name).ok_or_else(|| {
                             P2PError::not_found(format!(
                                 "collection not found. Name: {}",
@@ -1023,11 +1227,17 @@ impl P2POperations for PincP2PAdapter {
                     }
                 })
                 .collect::<P2PResult<Vec<_>>>()?;
+            if let Some(ref pusher) = self.doc_pusher {
+                pusher.refuse_unsyncable_views(&topic_ids).await?;
+            }
 
             coordinator
                 .subscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.subscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1062,6 +1272,9 @@ impl P2POperations for PincP2PAdapter {
                 .unsubscribe_collections(&topic_ids)
                 .await
                 .map_err(|error| P2PError::transport(error.to_string()))?;
+            if let Some(pusher) = self.view_pusher.as_ref() {
+                pusher.unsubscribe_views(&topic_ids).await?;
+            }
 
             Ok(())
         } else {
@@ -1148,11 +1361,41 @@ impl P2POperations for PincP2PAdapter {
     ) -> P2PResult<DocSyncOutcome> {
         self.check_nac(acp::nac::NodePermission::P2pSyncDocuments)
             .await?;
+        if let Some(puller) = self.view_puller.as_ref() {
+            if let Some(view) = puller.view(collection_name).await? {
+                crate::view_pull::refuse_doc_ids(collection_name, &doc_ids)?;
+                if let Some(pusher) = self.doc_pusher.as_ref() {
+                    pusher.refuse_unsyncable_view_pull(collection_name).await?;
+                }
+                if view.maintained_here {
+                    return Err(P2PError::invalid_input(format!(
+                        "view {collection_name} is maintained on this node, which takes no \
+                         other node's versions of it yet"
+                    )));
+                }
+                let peers = p2p::P2PTransport::connected_peers(&self.transport)
+                    .await
+                    .map_err(|error| {
+                        P2PError::transport(format!("failed to get connected peers: {error}"))
+                    })?;
+                return puller
+                    .sync(
+                        &view,
+                        collection_name,
+                        peers,
+                        timeout.unwrap_or(crate::doc_sync::DEFAULT_DOC_SYNC_TIMEOUT),
+                    )
+                    .await
+                    .map(|()| DocSyncOutcome::default());
+            }
+        }
         let pusher = self
             .doc_pusher
             .as_ref()
             .ok_or_else(|| P2PError::unsupported("no database context for sync"))?;
         pusher.validate_collection_exists(collection_name)?;
+        pusher.require_history(collection_name, "a document sync")?;
+        pusher.refuse_unsyncable_view_pull(collection_name).await?;
 
         let event_bus = self
             .event_bus
@@ -1311,4 +1554,11 @@ impl P2POperations for PincP2PAdapter {
             .push_existing_docs_by_id(&peer_id, &pairs, &db::merge::SelectedPushStop::new())
             .await
     }
+}
+
+/// The collections a removal's row keeps on disk, read before pairing so a
+/// failed chunk lookup cannot make them look removed.
+fn remaining_collections(info: Option<&p2p::ReplicatorInfo>) -> Vec<String> {
+    info.map(|info| info.collections.clone())
+        .unwrap_or_default()
 }

@@ -79,7 +79,7 @@ impl crate::database::DB {
     /// * `context` - The core params shared by most Defra functions
     /// * `patch` - JSON array of patch operations
     /// * `migration` - Optional Lens migration to apply to documents transiting between the
-    ///    old and new versions; the patch must then change exactly one collection
+    ///    old and new versions of each collection the patch versions
     ///
     /// # Errors
     ///
@@ -154,6 +154,7 @@ impl crate::database::DB {
                 Err(error) => return Err(error),
                 Ok(patched) => {
                     self.after_patch(patched, None).await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -251,11 +252,19 @@ impl crate::database::DB {
             match old_schema {
                 Some(old_schema) if new_schema != *old_schema => {
                     let old_schema = old_schema.clone();
+                    let is_active_explicitly_set =
+                        explicitly_active.contains(old_schema.version_id.as_str());
+                    // Validation must see the activity that is stored: when the
+                    // patch does not write IsActive, a new version keeps its
+                    // parent's, so deriving from an inactive branch cannot leave
+                    // two versions active at once.
+                    if !is_active_explicitly_set {
+                        new_schema.is_active = old_schema.is_active;
+                    }
                     prepare_changed(&mut new_schema, &old_schema)?;
                     new_versions.push(new_schema.clone());
                     changed.push(PendingPatch {
-                        is_active_explicitly_set: explicitly_active
-                            .contains(old_schema.version_id.as_str()),
+                        is_active_explicitly_set,
                         policy_bound: explicitly_bound.contains(old_schema.version_id.as_str()),
                         old_schema,
                         new_schema,
@@ -315,6 +324,25 @@ impl crate::database::DB {
         }
         schema::definition_validation::validate_collection_changes(&old_versions, &new_versions)
             .map_err(Error::InvalidSchemaPatch)?;
+        // An older view the patch leaves its query keeps what it has.
+        let new_queries: Vec<&CollectionVersion> = changed
+            .iter()
+            .filter(|patched| patched.new_schema.query != patched.old_schema.query)
+            .map(|patched| &patched.new_schema)
+            .chain(&added)
+            .collect();
+        views::check_blob_members_named(&new_queries, &new_versions)?;
+        // A patch whose definition holds a name that is not a GraphQL name is
+        // refused as the patch it is, whichever name it is.
+        for version in changed
+            .iter()
+            .map(|patched| &patched.new_schema)
+            .chain(&added)
+        {
+            version
+                .validate_names()
+                .map_err(Error::InvalidSchemaPatch)?;
+        }
         for version in &added {
             validate::check_added_ids(txn, version).await?;
             Collection::validate_default_values(version)?;
@@ -332,7 +360,7 @@ impl crate::database::DB {
                     "the active chunk embedding generation can only change through a chunk embedding switch".into(),
                 ));
             }
-            self.validate_changed(txn, patched).await?;
+            self.validate_changed(patched).await?;
         }
         if migration.is_some()
             && changed.iter().any(|p| {
@@ -341,11 +369,6 @@ impl crate::database::DB {
         {
             return Err(Error::InvalidPatch(
                 "a lens cannot be supplied with a chunk embedding switch".into(),
-            ));
-        }
-        if migration.is_some() && changed.len() > 1 {
-            return Err(Error::InvalidPatch(
-                "a migration applies to one collection, but this patch changes several".to_string(),
             ));
         }
 
@@ -368,9 +391,15 @@ impl crate::database::DB {
             let position = order.iter().position(|named| *named == version_id);
             (!is_deactivated(patched), position)
         });
-        let mut migration = migration;
         let mut stored = Vec::new();
         for patched in changed {
+            if patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
             if schema::definition_validation::chunk_embedding_switch(
                 &patched.old_schema,
                 &patched.new_schema,
@@ -389,6 +418,18 @@ impl crate::database::DB {
             if self.update_version_in_place(txn, &patched).await? {
                 continue;
             }
+            // Every new version gets the lens, as Go gives it to each one.
+            let migration = migration.clone();
+            // A new version is active unless the patch says otherwise.
+            let activates = patched.new_schema.is_active || !patched.is_active_explicitly_set;
+            if activates && !patched.new_schema.is_active {
+                crate::sync_query::refuse_filtered_field_change(
+                    &txn.systemstore()?,
+                    &patched.new_schema,
+                )
+                .await?;
+            }
+            let restart = activates.then(|| patched.old_schema.resolved_root_id());
             stored.push(
                 self.store_new_version(
                     txn,
@@ -396,14 +437,22 @@ impl crate::database::DB {
                     &patched.old_schema,
                     context,
                     VersionWriteOptions {
-                        is_active_explicitly_set: patched.is_active_explicitly_set,
                         policy_bound: patched.policy_bound,
                         lens_store: lens_store.clone(),
                     },
-                    migration.take(),
+                    migration,
                 )
                 .await?,
             );
+            if let Some(root_id) = restart {
+                crate::sync_query::restart_backfills(
+                    &txn.systemstore()?,
+                    &txn.datastore()?,
+                    root_id,
+                    Some(&self.owed.requests),
+                )
+                .await?;
+            }
         }
         // A new version of an existing collection whose IDs name stored
         // blocks is stored as given, as Go does.
@@ -434,7 +483,7 @@ impl crate::database::DB {
     }
 
     /// The checks on a changed version that need the database, read in `txn`.
-    async fn validate_changed(&self, txn: &DbTxn, patched: &PendingPatch) -> Result<()> {
+    async fn validate_changed(&self, patched: &PendingPatch) -> Result<()> {
         let PendingPatch {
             old_schema,
             new_schema,
@@ -470,16 +519,6 @@ impl crate::database::DB {
             }
         }
         Collection::validate_default_values(new_schema)?;
-        // Matches Go's validateDematerializedViewHasNoData.
-        if old_schema.is_materialized
-            && !new_schema.is_materialized
-            && self.collection_has_data_with_txn(txn, old_schema).await?
-        {
-            return Err(Error::InvalidPatch(format!(
-                "cannot dematerialize a materialized view that has data, first truncate it and then try again. Name: {}, VersionID: {}",
-                old_schema.name, old_schema.version_id
-            )));
-        }
         validate_index_fields(new_schema)?;
         Ok(())
     }
@@ -592,18 +631,25 @@ fn assign_field_ids(version: &mut CollectionVersion) {
     }
 }
 
-/// The version IDs whose `IsActive` the substituted operations write.
+/// The version IDs whose `IsActive` the substituted operations write, by any
+/// operation: `add`, `replace`, `copy` or `move` into it, a `move` or
+/// `remove` of it, or a write of the whole version.
 fn explicitly_activated(ops: &[Value]) -> RapidHashSet<&str> {
-    ops.iter()
-        .filter(|op| {
-            matches!(
-                op.get("op").and_then(Value::as_str),
-                Some("add" | "replace")
-            )
+    let targets = ops.iter().filter_map(|op| {
+        let kind = op.get("op").and_then(Value::as_str)?;
+        let path = op.get("path").and_then(Value::as_str)?;
+        let from = (kind == "move")
+            .then(|| op.get("from").and_then(Value::as_str))
+            .flatten();
+        (kind != "test").then_some(std::iter::once(path).chain(from))
+    });
+    targets
+        .flatten()
+        .filter_map(|path| {
+            let rest = path.strip_prefix('/')?;
+            let version_id = rest.strip_suffix("/IsActive").unwrap_or(rest);
+            (!version_id.is_empty() && !version_id.contains('/')).then_some(version_id)
         })
-        .filter_map(|op| op.get("path").and_then(Value::as_str))
-        .filter_map(|path| path.strip_prefix('/')?.strip_suffix("/IsActive"))
-        .filter(|version_id| !version_id.contains('/'))
         .collect()
 }
 
