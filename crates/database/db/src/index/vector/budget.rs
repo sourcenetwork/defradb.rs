@@ -1,7 +1,8 @@
-//! The node's budget for what vector indexes keep in memory between
-//! searches: DiskANN's resident codes, the codes a search fills in on a miss,
-//! and the copies of pending lists. This is a steady-state bound: a reload may
-//! briefly overlap its old and new generations while in-flight searches finish.
+//! The node's budget for what vector indexes keep in memory: DiskANN's
+//! resident codes, the codes a search fills in on a miss, the copies of
+//! pending lists, and, while a DiskANN merge runs, the codes it keeps of its
+//! own writes. This is a steady-state bound: a reload may briefly overlap its
+//! old and new generations while in-flight searches finish.
 //!
 //! One budget per node, shared by every worker. Taking room is one
 //! compare-and-swap on a counter, so no worker waits on another. A cache that

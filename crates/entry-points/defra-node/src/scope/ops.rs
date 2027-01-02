@@ -493,9 +493,14 @@ macro_rules! standalone_ops {
             #[cfg(feature = "managed-p2p")]
             fn list_p2p_documents() -> crate::Result<Vec<String>>;
 
-            /// Fetch documents `doc_ids` of `collection` from peers.
+            /// Fetch documents `doc_ids` of `collection` from peers. The
+            /// outcome names the requested documents that did not merge before
+            /// the call returned.
             #[cfg(feature = "managed-p2p")]
-            fn sync_documents(collection: &str, doc_ids: &[String]) -> crate::Result<()>;
+            fn sync_documents(
+                collection: &str,
+                doc_ids: &[String],
+            ) -> crate::Result<defra_p2p_adapter::DocSyncOutcome>;
 
             /// Fetch collection versions `version_ids` from peers.
             #[cfg(feature = "managed-p2p")]

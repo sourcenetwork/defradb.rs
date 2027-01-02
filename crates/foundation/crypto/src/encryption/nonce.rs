@@ -47,7 +47,7 @@ pub fn generate_nonce() -> Result<[u8; AES_NONCE_SIZE]> {
 }
 
 /// Generate a random nonce using cryptographically secure RNG
-fn generate_random_nonce() -> Result<[u8; AES_NONCE_SIZE]> {
+pub(super) fn generate_random_nonce() -> Result<[u8; AES_NONCE_SIZE]> {
     let mut nonce = [0u8; AES_NONCE_SIZE];
     SysRng.try_fill_bytes(&mut nonce).map_err(|e| {
         crate::error::crypto_error(format!("RNG failure in nonce generation: {}", e))
@@ -118,6 +118,8 @@ fn env_is_one(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serial_test::serial;
+
     use super::*;
 
     #[test]
@@ -126,6 +128,7 @@ mod tests {
     }
 
     #[test]
+    #[serial]
     fn env_mode_is_read_once_and_an_explicit_set_overrides_it() {
         let saved = NONCE_MODE.load(Ordering::Acquire);
         NONCE_MODE.store(MODE_UNSET, Ordering::Release);

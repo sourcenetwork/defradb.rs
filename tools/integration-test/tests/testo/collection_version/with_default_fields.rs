@@ -21,7 +21,7 @@ fn collection_version_with_default_field_values() {
                         age: Int @default(value: 10)
                         points: Float @default(value: 30)
                         metadata: JSON @default(value: "{\"value\":1}")
-                        image: Blob @default(value: "ff0099")
+                        image: Blob @default(value: "/wCZ")
                     }
                 "#
                 .into(),
@@ -34,7 +34,7 @@ fn collection_version_with_default_field_values() {
                         m::object(json!({
                             "Name": "Users",
                             "IsActive": true,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "PreviousVersion": m::optional(json!(null)),
                             "Fields": [
@@ -79,7 +79,7 @@ fn collection_version_with_default_field_values() {
                                     "Kind": 13,
                                     "Typ": 1,
                                     "IsPrimary": false,
-                                    "DefaultValue": "ff0099",
+                                    "DefaultValue": "/wCZ",
                                     "RelationName": null,
                                     "Size": 0,
                                 })),

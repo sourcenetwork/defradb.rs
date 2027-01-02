@@ -2,7 +2,7 @@
 
 use std::borrow::Borrow;
 
-use rapidhash::{HashMapExt, RapidHashMap};
+use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 
 use crate::same_definition::target_name;
 use crate::{CollectionVersion, VectorIndexDescription};
@@ -23,12 +23,13 @@ struct RelationSide {
 }
 
 /// The active stored collections an SDL may keep, by name: the ID each has,
-/// the other side of each of its relations, which the SDL may leave out, and
-/// the settings of each of its vector indexes, which are not judged again when
-/// the SDL keeps them.
+/// whether it is a placeholder, the other side of each of its relations, which
+/// the SDL may leave out, and the settings of each of its vector indexes, which
+/// are not judged again when the SDL keeps them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KeptCollections {
     ids: RapidHashMap<String, String>,
+    placeholders: RapidHashSet<String>,
     counterparts: RapidHashMap<RelationSide, Counterpart>,
     vector_indexes: RapidHashMap<String, Vec<(String, VectorIndexDescription)>>,
 }
@@ -83,6 +84,11 @@ impl KeptCollections {
                 .iter()
                 .map(|version| (version.name.clone(), version.collection_id.clone()))
                 .collect(),
+            placeholders: active
+                .iter()
+                .filter(|version| version.is_placeholder)
+                .map(|version| version.name.clone())
+                .collect(),
             counterparts,
             vector_indexes: active
                 .iter()
@@ -101,6 +107,7 @@ impl KeptCollections {
     /// Only what concerns the collections called `names`.
     pub fn named(mut self, names: &[String]) -> Self {
         self.ids.retain(|name, _| names.contains(name));
+        self.placeholders.retain(|name| names.contains(name));
         self.counterparts
             .retain(|side, _| names.contains(&side.collection));
         self.vector_indexes.retain(|name, _| names.contains(name));
@@ -108,8 +115,10 @@ impl KeptCollections {
     }
 
     /// Whether the stored collection `collection` has a vector index called
-    /// `name` with exactly these settings: an index the SDL keeps rather than
-    /// creates.
+    /// `name` that `settings` names: an index the SDL keeps rather than
+    /// creates. The legacy DiskANN `lBuild` allowance is applied per index,
+    /// as in `same_definition` (`DiskAnnLBuild.kept`): a stored 100 is kept by
+    /// an SDL that says 64, and not the other way round.
     pub fn keeps_vector_index(
         &self,
         collection: &str,
@@ -119,13 +128,18 @@ impl KeptCollections {
         self.vector_indexes.get(collection).is_some_and(|indexes| {
             indexes
                 .iter()
-                .any(|(kept, held)| kept == name && held == settings)
+                .any(|(kept, held)| kept == name && held.same_l_build_as_new(settings))
         })
     }
 
     /// The ID the stored collection `name` has, if there is one.
     pub fn id(&self, name: &str) -> Option<&String> {
         self.ids.get(name)
+    }
+
+    /// Whether the stored collection `name` exists and is not a placeholder.
+    pub fn holds_concrete(&self, name: &str) -> bool {
+        self.ids.contains_key(name) && !self.placeholders.contains(name)
     }
 
     /// The stored side in `target` of the relation `relation` of `collection`,

@@ -83,7 +83,7 @@ fn sync_col_version_with_non_nillable_blob() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -198,7 +198,7 @@ fn sync_col_version_with_non_nillable_bool() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -313,7 +313,7 @@ fn sync_col_version_with_non_nillable_date_time() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -428,7 +428,7 @@ fn sync_col_version_with_non_nillable_float32() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -543,7 +543,7 @@ fn sync_col_version_with_non_nillable_float64() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -658,7 +658,7 @@ fn sync_col_version_with_non_nillable_int() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -773,7 +773,7 @@ fn sync_col_version_with_non_nillable_json() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,
@@ -888,7 +888,7 @@ fn sync_col_version_with_non_nillable_string() {
                     "collections": [
                         m::object(json!({
                             "IsActive": false,
-                            "IsMaterialized": true,
+                            "ViewStorage": "Materialized",
                             "IsBranchable": false,
                             "Name": "Users",
                             "PreviousVersion": null,

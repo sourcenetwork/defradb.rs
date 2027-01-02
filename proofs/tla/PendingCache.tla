@@ -40,15 +40,26 @@
 \* search can never return: a hidden vector. Extra vectors cost nothing, for
 \* the reason a deleted one costs nothing.
 \*
-\* The cache is tagged with the generation it belongs to and the head it has
-\* caught up to (pos). A search reads the generation and the head in its
-\* snapshot, then:
+\* A rebuild (a reindex, a truncate and retrain) clears the graph and the log
+\* and trains anew: the codes mean something under the new training only, and
+\* its generations start over at zero.
+\*
+\* Rust's version names the epoch as well, which a truncate changes
+\* (codec.rs `Version`). A rebuild here is a new training, which already tells
+\* the two builds apart; the copy across two epochs, whose log positions
+\* start again, is followed by VectorEpochIdentity.tla. A publish also leaves
+\* a later epoch's copy in place of an earlier one's, a publish less than
+\* this model may make.
+\*
+\* The cache is tagged with the training and generation it belongs to and the
+\* head it has caught up to (pos). A search reads the training, the
+\* generation and the head in its snapshot, then:
 \*   1. the cache is of its generation: it reads the log entries after pos up
 \*      to its head, adds what they insert to the cache, and uses the cache;
 \*      or, when those entries could not fit under the cache's cap or one
 \*      of them is gone, it reads the log and loads the cache from that read;
-\*   2. the cache is of an older generation, or there is none: it reads the
-\*      log and loads the cache from that read;
+\*   2. the cache is of another training or of an older generation, or there
+\*      is none: it reads the log and loads the cache from that read;
 \*   3. otherwise (the cache is newer than the search): it reads the log.
 \* Whichever it used, it adds the vectors its own transaction appended and
 \* has not committed: regolith hands those back from the transaction's
@@ -95,6 +106,9 @@
 \*     entry that merge truncated, and a search older than a merge uses a
 \*     cache loaded after it and misses what that merge linked, as the
 \*     example shows;
+\*   MC_PendingCache_Red_NoTraining: a cache is matched by generation alone,
+\*     so after a rebuild starts the generations over, a search scores a
+\*     vector by an entry of the training before;
 \*   MC_PendingCache_Red_OwnWrites: a search leaves out its own transaction's
 \*     appends, which no log read can show it;
 \*   MC_PendingCache_Red_TruncateThroughHead: a merge truncates through the
@@ -138,6 +152,8 @@
 \*   Insert       mod.rs insert: the staging write and the log append
 \*   Delete       mod.rs delete: the staging delete and the codec::DELETED
 \*                tombstone; nothing goes to the log
+\*   Rebuild      the clear (store/kv.rs remove_page) and build.rs training
+\*                anew, as one step: DiskAnnMergeClear.tla follows the pages
 \*   Merge        merge.rs merge_plan (the log read up to MAX_PLAN_PENDING
 \*                vectors, with the position before each one's first entry
 \*                and the position it stopped at) and merge (links the live
@@ -170,9 +186,12 @@ EXTENDS Naturals, Integers, FiniteSets, Sequences, TLC
 \* Evictions lets the node forget the cache (a drop), in its own GREEN
 \* configuration, which keeps the main one small. KeepEvictedEmpty refuses
 \* publication to an evicted cache.
+\* Rebuilds lets the index be rebuilt once, in its own GREEN configuration.
+\* TrainingCheck matches the cache by training as well as generation.
 CONSTANTS Nodes, Readers, MaxCommits, MaxOwn,
           GenerationCheck, OwnAppendsRead, TruncateThroughLinked,
-          LatestOnly, HeadCut, HeadAwareMarks, GapCheck, Evictions, KeepEvictedEmpty
+          LatestOnly, HeadCut, HeadAwareMarks, GapCheck, Evictions, KeepEvictedEmpty,
+          Rebuilds, TrainingCheck
 
 \* db: one record per commit, the newest last; a snapshot is an index into it.
 \* cache: the published PendingCache; gen = -1 means nothing is loaded.
@@ -190,13 +209,13 @@ vars == <<db, cache, rs, marks, evicted>>
 
 \* The cache before anything was loaded. Its entries are <<position, id>>
 \* pairs, so two versions of one vector are two entries.
-NoCache == [gen |-> -1, pos |-> 0, entries |-> {}]
+NoCache == [training |-> 0, gen |-> -1, pos |-> 0, entries |-> {}]
 
 \* The state before any commit: an empty log, generation 0, nothing live or
 \* linked. entry is the log, the vector each position inserts; trunc is the
 \* newest truncated position, so the live entries are trunc+1 .. head.
-Genesis == [head |-> 0, entry |-> <<>>, trunc |-> 0, gen |-> 0,
-            live |-> {}, graph |-> {}]
+Genesis == [head |-> 0, entry |-> <<>>, trunc |-> 0, training |-> 1,
+            gen |-> 0, live |-> {}, graph |-> {}]
 
 \* The newest committed state.
 Last == db[Len(db)]
@@ -278,6 +297,18 @@ Merge == /\ CanCommit
                                                          THEN c ELSE Last.head])
          /\ UNCHANGED <<cache, rs, marks, evicted>>
 
+\* A rebuild (build.rs, after a clear): every live vector is linked by a new
+\* training, whose graph starts at generation zero, and the log is cleared.
+\* The log's positions go on. Once per run.
+Rebuild == /\ Rebuilds
+           /\ CanCommit
+           /\ Last.training = 1
+           /\ db' = Append(db, [Last EXCEPT !.training = 2,
+                                            !.gen = 0,
+                                            !.trunc = Last.head,
+                                            !.graph = Last.live])
+           /\ UNCHANGED <<cache, rs, marks, evicted>>
+
 \* A search's transaction begins: it takes the newest snapshot. It may run
 \* other statements for a while before it searches.
 Begin(r) == /\ rs[r].phase = "idle"
@@ -299,9 +330,14 @@ OwnWrite(r, n) == /\ rs[r].phase = "snap"
                   /\ rs' = [rs EXCEPT ![r].own = Append(@, n)]
                   /\ UNCHANGED <<db, cache, marks, evicted>>
 
-\* Whether `next` is newer than the published cache, so a publish of it may
-\* replace it: a newer generation, or the same one caught up further.
-Newer(next) == \/ next.gen > cache.gen
+\* Whether two copies, or a copy and a snapshot, are of one training, as far
+\* as the code looks: without TrainingCheck every one is.
+SameTraining(x, y) == TrainingCheck => x.training = y.training
+
+\* Whether `next` may replace the published cache: it is of another training,
+\* or of a newer generation, or of the same one caught up further.
+Newer(next) == \/ ~SameTraining(next, cache)
+               \/ next.gen > cache.gen
                \/ next.gen = cache.gen /\ next.pos > cache.pos
 
 \* Publish a newer copy. PendingCache::publish_if takes the update and swaps
@@ -362,7 +398,8 @@ Search(r) ==
       \* publishes them.
       fullLoad ==
         LET es == PendingEntries(st)
-            loaded == [gen |-> st.gen, pos |-> st.head, entries |-> es]
+            loaded == [training |-> st.training, gen |-> st.gen,
+                       pos |-> st.head, entries |-> es]
         IN /\ done(es)
            /\ \/ Publish(loaded) /\ marks' = marks \cup NextMarks(es)
               \/ \E gap \in (st.trunc + 1)..st.head :
@@ -374,7 +411,9 @@ Search(r) ==
                            /\ marks' = marks \cup NextMarks(shifted)
       \* The cache belongs to this search's generation; the NoGeneration bug
       \* accepts any loaded cache.
-      sameGen == IF GenerationCheck THEN seen.gen = st.gen ELSE seen.gen >= 0
+      sameGen == IF GenerationCheck
+                 THEN SameTraining(seen, st) /\ seen.gen = st.gen
+                 ELSE seen.gen >= 0
       \* The log entries after pos, up to the search's head: the live ones
       \* only, since a truncated entry is gone from the log.
       added == Entries(st, IF seen.pos > st.trunc THEN seen.pos ELSE st.trunc, st.head)
@@ -393,7 +432,7 @@ Search(r) ==
                     ms == marks \cup NextMarks(next.entries)
                 IN doneCopy(next.entries, ms) /\ Publish(next) /\ marks' = ms
              \/ fullLoad
-        ELSE IF seen.gen < st.gen
+        ELSE IF ~SameTraining(seen, st) \/ seen.gen < st.gen
         \* Rule 2: a full load from the log.
         THEN fullLoad
         \* Rule 3: the cache is newer than the search.
@@ -427,6 +466,7 @@ Evict == /\ Evictions
 \* eviction.
 Next == \/ \E n \in Nodes: Insert(n) \/ Delete(n)
         \/ Merge
+        \/ Rebuild
         \/ Evict
         \/ \E r \in Readers: Begin(r) \/ Load(r) \/ Search(r) \/ Again(r)
         \/ \E r \in Readers, n \in Nodes: OwnWrite(r, n)
@@ -443,11 +483,11 @@ Symmetry == Permutations(Nodes) \cup Permutations(Readers)
 INV_NoHiddenPending == \A r \in Readers: rs[r].phase = "done" => rs[r].ok
 
 \* Promise 2: the published cache holds every entry live at any snapshot it
-\* is valid for: its generation, and a head it has caught up to.
+\* is valid for: its training and generation, and a head it has caught up to.
 INV_CacheCovers ==
   cache.gen >= 0 =>
     \A s \in 1..Len(db):
-      (db[s].gen = cache.gen /\ db[s].head <= cache.pos)
+      (SameTraining(db[s], cache) /\ db[s].gen = cache.gen /\ db[s].head <= cache.pos)
         => PendingEntries(db[s]) \subseteq cache.entries
 
 \* Promise 3: at every snapshot, every live vector is linked or pending.

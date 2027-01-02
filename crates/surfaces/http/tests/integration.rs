@@ -6,6 +6,8 @@ mod allowed_origin_audience;
 mod chunk_event_access;
 #[path = "integration/collection_selectors.rs"]
 mod collection_selectors;
+#[path = "integration/collection_version_delete.rs"]
+mod collection_version_delete;
 #[path = "integration/commit_bound.rs"]
 mod commit_bound;
 #[path = "integration/concurrency_limit.rs"]
@@ -36,6 +38,8 @@ mod request_bearer_scope;
 mod request_scope;
 #[path = "integration/request_timeout.rs"]
 mod request_timeout;
+#[path = "integration/reserved_type_names.rs"]
+mod reserved_type_names;
 #[path = "integration/route_permission_matching.rs"]
 mod route_permission_matching;
 #[path = "integration/route_permissions.rs"]

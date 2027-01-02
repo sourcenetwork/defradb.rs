@@ -25,6 +25,7 @@ const ERR_GETTING_SUBSCRIPTION: &str = "could not retrieve subscription";
 
 /// Returns the next pending result of subscription `id`: status 0 with the
 /// GraphQL result as JSON, or status 2 with no value when none is pending.
+/// A GraphQL update gap returns a final `RESYNC_REQUIRED` error result.
 /// A subscription that has ended reports status 1 and is closed.
 ///
 /// # Safety
@@ -37,9 +38,13 @@ pub unsafe extern "C" fn defra_subscription_poll(id: *const c_char) -> DefraResu
         let Some(state) = id.parse().ok().and_then(|handle| GRAPHQL_SUBSCRIPTIONS.get(handle)) else {
             return DefraResult::error(format!("{}. SubscriptionID: {}", ERR_INVALID_SUBSCRIPTION_ID, id));
         };
+        // Observe the sender's exit before taking the last result. Otherwise
+        // it can enqueue a terminal error and exit between an empty poll and
+        // the disconnect check, making the poll discard that result.
+        let ended = state.result_receiver.is_disconnected();
         match state.result_receiver.try_recv() {
             Some(json) => DefraResult::success(json),
-            None if state.result_receiver.is_disconnected() => {
+            None if ended => {
                 close(&id);
                 DefraResult::error(ERR_GETTING_SUBSCRIPTION)
             }

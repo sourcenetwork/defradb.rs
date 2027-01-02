@@ -3,6 +3,8 @@
 //! Recall thresholds hold for the synthetic clustered corpus below; like the
 //! IVF-PQ gate, they catch regressions rather than predict a real corpus.
 
+use std::sync::Arc;
+
 use rapidhash::RapidHashSet;
 
 use db::index::vector::engine::ann::VectorIndexEngine;
@@ -305,13 +307,30 @@ fn a_dot_product_metric_is_refused() {
 }
 
 /// Counts graph-record reads (one per node a walk expands, and how many of
-/// them found a record) and code-reload visits.
+/// them found a record) and code-reload visits, and tells a [`WriteProbe`] of
+/// each aux write.
 pub struct Counting {
     pub inner: MemoryNodeStore,
     pub record_reads: std::sync::atomic::AtomicUsize,
     pub record_hits: std::sync::atomic::AtomicUsize,
     code_visits: std::sync::atomic::AtomicUsize,
     code_reads: std::sync::atomic::AtomicUsize,
+    code_read_ids: regolith::sync::SegQueue<NodeId>,
+    probe: Option<Arc<dyn WriteProbe>>,
+}
+
+/// Told of every aux write before [`Counting`] makes it, and says what becomes
+/// of it.
+pub(super) trait WriteProbe: Send + Sync {
+    fn before_write(&self, kind: u8, deletes: bool) -> Write;
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Write {
+    Pass,
+    Fail,
+    /// The write never completes.
+    Stall,
 }
 
 impl Counting {
@@ -322,7 +341,33 @@ impl Counting {
             record_hits: Default::default(),
             code_visits: Default::default(),
             code_reads: Default::default(),
+            code_read_ids: Default::default(),
+            probe: None,
         }
+    }
+
+    pub(super) fn probed(mut self, probe: Arc<dyn WriteProbe>) -> Self {
+        self.probe = Some(probe);
+        self
+    }
+
+    async fn probe(&self, kind: u8, deletes: bool) -> db::index::error::Result<()> {
+        let write = self
+            .probe
+            .as_ref()
+            .map_or(Write::Pass, |probe| probe.before_write(kind, deletes));
+        match write {
+            Write::Pass => Ok(()),
+            Write::Fail => Err(db::index::error::Error::Other(
+                "the probe failed this write".into(),
+            )),
+            Write::Stall => std::future::pending().await,
+        }
+    }
+
+    /// The node of every point read of a code since the last call, in order.
+    pub(super) fn take_code_read_ids(&self) -> Vec<NodeId> {
+        std::iter::from_fn(|| self.code_read_ids.pop()).collect()
     }
 
     /// Point reads of a node's code.
@@ -337,6 +382,10 @@ impl Counting {
 
 #[async_trait::async_trait]
 impl VectorNodeStore for Counting {
+    fn epoch(&self) -> u32 {
+        self.inner.epoch()
+    }
+
     async fn get_node(
         &self,
         id: NodeId,
@@ -384,6 +433,7 @@ impl VectorNodeStore for Counting {
         } else if kind == codec::CODE {
             self.code_reads
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.code_read_ids.push(codec::id_from_key(key)?);
         }
         Ok(value)
     }
@@ -393,6 +443,7 @@ impl VectorNodeStore for Counting {
         key: &[u8],
         value: &[u8],
     ) -> db::index::error::Result<()> {
+        self.probe(kind, false).await?;
         self.inner.put_aux(kind, key, value).await
     }
     async fn write_aux_from_nodes(
@@ -403,6 +454,7 @@ impl VectorNodeStore for Counting {
         self.inner.write_aux_from_nodes(kind, encode).await
     }
     async fn delete_aux(&mut self, kind: u8, key: &[u8]) -> db::index::error::Result<()> {
+        self.probe(kind, true).await?;
         self.inner.delete_aux(kind, key).await
     }
     async fn pending_log_head(&self) -> db::index::error::Result<u64> {

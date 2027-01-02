@@ -25,7 +25,8 @@ use crate::DB;
 
 pub use reindex::ReindexReport;
 pub(crate) use reindex::{
-    owe_reindex, owed_failure, owed_status, reindex_owed, ReindexBackoff, Settlements,
+    owe_reindex, owed_failure, owed_status, reindex_owed, reindex_rebuilds, ReindexBackoff,
+    Settlements,
 };
 
 impl DB {

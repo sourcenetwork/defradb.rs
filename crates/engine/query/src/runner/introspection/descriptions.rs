@@ -91,7 +91,12 @@ pub(super) const ANY_OPERATOR: &str = "\nThe any operator - only one check withi
 pub(super) const ALL_OPERATOR: &str = "\nThe all operator - all checks within this clause must pass on each item in order for this check to pass.\t\n";
 pub(super) const NONE_OPERATOR: &str = "\nThe none operator - only one check within this clause must fail on one item in order for this check to pass.\t\n";
 pub(super) const DATETIME_SCALAR: &str = "The `DateTime` scalar type represents a DateTime. The DateTime is serialized as an RFC 3339 quoted string. A literal value of `UTC_NOW` is supported, and will be serialized  as the current UTC time. Note that this will be resolved as the UTC time on the server's side. It may not exactly match the resolution of time.Now().UTC() on the client's machine at the time of sending the request.";
-pub(super) const BLOB_SCALAR: &str = "The `Blob` scalar type represents a binary large object.";
+pub(super) const BLOB_SCALAR: &str =
+    "The `Blob` type represents a binary large object by its identity and bytes.";
+pub(super) const BLOB_HASH: &str = "The value's BLAKE3 identity as a CID.";
+pub(super) const BLOB_SIZE: &str = "The value's length in bytes.";
+pub(super) const BLOB_BYTES: &str =
+    "The value's bytes as standard base64, whole or the `bytes(offset:, length:)` range.";
 pub(super) const FLOAT32_SCALAR: &str = "The `Float32` scalar type represents signed single-precision fractional values as specified by [IEEE 754](http://en.wikipedia.org/wiki/IEEE_floating_point). ";
 pub(super) const ENCRYPT_ARG: &str = "\nEncrypt flag specifies if the input document(s) needs to be encrypted. If set, \n DefraDB will generate a symmetric key for encryption using AES-GCM, and will \n use it to encrypt all fields' values.\n";
 pub(super) const ENCRYPT_FIELDS_ARG: &str = "\nAn optional list of individual fields that should be encrypted. For every field\n in the list DefraDB will generate a symmetric key for encryption using AES-GCM.\n If 'encrypt' is set to true, it all fields not listed in 'encryptedFields' will\n be encrypted with the same key.\n";
