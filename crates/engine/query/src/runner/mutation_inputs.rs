@@ -8,6 +8,7 @@ use crate::error::{QueryError, Result};
 use crate::mapper::{Field, Filter, Mutation, Requestable, Select};
 use crate::plan::{AddInput, UpdateInput, UpsertInput};
 use identity::Did;
+use schema::CollectionVersion;
 
 use super::QueryRunner;
 
@@ -144,7 +145,7 @@ impl QueryRunner {
             let found = self
                 .selected_doc_ids(
                     &mutation.collection_name,
-                    mutation.doc_ids.clone(),
+                    mutation.doc_ids.as_deref().map(<[String]>::to_vec),
                     filter.clone(),
                     None,
                     false,
@@ -162,20 +163,8 @@ impl QueryRunner {
         let mapping = crate::document::filter_mapping(&collection, filter);
 
         // Read the candidates: through an index that answers the filter, or
-        // else the whole collection. An update reads them for the parts its
-        // filter and writes decide on, so the documents it then writes are
-        // not validated over their other fields.
-        let decided_on = if mutation.mutation_type == crate::mapper::MutationType::Update {
-            let crdts = self
-                .mutator
-                .as_ref()
-                .map(|mutator| mutator.crdts())
-                .unwrap_or_default();
-            let patch = mutation.update_fields(&collection)?;
-            crate::update_parts::planned(&crdts, &collection, &patch, Some(filter))
-        } else {
-            None
-        };
+        // else the whole collection.
+        let decided_on = self.update_decided_on(mutation, &collection, Some(filter))?;
         let (all_docs, undecided) = match self
             .index_filter_candidates(&collection, filter, decided_on.as_ref(), fetcher)
             .await?
@@ -219,6 +208,53 @@ impl QueryRunner {
         }
 
         Ok(Some(matching_ids))
+    }
+
+    /// Every document an update or delete that names none reaches in a
+    /// collection with a policy, read as for a filter matching every document.
+    /// The policy decides each one, so they are chosen here, in the write's
+    /// transaction, before anything is written.
+    pub(crate) async fn all_doc_ids(
+        &self,
+        mutation: &Mutation,
+        collection: &CollectionVersion,
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> Result<Vec<String>> {
+        let docs = match self.update_decided_on(mutation, collection, None)? {
+            Some(fields) => {
+                fetcher
+                    .get_all_projected(&mutation.collection_name, &fields)
+                    .await?
+            }
+            None => fetcher.get_all(&mutation.collection_name).await?,
+        };
+        Ok(docs
+            .iter()
+            .filter_map(|doc| doc.id().map(ToString::to_string))
+            .collect())
+    }
+
+    /// The parts an update's filter and writes decide on, when a projected
+    /// read answers it: the documents it then writes are not validated over
+    /// their other fields. `None` reads whole documents.
+    fn update_decided_on(
+        &self,
+        mutation: &Mutation,
+        collection: &CollectionVersion,
+        filter: Option<&Filter>,
+    ) -> Result<Option<rapidhash::RapidHashSet<String>>> {
+        if mutation.mutation_type != crate::mapper::MutationType::Update {
+            return Ok(None);
+        }
+        let crdts = self
+            .mutator
+            .as_ref()
+            .map(|mutator| mutator.crdts())
+            .unwrap_or_default();
+        let patch = mutation.update_fields(collection)?;
+        Ok(crate::update_parts::planned(
+            &crdts, collection, &patch, filter,
+        ))
     }
 
     /// Build document mapping for mutation result fields.

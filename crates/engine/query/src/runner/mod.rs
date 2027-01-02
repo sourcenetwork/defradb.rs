@@ -80,6 +80,8 @@ mod txn_schema_reuse_tests;
 mod variable_check_provider_tests;
 mod version;
 mod view_order;
+#[cfg(test)]
+mod write_targets_tests;
 
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;

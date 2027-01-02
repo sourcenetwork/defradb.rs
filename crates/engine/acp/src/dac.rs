@@ -2,9 +2,11 @@
 //!
 //! This trait defines the interface for document-level access control.
 
+use std::borrow::Cow;
 use std::future::Future;
 
 use async_trait::async_trait;
+use defra_core::doc_id::ParsedDocId;
 use defra_core::RequestContext;
 use identity::Did;
 use storage::corekv::MaybeSendSync;
@@ -15,6 +17,19 @@ use crate::identity::Identity;
 use crate::object_registration::{AcpObject, RegistrationFailure};
 use crate::permission::DocumentPermission;
 use crate::DerivedRelationship;
+
+/// Refuses an access check naming its document by a DocID that is not
+/// canonical ([`ParsedDocId::canonical_text`]). Objects are filed under
+/// canonical text, so a spelling would find none and be answered as a public
+/// document's. Entry points rewrite a DocID before they ask; this stops one
+/// that does not. Text that is no DocID passes, and a canonical DocID is
+/// accepted without parsing or allocating.
+pub fn require_canonical_object(object: &str) -> Result<()> {
+    match ParsedDocId::canonical_text(object) {
+        Cow::Borrowed(_) => Ok(()),
+        Cow::Owned(_) => Err(Error::NonCanonicalDocId(object.to_owned())),
+    }
+}
 
 /// How document access sees a provider's registration state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

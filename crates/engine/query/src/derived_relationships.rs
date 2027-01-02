@@ -4,6 +4,7 @@
 //! bound to its registration names them, and `create` is decided over them,
 //! so every path derives them here.
 
+use defra_core::doc_id::ParsedDocId;
 use schema::{CollectionVersion, PolicyBinding};
 
 /// Reads the document ID for a bound field.
@@ -31,9 +32,11 @@ where
 {
     let mut derived = Vec::new();
     for binding in version.policy_bindings() {
-        let Some(target_doc_id) = value(&binding).filter(|id| !id.is_empty()) else {
+        let Some(mut target_doc_id) = value(&binding).filter(|id| !id.is_empty()) else {
             continue;
         };
+        // The document the policy decides over, however its DocID was written.
+        ParsedDocId::canonicalize(&mut target_doc_id);
         derived.push(acp::DerivedRelationship {
             relation: binding.policy_relation.to_owned(),
             target_resource: target(&binding)?,

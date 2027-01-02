@@ -256,10 +256,9 @@ impl QueryRunner {
                 strict_attempt,
             )
             .await?;
+        let targets = authorized.write_targets(mutation)?;
         let collection = authorized.collection;
         let mapping = authorized.mapping;
-        let resolved_doc_ids = authorized.resolved_doc_ids;
-        let acp_filtered_doc_ids = authorized.acp_filtered_doc_ids;
 
         let node_kind = match mutation.mutation_type {
             MutationType::Add => "addNode",
@@ -278,7 +277,7 @@ impl QueryRunner {
             metric_select.filter = Some(filter.clone());
         }
         if let Some(ref doc_ids) = mutation.doc_ids {
-            metric_select.doc_ids = Some(doc_ids.clone());
+            metric_select.doc_ids = Some(doc_ids.to_vec());
         }
 
         // Phase 1: Collect metrics BEFORE mutation (delete, update, upsert).
@@ -356,11 +355,7 @@ impl QueryRunner {
                         prepared.map(|prepared| prepared.inputs.clone()),
                     );
 
-                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = resolved_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = mutation.doc_ids {
+                    if let Some(doc_ids) = &targets {
                         node = node.with_doc_ids(doc_ids.clone());
                     }
                     if let Some(filter) = mutation
@@ -381,18 +376,14 @@ impl QueryRunner {
                     )
                     .with_context(self.context().into_owned());
 
-                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = resolved_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = mutation.doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    }
-                    if mutation.filter.is_some()
-                        && resolved_doc_ids.is_none()
-                        && mutation.doc_ids.is_none()
-                    {
-                        node = node.with_filter(mutation.filter.clone().unwrap());
+                    match &targets {
+                        Some(doc_ids) => node = node.with_doc_ids(doc_ids.clone()),
+                        // Without a policy the node resolves the filter itself.
+                        None => {
+                            if let Some(filter) = &mutation.filter {
+                                node = node.with_filter(filter.clone());
+                            }
+                        }
                     }
                     Box::new(node)
                 }
@@ -418,11 +409,7 @@ impl QueryRunner {
                             self.build_upsert_input_from_map(&collection, &mutation.update_input)?;
                         node = node.with_update_input(update_input);
                     }
-                    if let Some(ref doc_ids) = acp_filtered_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = resolved_doc_ids {
-                        node = node.with_doc_ids(doc_ids.clone());
-                    } else if let Some(ref doc_ids) = mutation.doc_ids {
+                    if let Some(doc_ids) = &targets {
                         node = node.with_doc_ids(doc_ids.clone());
                     }
                     Box::new(node)
@@ -661,7 +648,7 @@ impl QueryRunner {
             select = select.with_filter(filter.clone());
         }
         if let Some(ref doc_ids) = mutation.doc_ids {
-            select = select.with_doc_ids(doc_ids.clone());
+            select = select.with_doc_ids(doc_ids.to_vec());
         }
         let inner_explain = self.explain_simple_select(&select, &collection, explain_type)?;
 

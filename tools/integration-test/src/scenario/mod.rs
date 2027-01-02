@@ -19,4 +19,4 @@ pub use matcher::{match_expected, validate, Bindings, Options};
 pub use op::{Failure, FailureKind, Op};
 pub(crate) use run::execute_mut;
 pub use run::{execute, execute_with};
-pub use text::Text;
+pub use text::{DocIdSpelling, Text};

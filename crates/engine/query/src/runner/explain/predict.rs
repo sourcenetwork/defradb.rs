@@ -171,7 +171,7 @@ impl QueryRunner {
 
         let mut select = Select::new(&mutation.collection_name);
         select.filter = mutation.filter.clone();
-        select.doc_ids = mutation.doc_ids.clone();
+        select.doc_ids = mutation.doc_ids.as_deref().map(<[String]>::to_vec);
         self.predict_select(&select, collections, caller_identity)
             .await
     }

@@ -3,6 +3,7 @@
 //! Defines types for CREATE, UPDATE, and DELETE mutations following
 //! Go DefraDB's mutation patterns.
 
+use defra_core::doc_id::ParsedDocId;
 use rapidhash::{HashMapExt, RapidHashMap};
 use serde_json::Value as JsonValue;
 
@@ -63,6 +64,35 @@ impl MutationType {
     }
 }
 
+/// The documents a mutation names, each DocID in its canonical text
+/// ([`ParsedDocId::canonical_text`]). It is built where a request enters, so
+/// the access check, the write validator, the prepared inputs and the write
+/// all read the one value: a DocID written another way cannot be checked as
+/// one document and written as another.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DocIds(Vec<String>);
+
+impl From<Vec<String>> for DocIds {
+    fn from(mut ids: Vec<String>) -> Self {
+        ids.iter_mut().for_each(ParsedDocId::canonicalize);
+        Self(ids)
+    }
+}
+
+impl DocIds {
+    pub fn into_vec(self) -> Vec<String> {
+        self.0
+    }
+}
+
+impl std::ops::Deref for DocIds {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
+
 /// A GraphQL mutation operation.
 ///
 /// Represents a single mutation like `add_Users(input: [...]) { ... }`.
@@ -80,7 +110,7 @@ pub struct Mutation {
     /// op name; [`Mutation::split_update`] tells them apart.
     pub update_input: RapidHashMap<String, JsonValue>,
     /// For UPDATE/DELETE: Specific document IDs to target
-    pub doc_ids: Option<Vec<String>>,
+    pub doc_ids: Option<DocIds>,
     /// For UPDATE/DELETE: Filter to find documents to target
     pub filter: Option<Filter>,
     /// Fields to return after mutation
@@ -197,7 +227,10 @@ impl Mutation {
             return self.filter.clone();
         };
         let mut conditions = serde_json::Map::new();
-        conditions.insert("_docID".to_owned(), serde_json::json!({ "_in": doc_ids }));
+        conditions.insert(
+            "_docID".to_owned(),
+            serde_json::json!({ "_in": &doc_ids[..] }),
+        );
         let by_doc_id = Filter::from_conditions(conditions);
         Some(match &self.filter {
             Some(filter) => by_doc_id.and(filter.clone()),
@@ -258,7 +291,7 @@ impl Mutation {
 
     /// Set document IDs to target.
     pub fn with_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
-        self.doc_ids = Some(doc_ids);
+        self.doc_ids = Some(doc_ids.into());
         self
     }
 

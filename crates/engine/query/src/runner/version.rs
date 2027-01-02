@@ -6,6 +6,7 @@
 //! - `resolve_relation_target_name()` - Resolve relation target collection names
 
 use acp::{DocumentPermission, Identity};
+use defra_core::doc_id::ParsedDocId;
 use document::Document;
 use identity::Did;
 use rapidhash::{HashSetExt, RapidHashSet};
@@ -507,13 +508,16 @@ impl QueryRunner {
     ) -> Result<JsonValue> {
         let relation_name = &select.field.name;
         let fk = CollectionVersion::relation_id_field_name(relation_name);
-        let Some(JsonValue::String(id)) = document
+        let Some(JsonValue::String(mut id)) = document
             .get(&fk)
             .map(crate::json_convert::normal_value_to_json)
             .transpose()?
         else {
             return Ok(JsonValue::Null);
         };
+        // The access checks and the read below name one document, however the
+        // stored value wrote its DocID.
+        ParsedDocId::canonicalize(&mut id);
         let Some(target_name) = self
             .resolve_relation_target_name(parent, relation_name)
             .await

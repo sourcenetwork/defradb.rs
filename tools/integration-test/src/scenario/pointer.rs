@@ -1,6 +1,8 @@
 use rapidhash::RapidHashMap;
+use serde::Deserialize;
 use serde_json::Value;
 
+use super::text::DocIdSpelling;
 use super::ScenarioError;
 
 fn tokens(path: &str) -> Result<Vec<String>, ScenarioError> {
@@ -55,8 +57,9 @@ pub fn pointer_mut<'a>(value: &'a mut Value, path: &str) -> crate::Result<&'a mu
     Ok(current)
 }
 
-/// Replaces `{"$ref": name}` and `{"$concat": [..]}` objects with the value
-/// they name, anywhere in `value`.
+/// Replaces `{"$ref": name}`, `{"$concat": [..]}` and
+/// `{"$docIdSpelling": how, "of": ..}` objects with the value they name,
+/// anywhere in `value`.
 pub fn resolve(value: &Value, captures: &RapidHashMap<String, Value>) -> crate::Result<Value> {
     match value {
         Value::Object(map) => {
@@ -82,6 +85,22 @@ pub fn resolve(value: &Value, captures: &RapidHashMap<String, Value>) -> crate::
                     }
                 }
                 return Ok(Value::String(result));
+            }
+            if let (2, Some(spelling), Some(of)) =
+                (map.len(), map.get("$docIdSpelling"), map.get("of"))
+            {
+                let spelling = DocIdSpelling::deserialize(spelling)
+                    .map_err(|error| ScenarioError::Resolve(format!("$docIdSpelling: {error}")))?;
+                let doc_id = resolve(of, captures)?;
+                return doc_id
+                    .as_str()
+                    .and_then(|doc_id| spelling.spell(doc_id))
+                    .map(Value::String)
+                    .ok_or_else(|| {
+                        ScenarioError::Resolve(format!(
+                            "$docIdSpelling needs a canonical DocID, not {doc_id}"
+                        ))
+                    });
             }
             if let (1, Some(reference)) = (map.len(), map.get("$ref")) {
                 let name = reference

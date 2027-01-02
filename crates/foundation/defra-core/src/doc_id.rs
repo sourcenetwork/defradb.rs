@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use uuid::Uuid;
@@ -25,13 +26,9 @@ impl ParsedDocId {
     ///
     /// Format: `{base32(version)}-{uuid}`
     pub fn from_string(s: &str) -> crate::Result<Self> {
-        let parts: Vec<&str> = s.splitn(2, '-').collect();
-        if parts.len() != 2 {
+        let Some((version_str, uuid_str)) = s.split_once('-') else {
             return Err(DocIdFormatError::Malformed.into());
-        }
-
-        let version_str = parts[0];
-        let uuid_str = parts[1];
+        };
 
         let (_, version_bytes) = multibase::decode(version_str).map_err(DocIdFormatError::from)?;
         if version_bytes.is_empty() {
@@ -49,6 +46,28 @@ impl ParsedDocId {
             version: version as u16,
             uuid,
         })
+    }
+
+    /// The text every access decision and write names `text`'s document by: the
+    /// canonical form of a DocID written any other way (capitals, no hyphens,
+    /// braces, `urn:uuid:`, another multibase), and `text` itself when it is
+    /// canonical or no DocID, whose error is the caller's to report. A
+    /// canonical DocID is recognized without parsing or allocating.
+    pub fn canonical_text(text: &str) -> Cow<'_, str> {
+        if is_canonical(text) {
+            return Cow::Borrowed(text);
+        }
+        match Self::from_string(text) {
+            Ok(id) => Cow::Owned(id.to_string()),
+            Err(_) => Cow::Borrowed(text),
+        }
+    }
+
+    /// [`Self::canonical_text`] in place.
+    pub fn canonicalize(text: &mut String) {
+        if let Cow::Owned(canonical) = Self::canonical_text(text) {
+            *text = canonical;
+        }
     }
 
     /// Parse a DocID from its binary form.
@@ -103,6 +122,18 @@ impl fmt::Display for ParsedDocId {
 
         write!(f, "{}-{}", version_str, self.uuid)
     }
+}
+
+/// Whether `text` is a DocID as [`ParsedDocId`] displays it: `bae-` (version 1
+/// in base32) and the lowercase hyphenated UUID.
+fn is_canonical(text: &str) -> bool {
+    text.strip_prefix("bae-").is_some_and(|uuid| {
+        uuid.len() == 36
+            && uuid.bytes().enumerate().all(|(at, byte)| match at {
+                8 | 13 | 18 | 23 => byte == b'-',
+                _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+            })
+    })
 }
 
 pub fn validate_doc_id_str(s: &str) -> crate::Result<()> {
@@ -276,6 +307,29 @@ mod tests {
             format!("urn:uuid:{hash}"),
         ] {
             assert_eq!(parse_uuid(&form).unwrap().to_string(), canonical, "{form}");
+        }
+    }
+
+    #[test]
+    fn every_spelling_of_a_doc_id_has_one_canonical_text() {
+        let canonical = "bae-c94acbfa-dd53-40d0-97f3-29ce16c333fc";
+        assert!(matches!(
+            ParsedDocId::canonical_text(canonical),
+            Cow::Borrowed(_)
+        ));
+        for spelled in [
+            "bae-C94ACBFA-DD53-40D0-97F3-29CE16C333FC",
+            "bae-c94acbfadd5340d097f329ce16c333fc",
+            "bae-{c94acbfa-dd53-40d0-97f3-29ce16c333fc}",
+            "bae-urn:uuid:c94acbfa-dd53-40d0-97f3-29ce16c333fc",
+            "BAE-c94acbfa-dd53-40d0-97f3-29ce16c333fc",
+            "f01-c94acbfa-dd53-40d0-97f3-29ce16c333fc",
+            "f01deadbeef-c94acbfa-dd53-40d0-97f3-29ce16c333fc",
+        ] {
+            assert_eq!(ParsedDocId::canonical_text(spelled), canonical, "{spelled}");
+        }
+        for other in ["", "nodash", "bae-not-a-uuid", "bafyreigcid", "bae-note"] {
+            assert_eq!(ParsedDocId::canonical_text(other), other);
         }
     }
 

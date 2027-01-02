@@ -116,7 +116,11 @@ fn named(command: &PolicyCommand<'_>) -> String {
     match &command.action {
         PolicyAction::RegisterObject => format!("register {object}"),
         PolicyAction::RegisterObjectWithRelationships { relationships } => {
-            format!("register {object} with {}", relationships.len())
+            let targets: Vec<&str> = relationships
+                .iter()
+                .map(|relationship| relationship.target_doc_id.as_str())
+                .collect();
+            format!("register {object} with {}", targets.join(" "))
         }
         PolicyAction::SetRelationship {
             relation,
@@ -405,7 +409,7 @@ impl VeraProvider for Remote {
         policy_id: &str,
         resource: &str,
         object_id: &str,
-        _relationships: &[acp::DerivedRelationship],
+        relationships: &[acp::DerivedRelationship],
     ) -> Result<(), ProviderError> {
         self.reachable()?;
         self.executes(
@@ -414,7 +418,7 @@ impl VeraProvider for Remote {
                 policy_id,
                 resource,
                 object_id,
-                action: PolicyAction::RegisterObject,
+                action: PolicyAction::register(relationships),
             },
         )?;
         if self.hold_registrations.load(Ordering::SeqCst) {

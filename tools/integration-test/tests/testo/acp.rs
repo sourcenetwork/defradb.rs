@@ -41,7 +41,7 @@ mod dac {
     mod count;
     mod create_gate {
         mod binding;
-        mod common;
+        pub(super) mod common;
         mod immutable_relation;
         mod link_gate;
         mod local_gate;
@@ -51,6 +51,9 @@ mod dac {
     mod delete_with_index;
     mod deleted_history;
     mod deleted_history_remote;
+    mod doc_id_granted;
+    mod doc_id_spelling;
+    mod guarded;
     mod index {
         mod new;
         mod query;
@@ -106,6 +109,7 @@ mod dac {
     mod remote_dac_cli;
     mod similarity;
     mod similarity_routes;
+    mod untargeted_mutation;
     mod vera03;
     mod vera_revocation_visibility;
     mod relationship {

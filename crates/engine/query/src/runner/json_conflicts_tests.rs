@@ -4,12 +4,29 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use regolith::sync::SegQueue;
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind};
 
 use crate::access_hooks::{ReadRequest, ReadValidator};
 use crate::executor::{QueryExecutor, QueryRequest};
 use crate::runner::QueryRunner;
 use crate::test_utils::MockFetcher;
+
+/// Refuses every read, recording the DocID each was asked about.
+#[derive(Default)]
+struct Asked(SegQueue<String>);
+
+#[async_trait]
+impl ReadValidator for Asked {
+    fn governs(&self, _: &CollectionVersion) -> bool {
+        true
+    }
+
+    async fn may_read(&self, request: &ReadRequest<'_>) -> crate::Result<bool> {
+        self.0.push(request.doc_id.to_owned());
+        Ok(false)
+    }
+}
 
 struct DenyAll;
 
@@ -61,6 +78,85 @@ fn a_document_the_read_validator_denies_has_no_conflicts() {
             response.data,
             Some(serde_json::json!({ "_jsonConflicts": [] }))
         );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.document_access")]
+fn a_spelled_doc_id_reaches_the_read_check_canonical() {
+    const UUID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    workers::block_on(async {
+        let asked = Arc::new(Asked::default());
+        let runner = QueryRunner::new(MockFetcher::new(), vec![notes()])
+            .with_read_validator(asked.clone());
+        let query = format!(
+            r#"query {{ _jsonConflicts(collection: "Note", docID: "bae-urn:uuid:{}", field: "meta") {{ path }} }}"#,
+            UUID.to_ascii_uppercase()
+        );
+        let response = runner.execute(QueryRequest::new(query)).await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(asked.0.pop(), Some(format!("bae-{UUID}")));
+        assert_eq!(asked.0.pop(), None);
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.document_access")]
+fn a_spelled_doc_id_is_decided_by_the_documents_access() {
+    const ALICE: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const BOB: &str = "did:key:z6MkfDbWgu6PsKjEzQqNN2qS4o9J9JrA4bAr4wVHy29zPUWg";
+    const DOC: &str = "bae-0f8fad5b-d9cb-469f-a165-70867728950e";
+    let query = r#"query { _jsonConflicts(collection: "Note", docID: "bae-0F8FAD5B-D9CB-469F-A165-70867728950E", field: "meta") { path } }"#;
+    workers::block_on(async {
+        let acp = Arc::new(acp::LocalDocumentACP::new(Arc::new(
+            acp::MemoryAcpStore::new(),
+        )));
+        let alice = identity::Did::new(ALICE).unwrap();
+        let bob = identity::Did::new(BOB).unwrap();
+        acp::DocumentACP::register_doc_object(acp.as_ref(), &alice, "policy", "notes", DOC, &[])
+            .await
+            .unwrap();
+        let mut protected = notes();
+        protected.policy = Some(schema::PolicyDescription::new("policy", "notes"));
+        let runner = QueryRunner::new(MockFetcher::new(), vec![protected]).with_acp(acp.clone());
+        let ask = |caller: identity::Did| {
+            runner.execute(QueryRequest::new(query).with_identity(Some(caller)))
+        };
+        let response = ask(bob.clone()).await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(
+            response.data,
+            Some(serde_json::json!({ "_jsonConflicts": [] }))
+        );
+
+        // The mock fetcher cannot read conflicts: the owner, and a caller
+        // granted `reader`, get as far as the fetch.
+        let messages = |response: crate::QueryResponse| {
+            response
+                .errors
+                .into_iter()
+                .map(|error| error.message)
+                .collect::<Vec<_>>()
+        };
+        let unhidden = QueryRunner::new(MockFetcher::new(), vec![notes()]);
+        let fetched = messages(unhidden.execute(QueryRequest::new(query)).await);
+        assert!(!fetched.is_empty());
+        assert_eq!(messages(ask(alice.clone()).await), fetched);
+        acp::DocumentACP::add_actor_relationship(
+            acp.as_ref(),
+            &alice,
+            &bob,
+            "policy",
+            "notes",
+            DOC,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(messages(ask(bob).await), fetched);
     })
     .unwrap()
 }
