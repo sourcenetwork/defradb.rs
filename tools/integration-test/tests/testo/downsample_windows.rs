@@ -443,6 +443,7 @@ fn a_reverse_bucket_history_is_refused_before_publication() {
 
 #[test]
 #[mantra_macros::req_test("defra.downsample.sum.integer_window")]
+#[mantra_macros::req_test("defra.downsample.window_count")]
 fn integer_window_sum_is_exact_after_an_out_of_range_prefix() {
     TestCase {
         id: integration_test::scenario_id!(),
@@ -463,8 +464,8 @@ fn integer_window_sum_is_exact_after_an_out_of_range_prefix() {
             }
             .into(),
             Request {
-                request: "query { MetricRollup { count sum } }".into(),
-                expected_data: json!({ "MetricRollup": [{ "count": 3, "sum": 2 }] }),
+                request: "query { MetricRollup { count sum avg } }".into(),
+                expected_data: json!({ "MetricRollup": [{ "count": 3, "sum": 2, "avg": 2.0 / 3.0 }] }),
                 ..Default::default()
             }
             .into(),

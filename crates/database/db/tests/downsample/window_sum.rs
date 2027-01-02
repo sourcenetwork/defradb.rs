@@ -170,6 +170,59 @@ fn a_count_only_plan_does_not_accumulate_a_measure() {
     assert_eq!(windows[0].count, 2);
 }
 
+/// A completed rollup contributes its whole count, not one sample.
+fn rollup(height: u64, count: i64, sum: NumericValue) -> SourceSample {
+    SourceSample {
+        coverage_end: Some(complete_through()),
+        count,
+        sum: Some(sum),
+        ..sample(1, height, 0)
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_count")]
+fn a_rollup_count_at_the_limit_still_weights_the_average() {
+    let mut plan = plan();
+    plan.source_kind = SourceKind::Downsample;
+    plan.aggregate_fields = vec![AggregateField::Count, AggregateField::Avg];
+    let samples = vec![
+        rollup(1, i64::MAX - 1, NumericValue::Int(4)),
+        rollup(2, 1, NumericValue::Float(0.5)),
+    ];
+    let windows = database()
+        .aggregate_samples_into_windows(&plan, samples, complete_through())
+        .unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].count, i64::MAX);
+    assert_eq!(windows[0].sum, Some(NumericValue::Float(4.5)));
+    assert_eq!(windows[0].avg, Some(4.5 / i64::MAX as f64));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_count")]
+fn a_rollup_count_outside_int_fails_before_the_average() {
+    let mut plan = plan();
+    plan.source_kind = SourceKind::Downsample;
+    let db = database();
+    for field in [AggregateField::Count, AggregateField::Avg] {
+        plan.aggregate_fields = vec![field];
+        for (limit, extra) in [(i64::MAX, 1), (i64::MIN, -1)] {
+            let samples = vec![
+                rollup(1, limit, NumericValue::Int(1)),
+                rollup(2, extra, NumericValue::Int(2)),
+            ];
+            let error = db
+                .aggregate_samples_into_windows(&plan, samples, complete_through())
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "downsample window count overflowed i64 at Test"
+            );
+        }
+    }
+}
+
 /// A partial sum may leave `i64` and return: only the window's final
 /// total has to fit, so cancellation is not an error.
 #[test]
