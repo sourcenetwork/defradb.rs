@@ -89,6 +89,7 @@ fn default_start_args() -> StartArgs {
         query_max_blob_response_bytes: None,
         blob_upload_idle_age: None,
         blob_read_ahead: None,
+        blob_sweep_interval: None,
         #[cfg(feature = "postgres")]
         pg_address: None,
         #[cfg(feature = "postgres")]
@@ -327,6 +328,7 @@ fn test_apply_to_config_all_flags() {
         query_max_blob_response_bytes: Some(4096),
         blob_upload_idle_age: Some(5),
         blob_read_ahead: Some(16),
+        blob_sweep_interval: Some(3600),
         #[cfg(feature = "postgres")]
         pg_address: Some("127.0.0.1:5433".to_string()),
         #[cfg(feature = "postgres")]
@@ -417,6 +419,7 @@ fn test_apply_to_config_all_flags() {
     assert_eq!(config.api.query_max_blob_response_bytes, 4096);
     assert_eq!(config.blob.upload_idle_age, 5);
     assert_eq!(config.blob.read_ahead, 16);
+    assert_eq!(config.blob.sweep_interval, 3600);
     #[cfg(feature = "postgres")]
     assert_eq!(config.api.pg_address, "127.0.0.1:5433");
     #[cfg(feature = "postgres")]
@@ -648,6 +651,7 @@ const EMBEDDING_START_FLAGS: &[&str] = &[
     "embedding-api-key-env",
     "blob-upload-idle-age",
     "blob-read-ahead",
+    "blob-sweep-interval",
 ];
 
 // Consumed by start/node.rs when starting the storage worker pool.

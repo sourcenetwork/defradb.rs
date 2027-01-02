@@ -83,6 +83,25 @@ impl DB {
         self.sweep_pieces().await
     }
 
+    /// Sweeps at the configured interval until the task is stopped; `None`
+    /// when none is configured.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn start_piece_sweeps(self: Arc<Self>) -> Option<crate::Background> {
+        let every = self.blob_sweep_interval()?;
+        let pool = self.pool().cloned();
+        let sweeps =
+            workers::spawn_background(pool.as_ref(), "db::piece_sweep", move || async move {
+                let Err(error) = workers::every(every, || async {
+                    if let Err(error) = self.sweep_pieces().await {
+                        tracing::warn!(%error, "a sweep of unused Blob pieces failed");
+                    }
+                })
+                .await;
+                tracing::error!(%error, "unused Blob pieces are not swept: no timer could be set");
+            });
+        Some(sweeps.into())
+    }
+
     async fn sweep_pieces(self: &Arc<Self>) -> Result<SweptPieces> {
         self.blob_uploads().sweep();
         let mut swept = SweptPieces::default();
@@ -106,7 +125,9 @@ impl DB {
         }
         self.tidy(Record::Hold).await?;
         self.tidy(Record::Upload).await?;
-        tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
+        if swept.removed > 0 {
+            tracing::info!(swept.removed, swept.freed, "Swept unused Blob pieces");
+        }
         Ok(swept)
     }
 
@@ -139,6 +160,8 @@ impl DB {
     }
 
     async fn sweep_list(self: &Arc<Self>, root: Cid) -> Result<Option<u64>> {
+        // A commit may land without a wait, and other tasks share this worker.
+        workers::yield_now().await;
         // A key added later is a running writer's, and that writer holds the list.
         let mut after = None;
         let seals = self
@@ -239,6 +262,7 @@ impl DB {
 
     /// Most pieces are used, and a snapshot is enough to pass over them.
     async fn piece_looks_unused(&self, piece: &Cid) -> Result<bool> {
+        workers::yield_now().await;
         let txn = self.new_txn(true).await?;
         let used = self.piece_is_used(&txn.systemstore()?, piece).await;
         txn.discard()?;

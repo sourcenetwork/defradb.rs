@@ -515,6 +515,9 @@ pub struct NodeConfig {
     /// Pieces an open reader of a Blob value fetches ahead; `None` keeps the
     /// database default.
     pub blob_read_ahead: Option<usize>,
+    /// How often the node removes the Blob pieces nobody uses; `None` never
+    /// does.
+    pub blob_sweep_interval: Option<Duration>,
     /// Bytes vector indexes may keep in memory between searches, across
     /// every index on the node; `None` keeps the database default.
     pub vector_memory_budget: Option<u64>,

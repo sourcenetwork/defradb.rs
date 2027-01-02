@@ -112,6 +112,9 @@ pub struct DbOptions {
     /// Pieces an open reader of a Blob value fetches ahead. Zero fetches none;
     /// `None` is the default count.
     pub blob_read_ahead: Option<usize>,
+    /// How often the node removes the Blob pieces nobody uses. `None` or zero
+    /// leaves it to the operator.
+    pub blob_sweep_interval: Option<std::time::Duration>,
     /// The `@chunk` cutters this node cuts with: the built-in text one, and
     /// those registered on the node builder. Every path that cuts or checks a
     /// field's chunks asks this set, so a node never cuts a field with another
@@ -169,6 +172,7 @@ impl std::fmt::Debug for DbOptions {
             .field("max_merge_depth", &self.max_merge_depth)
             .field("blob_upload_idle_age", &self.blob_upload_idle_age)
             .field("blob_read_ahead", &self.blob_read_ahead)
+            .field("blob_sweep_interval", &self.blob_sweep_interval)
             .field("cutters", &self.cutters)
             .field("vector_merge_budget", &self.vector_merge_budget)
             .field("development", &self.development);
@@ -394,6 +398,12 @@ impl DbOptions {
     /// Pieces an open reader of a Blob value fetches ahead; zero fetches none.
     pub fn with_blob_read_ahead(mut self, pieces: usize) -> Self {
         self.blob_read_ahead = Some(pieces);
+        self
+    }
+
+    /// How often the node removes the Blob pieces nobody uses; zero never does.
+    pub fn with_blob_sweep_interval(mut self, every: std::time::Duration) -> Self {
+        self.blob_sweep_interval = Some(every);
         self
     }
 
@@ -1051,13 +1061,21 @@ impl DB {
         }
     }
 
-    /// The service that brings missing Blob pieces, if one has been installed.
     pub(crate) fn blob_read_ahead(&self) -> usize {
         self.options
             .blob_read_ahead
             .unwrap_or(crate::read::blob_seek::READ_AHEAD)
     }
 
+    /// How often to sweep unused Blob pieces, if the node does so by itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn blob_sweep_interval(&self) -> Option<std::time::Duration> {
+        self.options
+            .blob_sweep_interval
+            .filter(|every| !every.is_zero())
+    }
+
+    /// The service that brings missing Blob pieces, if one has been installed.
     pub fn blob_supply(&self) -> Option<Arc<dyn crate::read::blob::BlobSupply>> {
         self.blob_supply.get().cloned()
     }

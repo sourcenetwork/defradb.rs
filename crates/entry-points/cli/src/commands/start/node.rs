@@ -24,6 +24,7 @@ pub(super) struct ServerSetup {
     pub compiled_query_sharing: Option<edge::Service>,
     pub downsample_task: Option<db::Background>,
     pub vector_rebuild_task: Option<db::Background>,
+    pub piece_sweep_task: Option<db::Background>,
     pub compaction_task: Option<db::Background>,
     pub deferred_index_task: Option<db::Background>,
     /// Reclaims the tree nodes no live root names.
@@ -56,6 +57,7 @@ pub struct Node {
     pub(super) compiled_query_sharing: Option<edge::Service>,
     pub(super) downsample_task: Option<db::Background>,
     pub(super) vector_rebuild_task: Option<db::Background>,
+    pub(super) piece_sweep_task: Option<db::Background>,
     pub(super) compaction_task: Option<db::Background>,
     pub(super) deferred_index_task: Option<db::Background>,
     pub(super) tree_reclaim_task: Option<db::Background>,
@@ -411,6 +413,7 @@ impl Node {
             compiled_query_sharing: servers.compiled_query_sharing,
             downsample_task: servers.downsample_task,
             vector_rebuild_task: servers.vector_rebuild_task,
+            piece_sweep_task: servers.piece_sweep_task,
             compaction_task: servers.compaction_task,
             deferred_index_task: servers.deferred_index_task,
             tree_reclaim_task: servers.tree_reclaim_task,

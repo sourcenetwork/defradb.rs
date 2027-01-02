@@ -260,6 +260,11 @@ impl Node {
             let _ = timeout(std::time::Duration::from_secs(1), task).await;
         }
 
+        if let Some(task) = self.piece_sweep_task.take() {
+            task.abort();
+            let _ = timeout(std::time::Duration::from_secs(1), task).await;
+        }
+
         if let Some(task) = self.compaction_task.take() {
             info!("Stopping store compaction worker...");
             task.abort();
