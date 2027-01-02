@@ -9,22 +9,26 @@ use serde::Serialize;
 use testo::prelude::*;
 
 mod abort;
+mod bytea;
 mod cascade;
 mod catalog;
 mod conflict_target;
 mod create_table;
 mod create_table_access;
 mod ddl_transaction;
+mod distinct_instant;
 mod foreign_key_access;
 mod frames;
 mod grouped_join;
 mod identifiers;
 mod join_width;
 mod jsonb;
+mod page_range;
 mod parameter_oid;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod table_route;
 mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);

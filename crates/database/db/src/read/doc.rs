@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use document::Document;
 use query::fetcher::CommitsQueryOptions;
 use query::planner::index_selection::IndexScanParams;
-use query::runner::{DocFetcher, FetchByIdsResult};
+use query::runner::{BlobSource, DocFetcher, FetchByIdsResult};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -83,6 +83,15 @@ impl DbDocFetcher {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for DbDocFetcher {
+    async fn blob_bytes(
+        &self,
+        source: BlobSource,
+        offset: u64,
+        len: u64,
+    ) -> query::error::Result<Vec<u8>> {
+        self.shared_txn()?.blob_bytes(source, offset, len).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;

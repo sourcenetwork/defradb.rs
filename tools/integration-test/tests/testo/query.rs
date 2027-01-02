@@ -243,6 +243,7 @@ mod simple {
     mod with_filter_unknown;
     mod with_unknown_object_field;
     mod with_filter {
+        mod negative_fraction;
         mod with_alias;
         mod with_and;
         mod with_eq_blob;
@@ -329,6 +330,7 @@ mod simple {
     mod with_operation_name;
     mod with_order;
     mod with_order_filter;
+    mod with_repeated_field;
     mod with_restart;
     mod with_similarity;
     mod with_similarity_flat_index_limits;

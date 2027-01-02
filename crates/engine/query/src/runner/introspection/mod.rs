@@ -33,7 +33,7 @@ use schema_model::{
 };
 
 use aggregates::{build_aggregate_types_for_collection, build_numeric_fields_enum};
-use collection::{build_collection_type, build_commit_type};
+use collection::{build_blob_type, build_collection_type, build_commit_type};
 use commits::{
     build_commit_count_field_arg, build_commit_fields_enum, build_commit_numeric_field_arg,
     build_commit_status_enum, build_commits_field_name_filter_arg, build_commits_filter_arg,
@@ -45,17 +45,18 @@ use input_types::{
 };
 use mutations::{build_explain_enum, build_mutation_type, build_ordering_enum};
 use operators::{
-    build_bool_filter_arg, build_bool_list_operator_block, build_bool_operator_block,
-    build_datetime_operator_block, build_float32_filter_arg, build_float32_list_operator_block,
-    build_float32_operator_block, build_float64_filter_arg, build_float64_list_operator_block,
-    build_float64_operator_block, build_float_operator_block, build_id_operator_block,
-    build_int_filter_arg, build_int_list_operator_block, build_int_operator_block,
-    build_not_null_bool_filter_arg, build_not_null_bool_list_operator_block,
-    build_not_null_float32_filter_arg, build_not_null_float32_list_operator_block,
-    build_not_null_float64_filter_arg, build_not_null_float64_list_operator_block,
-    build_not_null_int_filter_arg, build_not_null_int_list_operator_block,
-    build_not_null_string_filter_arg, build_not_null_string_list_operator_block,
-    build_string_filter_arg, build_string_list_operator_block, build_string_operator_block,
+    build_blob_identity, build_blob_operator_block, build_bool_filter_arg,
+    build_bool_list_operator_block, build_bool_operator_block, build_datetime_operator_block,
+    build_float32_filter_arg, build_float32_list_operator_block, build_float32_operator_block,
+    build_float64_filter_arg, build_float64_list_operator_block, build_float64_operator_block,
+    build_float_operator_block, build_id_operator_block, build_int_filter_arg,
+    build_int_list_operator_block, build_int_operator_block, build_not_null_bool_filter_arg,
+    build_not_null_bool_list_operator_block, build_not_null_float32_filter_arg,
+    build_not_null_float32_list_operator_block, build_not_null_float64_filter_arg,
+    build_not_null_float64_list_operator_block, build_not_null_int_filter_arg,
+    build_not_null_int_list_operator_block, build_not_null_string_filter_arg,
+    build_not_null_string_list_operator_block, build_string_filter_arg,
+    build_string_list_operator_block, build_string_operator_block,
 };
 
 /// The fields a `SIMILARITY` on `collection` may target: its own, and the
@@ -295,7 +296,7 @@ pub fn build_introspection_schema(
     // Register standard scalars and filter types
     schema_builder = schema_builder
         .register(Scalar::new("DateTime").description(d::DATETIME_SCALAR))
-        .register(Scalar::new("Blob").description(d::BLOB_SCALAR))
+        .register(build_blob_type())
         .register(Scalar::new("JSON").description(d::JSON_SCALAR))
         .register(Scalar::new("Float32").description(d::FLOAT32_SCALAR))
         .register(Scalar::new("Float64").description(d::FLOAT64_SCALAR))
@@ -309,6 +310,8 @@ pub fn build_introspection_schema(
         .register(build_float64_operator_block())
         .register(build_bool_operator_block())
         .register(build_datetime_operator_block())
+        .register(build_blob_identity())
+        .register(build_blob_operator_block())
         // List operator blocks for inline array filters
         .register(build_not_null_int_filter_arg())
         .register(build_not_null_float64_filter_arg())
@@ -816,5 +819,119 @@ mod tests {
             assert!(fields.iter().any(|field| field["name"] == "tags"));
         })
         .unwrap()
+    }
+
+    #[test]
+    fn the_blob_member_type_is_the_object_a_blob_field_reads_as() {
+        workers::block_on(async {
+            let collection = CollectionVersion::new(
+                "Recording",
+                "v1",
+                "recording",
+                vec![FieldDescription::new(
+                    "1",
+                    "audio",
+                    FieldKind::blob(),
+                    schema::CType::LwwRegister,
+                )],
+            );
+            let result = execute_introspection(
+                &[Arc::new(collection)],
+                r#"{
+                blob: __type(name: "Blob") {
+                    kind
+                    fields {
+                        name
+                        type { kind name ofType { kind name } }
+                        args { name type { kind name ofType { kind name } } }
+                    }
+                }
+                recording: __type(name: "Recording") {
+                    fields { name type { kind name } }
+                }
+            }"#,
+            )
+            .await
+            .expect("introspection execution should succeed");
+
+            assert_eq!(result["blob"]["kind"], "OBJECT");
+            let audio = result["recording"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|field| field["name"] == "audio")
+                .expect("audio is a field of Recording");
+            assert_eq!(audio["type"]["kind"], "OBJECT");
+            assert_eq!(audio["type"]["name"], "Blob");
+
+            let fields = result["blob"]["fields"].as_array().unwrap();
+            let has = |name: &str| {
+                fields
+                    .iter()
+                    .find(|field| field["name"] == name)
+                    .unwrap_or_else(|| panic!("Blob has no {name}"))
+                    .clone()
+            };
+            for member in ["hash", "size"] {
+                assert_eq!(has(member)["type"]["kind"], "NON_NULL", "{member}");
+            }
+            assert_eq!(has("hash")["type"]["ofType"]["name"], "String");
+            assert_eq!(has("size")["type"]["ofType"]["name"], "Int");
+            assert_eq!(has("bytes")["type"]["name"], "String");
+            let args: Vec<_> = has("bytes")["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg["name"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(args, ["offset", "length"]);
+        })
+        .unwrap()
+    }
+}
+
+#[cfg(test)]
+mod reserved_name_tests {
+    use super::*;
+
+    /// Every type the schema registers on its own, beside those a collection
+    /// brings (named after it), is a name a collection may not take; else a
+    /// collection of that name would replace the built-in type.
+    #[test]
+    fn every_built_in_type_name_is_reserved() {
+        let users = CollectionVersion::new(
+            "Users",
+            "v1",
+            "users",
+            vec![
+                schema::FieldDescription::new(
+                    "1",
+                    "name",
+                    schema::FieldKind::string(),
+                    schema::CType::LwwRegister,
+                ),
+                // a numeric array brings the similarity selector and its metric enum
+                schema::FieldDescription::new(
+                    "2",
+                    "embedding",
+                    schema::FieldKind::ScalarArray(schema::ScalarArrayKind::Float32Array),
+                    schema::CType::LwwRegister,
+                ),
+            ],
+        );
+        for collections in [Vec::new(), vec![Arc::new(users)]] {
+            let schema = build_introspection_schema(&collections).unwrap();
+            let unreserved: Vec<&str> = schema
+                .types
+                .keys()
+                .map(String::as_str)
+                .filter(|name| !name.starts_with("Users"))
+                .filter(|name| !schema::definition_validation::is_reserved_collection_name(name))
+                .collect();
+            assert!(
+                unreserved.is_empty(),
+                "built-in types not reserved: {unreserved:?}"
+            );
+        }
     }
 }

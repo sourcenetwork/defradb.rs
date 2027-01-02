@@ -232,6 +232,9 @@ impl Serialize for GoField<'_> {
                 .unwrap_or(""),
         )?;
         map.serialize_entry("Alias", &Nullable(object.get("Alias")))?;
+        if let Some(arguments) = object.get("Arguments").filter(|value| !value.is_null()) {
+            map.serialize_entry("Arguments", arguments)?;
+        }
         map.end()
     }
 }
@@ -514,6 +517,36 @@ mod tests {
         assert_eq!(
             String::from_utf8(query_select_json_bytes(&query).unwrap()).unwrap(),
             r#"{"Name":"Users","Alias":null,"Fields":[{"Name":"name","Alias":"fullName"}],"Limit":null,"Offset":null,"OrderBy":null,"Filter":null,"DocIDs":null,"CIDs":null,"GroupBy":null,"ShowDeleted":false,"IsEncrypted":false}"#
+        );
+    }
+
+    #[test]
+    fn query_source_keeps_field_arguments() {
+        let member = serde_json::json!({
+            "Name": "bytes",
+            "Alias": null,
+            "Arguments": {"length": 2, "offset": 1}
+        });
+        let source = QuerySource::new(serde_json::json!({
+            "Name": "Audio",
+            "Fields": [member.clone()]
+        }));
+
+        let json = serde_json::to_string(&source).unwrap();
+        let parsed: QuerySource = serde_json::from_str(&json).unwrap();
+        assert_eq!(source.query["Fields"][0], parsed.query["Fields"][0]);
+        assert_eq!(
+            String::from_utf8(query_select_json_bytes(&source.query).unwrap()).unwrap(),
+            r#"{"Name":"Audio","Alias":null,"Fields":[{"Name":"bytes","Alias":null,"Arguments":{"length":2,"offset":1}}],"Limit":null,"Offset":null,"OrderBy":null,"Filter":null,"DocIDs":null,"CIDs":null,"GroupBy":null,"ShowDeleted":false,"IsEncrypted":false}"#
+        );
+
+        let query = serde_json::json!({
+            "Name": "Audio",
+            "Fields": [{"Name": "bytes", "Alias": null}]
+        });
+        assert_eq!(
+            String::from_utf8(query_select_json_bytes(&query).unwrap()).unwrap(),
+            r#"{"Name":"Audio","Alias":null,"Fields":[{"Name":"bytes","Alias":null}],"Limit":null,"Offset":null,"OrderBy":null,"Filter":null,"DocIDs":null,"CIDs":null,"GroupBy":null,"ShowDeleted":false,"IsEncrypted":false}"#
         );
     }
 }

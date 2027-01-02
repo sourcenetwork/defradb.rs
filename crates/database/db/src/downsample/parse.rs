@@ -405,7 +405,13 @@ pub(super) fn bucket_start_nanos(
     value: &DateTime<FixedOffset>,
     interval_nanos: i64,
 ) -> Result<i64> {
-    Ok(timestamp_nanos(value)?.div_euclid(interval_nanos) * interval_nanos)
+    // The timestamp may fit while flooring it moves the start below i64::MIN.
+    timestamp_nanos(value)?
+        .div_euclid(interval_nanos)
+        .checked_mul(interval_nanos)
+        .ok_or_else(|| {
+            Error::Other("downsample window start is outside the signed nanosecond range".into())
+        })
 }
 
 pub(super) fn source_sample_retention_time_nanos(sample: &SourceSample) -> Result<i64> {

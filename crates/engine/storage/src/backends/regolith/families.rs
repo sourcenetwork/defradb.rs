@@ -182,9 +182,14 @@ static FAMILIES: [Family; 34] = [
     family(b"fp", &[], Class::ContentAddressed(Shape::Part)),
     // Pieces and piece lists, keyed by the CID of their bytes
     // (`stores::piece_keys`, `stores::piece_store`). Content addressed: a piece
-    // never changes. `f` is no namespace's byte, so a piece key is in no
-    // namespace a dump or a statistic traverses (`stores::prolly_nodes`).
+    // and a list never change. `f` and `l` are no namespace's byte, so a piece
+    // key is in no namespace a dump or a statistic traverses
+    // (`stores::prolly_nodes`).
     family(b"f", &[], Class::ContentAddressed(Shape::Cid)),
+    family(b"l", &[], Class::ContentAddressed(Shape::Cid)),
+    // The key that opens an encrypted value's pieces, by its root's CID
+    // (`stores::piece_keys`).
+    family(b"k", &[], Class::Ordinary),
     // The arrival journal: one collection's head, rows and once keys.
     family(b"s/arrival/", &[], Class::Log),
     // Durable view outcome batches, action ownership, and parked cleanup.

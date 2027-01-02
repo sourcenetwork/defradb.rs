@@ -40,7 +40,11 @@ pub(super) fn enrich_child_scan_mapping_from_aggregates(
                                     .first_index_of_name(&filter_field)
                                     .is_none()
                                 {
-                                    child_scan_mapping.add(idx, &filter_field);
+                                    child_scan_mapping.add_schema_field_named(
+                                        target_collection,
+                                        idx,
+                                        &filter_field,
+                                    );
                                 }
                                 // Add render_key so the field appears in the output
                                 if !child_scan_mapping
@@ -61,7 +65,11 @@ pub(super) fn enrich_child_scan_mapping_from_aggregates(
                             .position(|f| f.name == *field_name)
                         {
                             if child_scan_mapping.first_index_of_name(field_name).is_none() {
-                                child_scan_mapping.add(idx, field_name);
+                                child_scan_mapping.add_schema_field_named(
+                                    target_collection,
+                                    idx,
+                                    field_name,
+                                );
                             }
                             if !child_scan_mapping
                                 .render_keys
@@ -110,7 +118,11 @@ pub(super) fn enrich_child_scan_mapping_from_parent_filter(
                         .first_index_of_name(&filter_field)
                         .is_none()
                     {
-                        child_scan_mapping.add(idx, &filter_field);
+                        child_scan_mapping.add_schema_field_named(
+                            target_collection,
+                            idx,
+                            &filter_field,
+                        );
                     }
                     // Add render_key so the field appears in the output
                     if !child_scan_mapping

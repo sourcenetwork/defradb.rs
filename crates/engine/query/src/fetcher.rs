@@ -17,6 +17,36 @@ use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
 use crate::planner::index_selection::IndexScanParams;
 
+/// Where a Blob value's bytes live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobSource {
+    /// A clear value cut into pieces under this root.
+    Clear(defra_core::ListRoot),
+    /// A sealed value under this root and key.
+    Sealed(defra_core::SealRef),
+}
+
+/// `len` bytes of the Blob value `source` names, from `offset`.
+pub async fn read_blob_bytes(
+    piece_store: &storage::stores::piece_store::PieceStore,
+    source: BlobSource,
+    offset: u64,
+    len: u64,
+) -> Result<Vec<u8>> {
+    let bytes = match source {
+        BlobSource::Clear(root) => {
+            let list = piece_store.require_list(root).await?;
+            storage::stores::piece_range::ValueRange::new(piece_store.clone(), list)
+                .read(offset, len)
+                .await?
+        }
+        BlobSource::Sealed(seal) => {
+            storage::stores::sealed_range::read_sealed(piece_store, seal, offset, len).await?
+        }
+    };
+    Ok(bytes)
+}
+
 /// The field names a scan needs materialized from each stored document.
 pub type FieldProjection = Arc<RapidHashSet<String>>;
 
@@ -1022,6 +1052,11 @@ pub trait DocFetcher: MaybeSendSync {
             limit_hint,
         );
         Ok(None)
+    }
+
+    /// `len` bytes of the Blob value `source` names, from `offset`.
+    async fn blob_bytes(&self, _source: BlobSource, _offset: u64, _len: u64) -> Result<Vec<u8>> {
+        Err(storage::Error::Other("this fetcher cannot read Blob pieces".to_string()).into())
     }
 
     /// Open a pull-based bounded raw index stream (matching index entries joined with raw

@@ -323,6 +323,18 @@ pub fn scalar_to_gql_type(scalar: &ScalarKind) -> GqlType {
     }
 }
 
+/// The `Blob` object type: a Blob field reads as its identity and its bytes.
+pub fn generate_blob_type() -> GqlObjectType {
+    GqlObjectType::new("Blob")
+        .with_field(GqlField::new("hash", GqlType::non_null(GqlType::string())))
+        .with_field(GqlField::new("size", GqlType::non_null(GqlType::int())))
+        .with_field(
+            GqlField::new("bytes", GqlType::string())
+                .with_arg(GqlArg::new("offset", GqlType::int()))
+                .with_arg(GqlArg::new("length", GqlType::int())),
+        )
+}
+
 /// Generate a complete GraphQL schema from a collection
 pub fn generate_schema(
     collection: &CollectionVersion,
@@ -359,7 +371,12 @@ pub fn generate_schema(
 
         // Add to create input (skip _docID as it's auto-generated)
         if field.name != "_docID" {
-            let input_type = gql_type.into_mutation_input();
+            // A Blob is written as the base64 of its bytes, which no object holds.
+            let input_type = if field.kind.is_blob() {
+                GqlType::string()
+            } else {
+                gql_type.into_mutation_input()
+            };
             create_input = create_input.with_field(GqlField::new(&field.name, input_type.clone()));
             update_input = update_input.with_field(GqlField::new(&field.name, input_type));
         }
@@ -389,6 +406,7 @@ fn scalar_filter_type_name(kind: &FieldKind) -> &'static str {
         Some(ScalarKind::NillableString) => "String",
         Some(ScalarKind::NillableDateTime) => "DateTime",
         Some(ScalarKind::DocID) => "ID",
+        Some(ScalarKind::NillableBlob) => "Blob",
         _ => "Any",
     }
 }
@@ -807,6 +825,15 @@ mod tests {
         let relation_array = FieldKind::relation("coll-users", true);
         let gql_type_array = field_kind_to_gql_type(&relation_array, &collections).unwrap();
         assert_eq!(gql_type_array, GqlType::list(GqlType::named("User")));
+    }
+
+    /// A Blob field is an object in SDL, so a client sees `{hash size bytes}`.
+    #[test]
+    fn the_blob_type_is_the_object_a_blob_field_reads_as() {
+        assert_eq!(
+            generate_blob_type().to_sdl(),
+            "type Blob {\n  hash: String!\n  size: Int!\n  bytes(offset: Int, length: Int): String\n}"
+        );
     }
 
     #[test]

@@ -37,6 +37,8 @@ pub mod peer;
 #[cfg(feature = "pinc")]
 mod peer_details;
 #[cfg(feature = "pinc")]
+mod pieces;
+#[cfg(feature = "pinc")]
 mod pinc;
 #[cfg(feature = "pinc")]
 mod pinc_peer;
@@ -82,6 +84,8 @@ pub use compiled_query_sharing::spawn_compiled_query_sharing;
 #[cfg(feature = "pinc")]
 pub use peer_details::PeerPushRetries;
 #[cfg(feature = "pinc")]
+pub use pieces::{PieceReply, PieceRequest, Want, PROTOCOL as PIECES_PROTOCOL};
+#[cfg(feature = "pinc")]
 pub use pinc::PincP2PAdapter;
 #[cfg(all(feature = "pinc", feature = "kms"))]
 pub use pinc_peer::KmsBinder;
@@ -123,11 +127,11 @@ pub use transport_doc_pusher::{
 pub use transport_version_syncer::{DbTransportVersionSyncer, TransportVersionSyncer};
 
 pub use operations::{
-    management_refused, ExplicitReplayCapabilityInput, ManageRequester, P2PError, P2POperations,
-    P2PResult, P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef, RemoteManageOp,
-    RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilter, ReplicationFilters,
-    ReplicatorInfo, SyncBranchableRequest, SyncDocumentsRequest, SyncVersionsRequest,
-    TransportPeerId, MANAGE_UNAUTHORIZED,
+    management_refused, DocSyncOutcome, ExplicitReplayCapabilityInput, ManageRequester, P2PError,
+    P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest, RemoteManageDocRef,
+    RemoteManageOp, RemoteManageQueryOp, RemoteManageQueryResult, ReplicationFilter,
+    ReplicationFilters, ReplicatorInfo, SyncBranchableRequest, SyncDocumentsRequest,
+    SyncVersionsRequest, TransportPeerId, MANAGE_UNAUTHORIZED,
 };
 pub use operations::{P2PError as Error, P2PResult as Result};
 

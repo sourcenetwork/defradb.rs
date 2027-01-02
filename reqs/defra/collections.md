@@ -12,6 +12,13 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 
 `@default(<kind>: value)` on a scalar field records the default in the collection definition. A value of the wrong kind fails with `default value is invalid. Field: active, Expected: Boolean, Actual: Int, Value: 10`; no argument fails with `default value must specify one argument. Field: name`; an unknown argument fails with `Unknown argument "bool" on directive "@default"`; a default on a relation or list fails with `default value is not allowed for this field type. Name: friend, Type: User` / `Type: List`.
 
+# `defra.collection_version.define.datetime_default`: DateTime defaults preserve the instant
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["collection_version::datetime_default::offset_defaults_preserve_the_instant"]
+
+The collection definition reports an RFC 3339 `DateTime` default in UTC (`Z`), preserving the instant and all significant fractional digits up to nanoseconds. It omits trailing fractional zeros and the decimal point for whole seconds. For example, `2024-01-01T00:30:00+02:00` becomes `2023-12-31T22:30:00Z`.
+
 # `go.collection_version.define.crdt_types`: `@crdt` counter types in SDL
 
 - **Parents:** ["go.collection_version.define"]
@@ -107,9 +114,13 @@ Adding a field to a `@branchable` collection updates its definition and document
 # `go.collection_version.patch.add_field.crdt.valid`: Supported CRDT types
 
 - **Parents:** ["go.collection_version.patch.add_field.crdt"]
-- **Scenarios:** ["collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-default", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-none", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-typ-as-string-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtlww", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtp-counter-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtpn-counter-no-error"]
+- **Scenarios:** ["collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-default", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-none", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdt-typ-as-string-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtlww", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtp-counter-no-error", "collection_version.updates.add.field.crdt.collection-version-updates-add-field-crdtpn-counter-no-error", "collection_version::counter_patch::a_counter_added_to_existing_documents_accumulates_from_zero"]
 
 An added field with no `Typ`, `Typ` 0 (none), LWW, `pcounter` or `pncounter` on a numeric kind is accepted and queryable; `Typ` may also be given as its string name (e.g. `"lww"`).
+
+On existing documents a newly added integer `pncounter` stays null until written.
+The first increment starts at zero; later increments add to that document’s total.
+Neither the patch nor these writes change the documents’ IDs.
 
 # `go.collection_version.patch.add_field.crdt.invalid`: Rejected CRDT types
 
@@ -323,6 +334,13 @@ Fields of kind `Blob`, `JSON`, `Float32`, `Float64`, `Float` and every other sup
 - **Scenarios:** ["collection_version.simple-errors-given-duplicate-collection", "collection_version.simple-errors-given-duplicate-collection-in-same-sdl", "collection_version.simple-errors-given-duplicate-collection-in-same-sdlmultiple", "collection_version.simple-errors-given-non-null-many-relation-field", "collection_version.simple-errors-given-type-with-invalid-field-type", "collection_version.simple-errors-given-type-with-invalid-field-type-multiple", "collection_version.with-missing-type-errors"]
 
 Adding a collection whose name already exists (in the store or twice in one SDL) fails with `collection already exists` (one `collection already exists. Name: Users` line per duplicate); an unknown field type fails with `no type found for given name. Field: name, Kind: NotAType` (one line per bad field); a non-null list relation such as `[Dogs!]` fails with `NonNull variants for type are not supported. Type: Dogs`; a field with no type fails with `field type not specified. Object: User, Field: name`.
+
+# `defra.collection_version.define.builtin_type_names`: Built-in GraphQL type names are reserved
+
+- **Parents:** ["go.collection_version.define"]
+- **Scenarios:** ["collection_version::builtin_type_names::commit_collection_name_is_refused", "collection_version::builtin_type_names::scalar_collection_name_is_refused", "collection_version::builtin_type_names::lowercase_commit_fields_collection_name_is_refused", "collection_version::builtin_type_names::ordinary_collection_name_is_accepted", "collection_version::builtin_type_names::view_under_a_built_in_name_is_refused", "collection_version::builtin_type_names::view_embedding_a_built_in_name_is_refused", "collection_version::builtin_type_names::renaming_a_placeholder_to_a_built_in_name_is_refused", "collection_version::builtin_type_names::making_a_built_in_named_placeholder_concrete_is_refused", "collection_version::builtin_type_names::activating_a_version_defining_a_built_in_name_is_refused", "reserved_type_names::a_refused_patch_is_unprocessable", "reserved_type_names::a_refused_activation_is_a_bad_request", "if_missing::reserved_name::adding_again_keeps_a_collection_from_before_its_name_was_reserved", "if_missing::reserved_name::adding_again_in_a_transaction_keeps_a_collection_from_before", "if_missing::reserved_name::only_the_kept_collection_is_exempt", "if_missing::reserved_name::a_placeholder_does_not_exempt_its_name", "if_missing::reserved_name::an_inactive_version_does_not_exempt_its_name", "collection::ops::version::tests::a_collection_from_before_switches_between_its_own_versions", "collection::ops::version::tests::activating_a_reserved_name_the_node_does_not_serve_is_refused", "collection::ops::version::tests::restoring_a_collection_from_before_activates_it", "collection::ops::version::tests::restoring_over_another_collection_under_a_reserved_name_is_refused"]
+
+Defining a collection whose name clashes with a built-in GraphQL type fails with `schema type already exists. Name: <name>` (HTTP 400), naming the clashing collection. A view's types are defined the same way, its embedded ones included: one under such a name refuses the view with that error, and none of its types is added. The same error refuses a patch that turns a placeholder into a concrete collection under such a name, whether the patch renames it or it already had the name, with the status every refused collection patch has (HTTP 422, over HTTP the message follows `invalid patch: `) and the placeholder keeps its old definition; and it refuses a user activating a version that would be served under such a name (HTTP 400), a synced version or one a backup restored inactive: the name its definition carries, which its types take, or the name it is registered under, which a placeholder rename leaves as it was. An import of a backup is not refused for the name, since it restores what the backup records (`defra.backup.car.import.faithful`): a collection the backup holds active under such a name is active on the importing node under the same version, with its documents. A name another collection holds there still refuses the file (`defra.backup.car.import.populated`). A concrete collection already active under such a name from before keeps taking patches and switching between its own versions, and adding its SDL again only if missing (`defra.collection_version.define.if_missing`) keeps it. A placeholder or an inactive version under the name does not: that add is refused, as is the add without the option, and one that defines another collection under a reserved name beside the kept one. Ordinary collection names are accepted. Rust reserves the union of Go's default schema names, its fixed introspection names and the Go golden fixed names. Go v1.2.0 accepts 21 names Rust reserves (including `CommitStatus`); Go rejects the other 69 that Rust rejects.
 
 # `go.collection_version.define.field_type_forms`: Which field type declarations are accepted
 
@@ -643,6 +661,14 @@ the corresponding ID updates only that view to the source rows at refresh
 time. Another view of the same source keeps its previous rows, and neither
 view reflects later source writes until refreshed.
 
+# `defra.view.related_fields`: A view's related documents answer what was asked
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["view::one_to_many::related_fields::renamed_fields_of_related_documents_answer_under_their_new_names", "view::one_to_many::related_fields::related_documents_answer_only_what_was_asked", "view::one_to_many::related_fields::a_related_document_selected_twice_answers_both_selections", "view::one_to_many::related_fields::a_field_a_related_type_does_not_have_is_refused", "view::one_to_many::related_types::types_that_point_at_each_other_refuse_a_field_they_do_not_have", "view::one_to_many::related_types::a_collection_as_related_type_answers_the_names_the_source_gives", "view::one_to_many::related_types::a_value_given_under_the_name_of_a_relation_is_answered", "view::one_to_many::related_types::a_relation_given_the_name_of_another_keeps_its_type", "view::one_to_many::related_types::a_relation_the_source_renames_refuses_a_field_it_does_not_have", "view::one_to_many::related_types::a_view_whose_source_names_a_missing_field_still_answers", "view::one_to_many::related_types::a_related_document_answers_the_typename_its_source_selects"]
+- **Scope:** "all Rust clients"
+
+At any depth, the related documents of a live or materialized view answer the fields a query selects and no others, each under the name the query gives it: `{ AuthorView { books { title: name } } }` answers `title`. Selecting a field the related type does not have fails with `Cannot query field "pages" on type "BookView".`, as on a collection. When the related type is itself a collection, `books: [Book]`, the names the view's source gives its fields are answered too: `heading` for a source `books { heading: title }`. Below `house` for a source `books { house: publisher { name } }` the fields of `Publisher` may be asked for, and any other is refused. That holds too when the new name is the name of another relation: `publisher: author { name }` has the fields of `Author`. Only the query a client sends is checked: a view whose stored source names a missing field keeps answering its other fields.
+
 # `defra.view.refresh.atomic_cache`: Replace a materialized cache atomically
 
 - **Parents:** ["defra.view.refresh"]
@@ -881,6 +907,17 @@ activations (`defra.view.generation`), never on a schedule.
 
 A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
 
+# `defra.downsample.window_start.range`: A downsample window must start within the timestamp range
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::an_unrepresentable_window_start_refuses_the_source_write", "downsample_windows::an_unrepresentable_window_start_refuses_backfill", "downsample_windows::pre_epoch_samples_use_the_preceding_second"]
+
+Windows start at the preceding interval boundary, including before the Unix epoch.
+A timestamp exactly on a boundary belongs to the window starting there. If the
+start falls below the signed 64-bit nanosecond range, a source write or a
+backfill fails with `downsample window start is outside the signed nanosecond range`.
+For example, with a one-second interval, `1677-09-21T00:12:43.145224193Z` is
+in range but the start of its second is not. The next whole second is valid.
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]

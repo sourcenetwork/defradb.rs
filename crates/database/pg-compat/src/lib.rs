@@ -1,3 +1,4 @@
+mod blob;
 mod bridge;
 mod encode;
 pub mod error;
