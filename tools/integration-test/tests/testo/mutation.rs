@@ -97,6 +97,7 @@ mod update {
         mod size_constraint;
     }
     mod crdt {
+        mod counter_return;
         mod pcounter;
         mod pncounter;
     }

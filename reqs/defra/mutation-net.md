@@ -55,6 +55,16 @@ For `numbers: [Int!] @constraints(size: 2)`, creating or updating with a two-ele
 
 `UTC_NOW` as an add, update or upsert input value, or as `@default(value: UTC_NOW)`, stores the current UTC timestamp. Every `UTC_NOW` within one request resolves to the same timestamp, so two aliased mutations in one request return equal `created` values.
 
+# `defra.mutation.counter_result`: An update returns the new counter total
+
+- **Parents:** ["go.mutation.crdt", "go.mutation.update"]
+- **Scenarios:** ["mutation::update::crdt::counter_return::a_filtered_counter_update_returns_the_new_total"]
+
+When a filtered update adds to or subtracts from an integer PN counter, the
+returned row has the matching document's ID and its new total, not the amount
+added or subtracted. A separate read gives the same total and shows that the
+other documents kept their values.
+
 # `go.mutation.field_kinds.other_scalars`: Boolean, String, Blob and DateTime scalars round-trip
 
 - **Parents:** ["go.mutation.field_kinds"]
