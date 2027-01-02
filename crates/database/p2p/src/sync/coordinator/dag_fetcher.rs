@@ -553,7 +553,8 @@ async fn poll_fetch_dag_claimed(
                     "CAR ingest coalesced behind a storage owner; deferring to the per-root clock"
                 );
                 trace_stall(&context, root_cid);
-                return (FetchTaskEnd::Settled, sample);
+                // The blocker's release may already have woken this root; a backoff would cover the wake.
+                return (FetchTaskEnd::Contended, sample);
             }
             FetchAttemptOutcome::ProviderBusy => {
                 diagnostics.record_pending_dag_fetch_deferred_busy();

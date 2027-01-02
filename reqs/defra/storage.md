@@ -843,6 +843,13 @@ A block the node admits for processing whose bytes do not hash to the CID it nam
 
 For a pushed head the node has not already merged, a decoded priority of `u64::MAX` takes precedence over CID verification. Even if the bytes do not match the announced CID, the reply is `block priority u64::MAX has no successor`. Otherwise a push that reaches CID verification and fails it is answered with `block CID verification failed for <cid>: content hash does not match`. Neither refusal stores a document. The receive gate does not turn a mismatched head into a handled skip. A push or gossip head shed before processing (for example, at the byte budget) is not checked.
 
+# `defra.p2p.replication.shared_blocks_arrive`: A replicated document whose blocks another arriving document is storing still arrives
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["net::parked_dag_wake::documents_sharing_a_block_both_arrive_at_a_replicator_target", "p2p::sync::manager::process::pending_dag::tests::storage_contention_on_an_unregistered_root_is_retried_once_released"]
+
+A replicated document whose blocks another arriving document is storing is fetched again as soon as that shared block is stored, and not at the next retry; it is stored within the retry bound and is never left parked. One the receiver cannot hold is dropped with a logged reason. `ParkedDagWake.tla` models the parking, the wake, and a push arriving over a parked root. A client cannot make two documents meet at the shared block, so the scenario shows that both arrive, and the parking and the retry at the release are shown by the crate test `p2p::sync::manager::process::pending_dag::tests::storage_contention_on_an_unregistered_root_is_retried_once_released`.
+
 # `defra.p2p.shutdown_sweeps`: Shutdown stops the P2P sweeps before the store closes
 
 - **Parents:** ["defra"]

@@ -117,7 +117,7 @@ async fn storage_release_wakes_only_contended_roots_without_resetting_backoff() 
         assert!(manager.try_claim_pending_dag_dispatch(&cid, now));
     }
     let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
-    manager.defer_pending_dag_for_storage(&root, blocker);
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "storage");
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert!(manager.due_pending_dag_retries(now).is_empty());
     assert!(!manager.try_claim_pending_dag_dispatch(&root, now + Duration::from_secs(60)));
@@ -145,9 +145,200 @@ async fn storage_release_before_registration_does_not_lose_wakeup() {
     drop(owner);
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert!(manager.due_pending_dag_retries(now).is_empty());
-    manager.defer_pending_dag_for_storage(&root, blocker);
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "storage");
     assert!(manager.pending_dag_ready().now_or_never().is_some());
     assert_eq!(manager.due_pending_dag_retries(now)[0].0, root);
+}
+
+#[nuclei::test]
+async fn storage_contention_on_an_unregistered_root_is_retried_once_released() {
+    use futures::FutureExt;
+    let manager = test_manager();
+    let root = test_cid(930);
+    let blocker = test_cid(931);
+    let now = crate::rt::time::Instant::now();
+    let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "pushed");
+    let parked = manager.pending_dags.read(|pending| pending.snapshot(&root));
+    let parked = parked.expect("a contended unregistered root is parked");
+    assert_eq!(parked.storage_blocker, Some(blocker));
+    assert!(manager.due_pending_dag_retries(now).is_empty());
+    drop(owner);
+    assert!(manager.pending_dag_ready().now_or_never().is_some());
+    let due = manager.due_pending_dag_retries(now);
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].0, root);
+}
+
+/// An attempt whose refusal only ended after the owner released the block must
+/// leave its root due at once, not a backoff from now.
+#[test]
+fn a_deferred_attempt_that_ends_after_the_release_leaves_the_root_due() {
+    use crate::sync::arbitration::AttemptSample;
+    use crate::sync::coordinator::dag_context::DagFetchContext;
+    use crate::sync::coordinator::dag_fetcher::FetchTaskEnd;
+    use crate::transport::PeerId;
+
+    let manager = test_manager();
+    let root = test_cid(934);
+    let blocker = test_cid(935);
+    manager.insert_pending_dag(root, pending_dag("deferred", Instant::now()));
+    assert!(manager.try_claim_pending_dag_dispatch(&root, crate::rt::time::Instant::now()));
+    let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("peer"), "deferred");
+    // The owner finishes before the refused attempt has ended.
+    drop(owner);
+    assert_eq!(
+        manager
+            .due_pending_dag_retries(crate::rt::time::Instant::now())
+            .len(),
+        1,
+        "the release makes the root due"
+    );
+    let context = DagFetchContext::new(
+        "deferred".to_string(),
+        "collection".to_string(),
+        "creator".to_string(),
+        PeerId::new("peer".to_string()),
+    )
+    .with_pending_lease(manager.pending_dag_lease(root));
+
+    context.finish_clock_attempt(FetchTaskEnd::Contended, AttemptSample::Skipped);
+
+    assert!(
+        manager
+            .due_pending_dag_retries(crate::rt::time::Instant::now())
+            .iter()
+            .any(|(cid, _)| *cid == root),
+        "the attempt end must not write a backoff over the release wake"
+    );
+}
+
+/// Parking behind a blocker never replaces a registration that arrived
+/// meanwhile: only the blocker is recorded on it.
+#[test]
+fn parking_keeps_a_registered_entry_intact() {
+    let manager = test_manager();
+    let root = test_cid(936);
+    let blocker = test_cid(937);
+    let mut dag = pending_dag("registered-doc", Instant::now());
+    dag.collection_id = "registered-collection".to_string();
+    dag.creator = "registered-creator".to_string();
+    dag.head_priority = Some(3);
+    dag.source_peer = Some("registered-peer".to_string());
+    dag.alternate_providers = vec!["alternate-peer".to_string()];
+    dag.is_explicit_replicator = true;
+    dag.missing = RapidHashSet::from_iter([test_cid(938)]);
+    manager.insert_pending_dag(root, dag);
+
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("parking-peer"), "parking-doc");
+
+    let kept = manager
+        .pending_dag_snapshot(&root)
+        .expect("the registration stays");
+    assert_eq!(kept.doc_id, "registered-doc");
+    assert_eq!(kept.collection_id, "registered-collection");
+    assert_eq!(kept.creator, "registered-creator");
+    assert_eq!(kept.head_priority, Some(3));
+    assert_eq!(kept.source_peer.as_deref(), Some("registered-peer"));
+    assert_eq!(kept.alternate_providers, ["alternate-peer"]);
+    assert!(kept.is_explicit_replicator);
+    assert!(kept.is_recovery_registered);
+    assert_eq!(kept.missing, RapidHashSet::from_iter([test_cid(938)]));
+    assert_eq!(kept.storage_blocker, Some(blocker));
+}
+
+/// A released blocker seen before a new park does not clear the newest one.
+#[test]
+fn clearing_a_released_blocker_keeps_a_newer_one() {
+    let manager = test_manager();
+    let root = test_cid(940);
+    let first = test_cid(941);
+    let second = test_cid(942);
+    let now = crate::rt::time::Instant::now();
+    manager.insert_pending_dag(root, pending_dag("reparked", Instant::now()));
+    let first_owner = manager.process_queue.try_acquire_nowait(&first).unwrap();
+    manager.defer_pending_dag_for_storage(&root, first, Some("peer"), "reparked");
+    let second_owner = manager.process_queue.try_acquire_nowait(&second).unwrap();
+    manager.defer_pending_dag_for_storage(&root, second, Some("peer"), "reparked");
+    drop(first_owner);
+
+    manager.clear_released_storage_blockers(&[(root, first)], now);
+
+    let kept = manager
+        .pending_dag_snapshot(&root)
+        .expect("the entry stays");
+    assert_eq!(kept.storage_blocker, Some(second));
+    assert!(manager.due_pending_dag_retries(now).is_empty());
+    drop(second_owner);
+    assert_eq!(manager.due_pending_dag_retries(now).len(), 1);
+}
+
+/// A PushLog for a parked root takes the normal registration path and keeps
+/// the blocker the park recorded.
+#[nuclei::test]
+async fn a_pushlog_over_a_parked_root_persists_its_registration() {
+    use crate::sync::pending_store::{PendingDagStorage, PendingDagStore};
+
+    let blockstore = Arc::new(DefraBlockstore::new(
+        Arc::new(RegolithStore::in_memory().unwrap()),
+        true,
+    ));
+    let peer_state = Arc::new(PeerStateTracker::new());
+    let (manager, _events) = SyncManager::new(blockstore, peer_state, SyncConfig::default());
+    let store = Arc::new(PendingDagStore::new(Arc::new(
+        RegolithStore::in_memory().unwrap(),
+    )));
+    manager.install_pending_dag_store(store.clone()).await;
+
+    let (leaf, _) = lww_leaf("name");
+    let (root, bytes) = composite_node("name", leaf, 1);
+    let blocker = test_cid(939);
+    let owner = manager.process_queue.try_acquire_nowait(&blocker).unwrap();
+    manager.defer_pending_dag_for_storage(&root, blocker, Some("parking-peer"), "parking-doc");
+    let parked = manager
+        .pending_dag_snapshot(&root)
+        .expect("the contended root is parked");
+    assert!(
+        !parked.is_recovery_registered,
+        "a parked placeholder is not a durable registration"
+    );
+    assert!(
+        !manager.is_pending_dag_owned(&root),
+        "a parked placeholder does not cover its sender"
+    );
+
+    manager
+        .process_pushlog(
+            &broadcast("pushed-doc", root, bytes),
+            Some("pushed-peer"),
+            false,
+            None,
+        )
+        .await
+        .expect("ack the PushLog over the parked placeholder");
+
+    let record = store
+        .restorable(&root)
+        .await
+        .unwrap()
+        .expect("the PushLog persists its own registration");
+    assert_eq!(record.doc_id, "pushed-doc");
+    assert_eq!(record.source_peer.as_deref(), Some("pushed-peer"));
+    let registered = manager
+        .pending_dag_snapshot(&root)
+        .expect("the placeholder is replaced by the registration");
+    assert_eq!(registered.doc_id, "pushed-doc");
+    assert_eq!(registered.collection_id, "collection");
+    assert_eq!(registered.creator, "creator");
+    assert_eq!(registered.source_peer.as_deref(), Some("pushed-peer"));
+    assert!(registered.is_recovery_registered);
+    assert_eq!(
+        registered.storage_blocker,
+        Some(blocker),
+        "the registration keeps the blocker the park recorded"
+    );
+    drop(owner);
 }
 
 #[nuclei::test]

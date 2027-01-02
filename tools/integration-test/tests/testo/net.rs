@@ -13,6 +13,7 @@ mod manage_channel;
 mod multipart_car;
 mod nac_bootstrap;
 mod p2p_merge_shutdown;
+mod parked_dag_wake;
 mod parked_head_hint;
 mod peerless_writes;
 mod pinc_bind;
