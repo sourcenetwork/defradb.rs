@@ -34,7 +34,9 @@ pub(super) async fn rehearse(db: &DB, plan: &mut Plan) -> Result<()> {
         let host = &plan.host;
         let wave = host
             .memo
-            .answer_wave(first, |wave| resolve_inputs(db, &host.context, wave))
+            .answer_wave(first, |wave| {
+                resolve_inputs(db, &host.context, Some(&host.memo), wave)
+            })
             .await;
         if wave.is_ok() {
             continue;
@@ -45,7 +47,7 @@ pub(super) async fn rehearse(db: &DB, plan: &mut Plan) -> Result<()> {
             if memo.get(request).is_some() {
                 return None;
             }
-            match resolve_inputs(db, context, vec![request.clone()]).await {
+            match resolve_inputs(db, context, Some(memo), vec![request.clone()]).await {
                 Ok(answers) => {
                     for answer in answers {
                         memo.insert(request.clone(), answer);

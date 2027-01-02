@@ -297,7 +297,7 @@ impl DocMutator for AutoCommitMutator {
                 )
                 .await
             }
-            None => crate::write::prepare::resolve_inputs(&self.db, context, requests).await,
+            None => crate::write::prepare::resolve_inputs(&self.db, context, None, requests).await,
         }
     }
 

@@ -228,7 +228,7 @@ pub(crate) async fn resolve_input(
     request: &query::prepared::PreparedInputRequest,
 ) -> query::error::Result<Arc<[u8]>> {
     match request.kind() {
-        query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, &[request])
+        query::prepared::PreparedInputKind::Embedding => resolve_embeddings(db, None, &[request])
             .await?
             .pop()
             .ok_or_else(|| {
@@ -555,7 +555,7 @@ pub(crate) async fn resolve_inputs_with_projection(
         memo.insert_relationship_authority(request, Arc::new(authority));
         answers[index] = Some(Arc::from(b"true".as_slice()));
     }
-    let ordinary_answers = resolve_inputs(db, context, ordinary).await?;
+    let ordinary_answers = resolve_inputs(db, context, Some(memo), ordinary).await?;
     for (index, answer) in ordinary_indices.into_iter().zip(ordinary_answers) {
         answers[index] = Some(answer);
     }
@@ -575,6 +575,7 @@ pub(crate) async fn resolve_inputs_with_projection(
 pub(crate) async fn resolve_inputs(
     db: &DB,
     context: &defra_core::RequestContext,
+    memo: Option<&query::prepared::PreparedInputMemo>,
     requests: Vec<query::prepared::PreparedInputRequest>,
 ) -> query::error::Result<Vec<Arc<[u8]>>> {
     use query::prepared::PreparedInputKind;
@@ -603,7 +604,7 @@ pub(crate) async fn resolve_inputs(
     let (signature_requests, embedding_requests) = (picked(&signatures), picked(&embeddings));
     let (signed, embedded, fetched) = futures::future::try_join3(
         resolve_signatures(db, context, &signature_requests),
-        resolve_embeddings(db, &embedding_requests),
+        resolve_embeddings(db, memo, &embedding_requests),
         futures::future::try_join_all(
             others
                 .iter()
