@@ -146,6 +146,7 @@ mod update {
     mod with_null_input;
 }
 mod upsert {
+    mod after_soft_delete;
     mod counter_replication;
     mod date_time;
     mod simple;
