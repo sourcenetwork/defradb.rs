@@ -89,7 +89,7 @@ impl crate::database::DB {
                 fields = schema
                     .fields
                     .iter()
-                    .filter(|f| f.function.is_none() && !f.name.starts_with('_'))
+                    .filter(|f| f.function.is_none())
                     .map(|f| f.name.clone())
                     .collect();
                 fields.sort_unstable();

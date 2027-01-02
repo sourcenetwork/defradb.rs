@@ -584,6 +584,80 @@ fn a_materialized_view_caches_function_fields() {
     .execute();
 }
 
+/// Repointing a relation changes only its stored foreign key. Both a
+/// projection and a filter on a computed field must observe the new head.
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn a_materialized_view_tracks_the_foreign_key_read_by_a_function() {
+    let author = |name: &'static str| -> Actions {
+        AddDoc {
+            collection: "Author".into(),
+            doc_map: Some(json!({"name": name})),
+            common: Common {
+                capture: captures([(name, "/docID")]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .into()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        ..TestCase::from_actions(vec![
+            copy_lens("lens", "key", "_authorID"),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::Plain("type Author { name: String } type Book { title: String author: Author key: String @function(transform: \"".into()),
+                    Text::reference("lens"),
+                    Text::Plain("\") }".into()),
+                ]),
+                ..Default::default()
+            }.into(),
+            author("ada"),
+            author("grace"),
+            AddView {
+                query: "Book { key }".into(),
+                sdl: "type BookView @storage(mode: Materialized) { key: String }".into(),
+                ..Default::default()
+            }.into(),
+            AddView {
+                query: Text::concat([
+                    Text::Plain("Book(filter: {key: {_eq: \"".into()),
+                    Text::reference("ada"),
+                    Text::Plain("\"}}) { title }".into()),
+                ]),
+                sdl: "type AdaBooks @storage(mode: Materialized) { title: String }".into(),
+                ..Default::default()
+            }.into(),
+            AddDoc {
+                collection: "Book".into(),
+                doc_map: Some(json!({"title":"One","_authorID":m::r("ada")})),
+                common: Common {capture: captures([("book","/docID")]), ..Default::default()},
+                ..Default::default()
+            }.into(),
+            RefreshViews::default().into(),
+            Request {
+                request: "query { BookView { key } AdaBooks { title } }".into(),
+                expected_data: json!({"BookView":[{"key":m::r("ada")}],"AdaBooks":[{"title":"One"}]}),
+                ..Default::default()
+            }.into(),
+            UpdateDoc {
+                collection: "Book".into(),
+                doc_id: Text::reference("book"),
+                doc_map: json!({"_authorID":m::r("grace")}),
+                ..Default::default()
+            }.into(),
+            RefreshViews::default().into(),
+            Request {
+                request: "query { BookView { key } AdaBooks { title } }".into(),
+                expected_data: json!({"BookView":[{"key":m::r("grace")}],"AdaBooks":[]}),
+                ..Default::default()
+            }.into(),
+        ])
+    }.execute();
+}
+
 /// A CID read of a relation computes the function fields the relation select
 /// names from the related document at that CID, as a CID read of the document
 /// itself does.

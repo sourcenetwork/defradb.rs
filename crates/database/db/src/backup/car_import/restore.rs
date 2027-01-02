@@ -152,6 +152,20 @@ impl<'a> RelationshipKey<'a> {
     }
 }
 
+/// The CAR reader has verified the CID. Module bytes are leaves, so a
+/// definition merge never needs them in memory. Only accept the exact
+/// direct module shape or a DAG-CBOR byte string (a module chunk).
+fn module_payload(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Direct<'a> {
+        #[serde(rename = "wasmBytes", borrow)]
+        _bytes: &'a [u8],
+    }
+    serde_ipld_dagcbor::from_slice::<&[u8]>(bytes).is_ok()
+        || serde_ipld_dagcbor::from_slice::<Direct<'_>>(bytes).is_ok()
+}
+
 /// One import's progress through its file.
 pub(super) struct Restore {
     database: Arc<DB>,
@@ -647,6 +661,13 @@ impl Restore {
         let encryption = self.check(cid, &bytes)?;
         match self.stage {
             Stage::Header | Stage::Prelude => {
+                if module_payload(&bytes) {
+                    self.plain
+                        .put(&cid, &bytes)
+                        .await
+                        .map_err(BackupError::from)?;
+                    return Ok(());
+                }
                 self.prelude_bytes += bytes.len();
                 if self.prelude_bytes > PRELUDE_BYTES {
                     return Err(BackupError::PreludeTooLarge {
@@ -1169,6 +1190,52 @@ mod tests {
 
     fn refusal(merged: Result<MergeOutcome, MergeError>) -> String {
         applied(&cid(), "", merged).unwrap_err().to_string()
+    }
+
+    #[test]
+    #[mantra_macros::req_test("defra.backup.car.import.batched")]
+    fn module_payloads_do_not_fill_the_definition_buffer() {
+        workers::block_on(async {
+            let target = Arc::new(
+                DB::open_from_arc_with_options(
+                    Arc::new(storage::RegolithStore::in_memory().unwrap()),
+                    crate::DbOptions::new().with_development(true),
+                )
+                .await
+                .unwrap(),
+            );
+            let mut restore =
+                Restore::new(&defra_core::RequestContext::ambient(), &target).unwrap();
+            for n in 0..9u8 {
+                let payload = vec![n; 4 << 20];
+                let bytes = if n == 0 {
+                    serde_ipld_dagcbor::to_vec(&defra_core::LensWasmBlock::Direct {
+                        wasm_bytes: payload,
+                    })
+                    .unwrap()
+                } else {
+                    serde_ipld_dagcbor::to_vec(&serde_bytes::ByteBuf::from(payload)).unwrap()
+                };
+                let id = defra_core::block::generate_cid_from_bytes(&bytes).unwrap();
+                restore.block(id, bytes.clone()).await.unwrap();
+                assert_eq!(
+                    restore.blockstore.get(&id).await.unwrap().unwrap().as_ref(),
+                    bytes.as_slice()
+                );
+                assert!(restore.definitions.is_empty());
+                assert_eq!(restore.prelude_bytes, 0);
+            }
+            restore.prelude_bytes = PRELUDE_BYTES;
+            let metadata = serde_ipld_dagcbor::to_vec(&serde_json::json!({"name":"Book"})).unwrap();
+            let id = defra_core::block::generate_cid_from_bytes(&metadata).unwrap();
+            assert!(restore
+                .block(id, metadata)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("backup prelude"));
+        })
+        .unwrap();
     }
 
     /// A batch whose held heads reach its byte bound inside one document's
