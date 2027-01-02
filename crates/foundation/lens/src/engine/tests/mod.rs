@@ -20,6 +20,7 @@ use super::call::linkers_built;
 use super::{CompiledModule, LensEngine, Pipeline, ThreadTicks, WasmSandboxConfig};
 use crate::Error;
 
+mod guest_errors;
 mod probe;
 
 /// Imports `lens::next`; `alloc` returns one in-bounds scratch offset and
