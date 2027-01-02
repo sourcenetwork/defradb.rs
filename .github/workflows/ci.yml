@@ -20,12 +20,14 @@ permissions:
 concurrency:
   # A pull request and a manual run on its branch share a group, so a push
   # cancels the manual run. The queue keeps its own, and runs on main are keyed
-  # by commit: a schedule and a manual run only share a group when they test
-  # the same commit, and cancel-in-progress is off on main, so neither cancels
-  # the other. The source repository keeps two forks' same-named branches apart,
-  # and a pull request whose head repository is gone (a deleted fork) uses its
-  # PR number.
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # by event and commit: a manual run there can wait days for approval, and in
+  # a group it shared with the nightly it would hold the nightly pending, for a
+  # second manual run to replace. cancel-in-progress is off on main, where it
+  # matters only for two runs of one event on one commit: the later one waits
+  # rather than cancel the earlier. The source repository keeps two forks'
+  # same-named branches apart, and a pull request whose head repository is gone
+  # (a deleted fork) uses its PR number.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ github.ref == 'refs/heads/main' && format('{0}-{1}', github.event_name, github.sha) || 'tip' }}
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 env:
@@ -286,8 +288,9 @@ jobs:
   # on GitHub's hosted runners, so it starts at once, as does a pull request in
   # the middle of a stack, which runs no suite whatever its labels (ci-scope's
   # `lower`). The bottom of a stack is based on main and honours its labels like
-  # an unstacked pull request, so it waits here too. Main and the queue never
-  # wait here.
+  # an unstacked pull request, so it waits here too. A manual run always waits,
+  # on main too: it runs the whole suite on paid runners. The nightly and the
+  # queue never wait here.
   approval:
     name: Approve run
     needs: path-labels
@@ -298,12 +301,13 @@ jobs:
     # those paths and would otherwise be stranded with no approval to wait on.
     if: >-
       !cancelled() &&
-      github.event_name == 'pull_request' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
       (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') &&
       (startsWith(github.event.pull_request.head.ref, 'fredcarle/chore/batch-') ||
       contains(format(',{0}', join(github.event.pull_request.labels.*.name, ',')), ',ci:') ||
       needs.path-labels.outputs.status != 'ok' ||
-      needs.path-labels.outputs.has_labels == 'true')
+      needs.path-labels.outputs.has_labels == 'true')))
     runs-on: ubuntu-latest
     environment: ci-approval
     steps:

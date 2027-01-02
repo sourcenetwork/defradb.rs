@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { type Context, evaluate, runs } from "./gate-expr.ts";
 
-const { jobs } = Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text());
+const { jobs, concurrency } = Bun.YAML.parse(await Bun.file(".github/workflows/ci.yml").text());
 const decide = jobs["ci-scope"].steps.find((step) => step.id === "decide");
 const gate = jobs["merge-gate"];
 const check = gate.steps.find((step) => step.name === "Check every queue job");
@@ -421,6 +422,82 @@ test("the nightly and a manual run still run the whole suite", async () => {
     expect(outputs.code_shape).toBe("true");
     expect(outputs.heavy).toBe("true");
     expect(gateRun(outputs).exitCode).toBe(0);
+  }
+});
+
+// What `approval` reads of each event. Only a pull request has a payload pull
+// request; path-labels is skipped elsewhere, so its outputs are empty there.
+function event(name: string, { labels = [] as string[], stack = null as { position: number; size: number } | null, base = "main" } = {}) {
+  const pr = name === "pull_request";
+  return {
+    github: {
+      event_name: name,
+      repository: "o/r",
+      event: pr ? { pull_request: { stack, base: { ref: base }, labels: labels.map((label) => ({ name: label })), head: { ref: "feat/a", repo: { full_name: "o/r" } } } } : {},
+    },
+    needs: { "path-labels": { outputs: pr ? { status: "ok", has_labels: "false" } : {} } },
+  };
+}
+
+test("a pull request that bills runners and a manual run wait for approval, the nightly and the queue do not", () => {
+  const labels = ["ci:full"];
+  const cases = {
+    "single pull request": [event("pull_request"), false],
+    "labelled pull request": [event("pull_request", { labels }), true],
+    "labelled stack top": [event("pull_request", { labels, stack: { position: 3, size: 3 }, base: "feat/b" }), true],
+    "labelled stack middle": [event("pull_request", { labels, stack: { position: 2, size: 3 }, base: "feat/b" }), false],
+    "labelled stack bottom": [event("pull_request", { labels, stack: { position: 1, size: 3 } }), true],
+    "manual run": [event("workflow_dispatch"), true],
+    "nightly": [event("schedule"), false],
+    "merge queue": [event("merge_group"), false],
+  } as const;
+  for (const [name, [context, waits]] of Object.entries(cases)) {
+    expect([name, runs(jobs.approval.if, context)]).toEqual([name, waits]);
+    expect(runs(jobs.approval.if, context, { cancelled: true })).toBe(false);
+  }
+  // Start waiting workflows re-runs pull request runs, which a manual run has none of.
+  expect(runs(jobs["start-waiting"].if, event("workflow_dispatch"))).toBe(false);
+});
+
+// A run's concurrency group: each `${{ }}` of the expression evaluated.
+const group = (github: Context["github"]) =>
+  concurrency.group.replace(/\$\{\{(.*?)\}\}/g, (_: string, expression: string) => String(evaluate(expression, { github })));
+
+test("on main a manual run waiting for approval does not hold the nightly", () => {
+  const main = "refs/heads/main";
+  const run = (event_name: string, ref: string, { head_ref = "", event = {} } = {}) =>
+    ({ workflow: "CI", repository: "o/r", sha: "commit", event_name, ref, ref_name: ref.replace("refs/heads/", ""), head_ref, event });
+  const nightly = run("schedule", main);
+  const onMain = run("workflow_dispatch", main);
+  expect(group(onMain)).not.toBe(group(nightly));
+  // Off main the event is no part of the key: a push still cancels a manual run.
+  const pull = run("pull_request", "refs/pull/1/merge", { head_ref: "feat/a", event: { pull_request: { number: 1, head: { repo: { full_name: "o/r" } } } } });
+  const onBranch = run("workflow_dispatch", "refs/heads/feat/a");
+  expect(group(onBranch)).toBe(group(pull));
+  const cancels = [pull, onBranch, nightly, onMain].map((github) => runs(concurrency["cancel-in-progress"], { github }));
+  expect(cancels).toEqual([true, true, false, false]);
+  // Each queue entry keeps its own group.
+  const queued = (entry: string) => group(run("merge_group", `refs/heads/gh-readonly-queue/main/${entry}`));
+  expect(queued("pr-1-abc")).not.toBe(queued("pr-2-def"));
+});
+
+test("no paid job of a manual run starts before its approval, or after a refusal", async () => {
+  const outputs = await scope("workflow_dispatch" as "pull_request");
+  const context = (result: string) => ({ needs: { approval: { result }, "ci-scope": { outputs } } });
+  const waitsForApproval = (id: string): boolean =>
+    id === "approval" || [jobs[id].needs ?? []].flat().some(waitsForApproval);
+  // Every RunsOn job, and every reusable workflow, whose jobs are RunsOn ones.
+  const paid = Object.keys(jobs).filter((id) => jobs[id].uses || String(jobs[id]["runs-on"]).startsWith("runs-on="));
+  expect(paid).toContain("unit-tests");
+  expect(paid).toContain("testo");
+  for (const id of ["ci-scope", ...paid]) expect([id, waitsForApproval(id)]).toEqual([id, true]);
+  expect(runs(jobs["ci-scope"].if, context("success"))).toBe(true);
+  expect(runs(jobs["ci-scope"].if, context("failure"), { failed: true })).toBe(false);
+  for (const id of paid) {
+    // A refused approval stops each job whatever the outputs would ask for.
+    expect([id, runs(jobs[id].if, context("failure"), { failed: true })]).toEqual([id, false]);
+    // Approved, the manual run is the whole suite; it uses no kache to share.
+    expect([id, runs(jobs[id].if, context("success"))]).toEqual([id, id !== "kache-promote"]);
   }
 });
 

@@ -3,7 +3,8 @@
 // over a matrix of contexts rather than match their text. It covers what those
 // gates need: string, number, boolean and null literals, context lookups with
 // `.*` filters, `!`, comparisons, `&&`, `||`, parentheses, and the functions
-// startsWith, contains, join, format, success, always, failure and cancelled.
+// startsWith, contains, join, format, fromJson, success, always, failure and
+// cancelled.
 // Anything else throws, so a gate that grows beyond it fails its test loudly.
 
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
@@ -108,6 +109,7 @@ export function evaluate(expression: string, context: Context, status: { cancell
           ? args[0].some((item) => loose(item, args[1]))
           : asString(args[0]).toLowerCase().includes(asString(args[1]).toLowerCase());
       case "join": return (Array.isArray(args[0]) ? args[0] : [args[0]]).map(asString).join(args[1] === undefined ? "," : asString(args[1]));
+      case "fromJson": return JSON.parse(asString(args[0]));
       case "format": return asString(args[0]).replace(/\{(\d+)\}/g, (_, n) => asString(args[Number(n) + 1]));
       default: throw new Error(`unsupported function ${name}`);
     }
@@ -126,6 +128,7 @@ export function evaluate(expression: string, context: Context, status: { cancell
     if (token.text === "true") return true;
     if (token.text === "false") return false;
     if (token.text === "null") return null;
+    let current: Value;
     if (isOp("(")) {
       take("(");
       const args: Value[] = [];
@@ -134,10 +137,9 @@ export function evaluate(expression: string, context: Context, status: { cancell
         if (isOp(",")) take(",");
       }
       take(")");
-      return callFunction(token.text, args);
-    }
-    // A context, read through `.name`, `['name']` and `.*` filters.
-    let current: Value = lookup(context, token.text);
+      current = callFunction(token.text, args);
+    } else current = lookup(context, token.text);
+    // A context or a function's result, read through `.name`, `['name']` and `.*` filters.
     let filtered = false;
     while (isOp(".") || isOp("[")) {
       if (isOp("[")) {
