@@ -5,14 +5,20 @@
 //! Codes only order the walk; the final ranking reads full vectors inside the
 //! query's transaction. So a stale or missing code can cost recall but never
 //! correctness, and the cache needs no transactional bookkeeping: it reloads
-//! when a merge has run since it was loaded, and fills misses as it goes.
+//! when a merge or a training has run since it was loaded, and fills misses as
+//! it goes. A reader names the [`Version`] it reads, so nothing has to evict
+//! the codes of a build that was cleared and built again.
 //!
 //! What it holds is charged to the node's [`MemoryBudget`]. A load takes
 //! codes until the budget has no more room, and a miss is kept only where
 //! there is room for it; a code left out is read from storage each time. A
 //! reload drops the old codes first, so they never squeeze the new ones out
 //! (`proofs/tla/VectorMemoryBudget.tla`), and only one search reloads each
-//! generation: the others read codes from storage until it is done.
+//! version: the others read codes from storage until it is done. A running
+//! merge charges the codes it keeps of its own writes the same way, taking
+//! none while a reload runs (`MergeCodes` in `record.rs`). Once the sweep's
+//! merge commits, the codes it made old are given back
+//! ([`release_superseded`](CodeCache::release_superseded)).
 //!
 //! Room is first-come, with one exception: a search that keeps being refused
 //! room can take the codes of an index that has gone idle
@@ -28,8 +34,8 @@ use kovan_map::HopscotchMap;
 use rapidhash::fast::RandomState;
 use rapidhash::RapidHashMap;
 
-use super::codec::NO_CLUSTER;
-use super::pending_cache::PendingCache;
+use super::codec::{Version, NO_CLUSTER};
+use super::pending_cache::{PendingCache, PendingUpdate};
 use super::reclamation::{Activity, Registry, Search};
 use super::reload::Reload;
 use crate::index::error::{Error, Result};
@@ -112,9 +118,9 @@ impl Codes {
 /// A slot of the code index: its key, its slot number and a control byte.
 const CODE_SLOT_BYTES: usize = size_of::<(NodeId, u64)>() + 1;
 
-/// What a miss costs besides its code: the key, the code's vector and
-/// cluster, and a slot in the concurrent map.
-const MISS_OVERHEAD: u64 = (size_of::<NodeId>() + size_of::<Coded>() + 16) as u64;
+/// What a miss, or a code a merge keeps, costs besides its code: the key, the
+/// code's vector and cluster, and a slot in the map.
+pub(super) const MISS_OVERHEAD: u64 = (size_of::<NodeId>() + size_of::<Coded>() + 16) as u64;
 
 /// The slots behind a hash table with room for `capacity` entries, which it
 /// keeps at most seven eighths full.
@@ -166,12 +172,12 @@ struct SharedQuantizer {
     quantizer: Arc<ProductQuantizer>,
 }
 
-/// A reload's claim on a cache: the generation it loads, and a ticket no
+/// A reload's claim on a cache: the version it loads, and a ticket no
 /// other reload has, so a reload that was taken over never mistakes a later
-/// reload of its generation for itself.
+/// reload of its version for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Claim {
-    pub(super) generation: u128,
+    pub(super) version: Version,
     pub(super) ticket: u64,
 }
 
@@ -179,9 +185,9 @@ pub(super) struct Claim {
 pub(super) struct Loaded {
     /// The index was dropped: nothing is kept or loaded here again.
     pub(super) detached: bool,
-    /// The graph generation the codes were loaded at; `None` until loaded.
-    pub(super) generation: Option<u128>,
-    /// The reload running, if any: the generation it loads and its ticket.
+    /// The version the codes were loaded at; `None` until loaded.
+    pub(super) version: Option<Version>,
+    /// The reload running, if any: the version it loads and its ticket.
     /// The codes were dropped for it, and misses are not kept, so the reload
     /// has the room they held.
     pub(super) loading: Option<Claim>,
@@ -193,19 +199,15 @@ pub(super) struct Loaded {
     misses_charge: Charge,
 }
 
-pub(super) fn version(epoch: u32, generation: u64) -> u128 {
-    (u128::from(epoch) << 64) | u128::from(generation)
-}
-
 impl Loaded {
     pub(super) fn empty(
         budget: &Arc<MemoryBudget>,
-        generation: Option<u128>,
+        version: Option<Version>,
         loading: Option<Claim>,
     ) -> Self {
         Self {
             detached: false,
-            generation,
+            version,
             loading,
             codes: Codes::default(),
             misses: HopscotchMap::default(),
@@ -273,13 +275,13 @@ impl CodeCache {
     /// it and the codes go back if the index is no longer idle
     /// (`proofs/tla/VectorCacheReclamation.tla` `Restore`).
     ///
-    /// The generation is kept, so the index fills its working set on demand
+    /// The version is kept, so the index fills its working set on demand
     /// when searched again instead of loading every code at once. The codes
     /// keep their charge until the last search reading them lets go: the
     /// room is not handed out twice.
     pub(super) fn take(&self, current: AtomGuard<'_, Arc<Loaded>>, idle_through: u64) -> bool {
         let retired = Arc::clone(&current);
-        let empty = Arc::new(Loaded::empty(&self.budget, retired.generation, None));
+        let empty = Arc::new(Loaded::empty(&self.budget, retired.version, None));
         let Ok(published) = self.loaded.compare_and_swap(&current, empty) else {
             return false;
         };
@@ -291,6 +293,42 @@ impl CodeCache {
         // If the empty copy was itself replaced, a reload or a drop owns the
         // cache now and the retired codes stay retired.
         self.loaded.compare_and_swap(&published, retired).is_err()
+    }
+
+    /// Gives back the codes and misses held of a version that `merged`, the
+    /// graph a committed merge wrote, made old: no reader of that graph or a
+    /// later one can use them. The old version stays named, holding nothing,
+    /// so a reader of it still finds nothing to load and a reader of `merged`
+    /// still loads.
+    ///
+    /// Left alone: a reload under way, with its claim and its room; codes of
+    /// `merged`, of a later version or of another training in the same epoch
+    /// (codes of an earlier epoch go, whatever their training); and a cache
+    /// that names no version, as a dropped index's does
+    /// (`proofs/tla/VectorMemoryBudget.tla` `Release`).
+    ///
+    /// The table is replaced even when it holds nothing, so a
+    /// `take` under way cannot put the old codes back
+    /// (`proofs/tla/VectorCacheReclamation.tla` `MergeRelease`).
+    pub fn release_superseded(&self, merged: Version) {
+        let mut replaced = None;
+        self.loaded.rcu(|current| {
+            replaced = None;
+            let superseded = current
+                .version
+                .is_some_and(|held| held != merged && merged.covers(held));
+            if !superseded || current.loading.is_some() {
+                return current.clone();
+            }
+            replaced = Some(current.clone());
+            Arc::new(Loaded::empty(&self.budget, current.version, None))
+        });
+        if let Some(replaced) = replaced {
+            replaced.release();
+            // As in a reload: the replaced table goes now rather than when
+            // this thread retires more.
+            kovan::flush();
+        }
     }
 
     /// Empties the cache of a dropped index for good.
@@ -346,22 +384,17 @@ impl CodeCache {
         });
     }
 
-    /// A node's code and cluster. The cluster may be another generation's:
+    /// A node's code and cluster. The cluster may be another version's:
     /// a search that finds no record under it reads the node's own.
     pub fn get(&self, id: NodeId) -> Option<Coded> {
-        self.get_at(id, 0, None)
+        self.get_at(id, None)
     }
 
-    /// [`get`](Self::get) for a search reading at `generation`: only codes
-    /// loaded at that epoch and generation, so it never ranks by another's.
-    pub fn get_at(&self, id: NodeId, epoch: u32, generation: Option<u64>) -> Option<Coded> {
+    /// [`get`](Self::get) for a search reading at `version`: only codes
+    /// loaded at that version, so it never ranks by another's.
+    pub fn get_at(&self, id: NodeId, version: Option<Version>) -> Option<Coded> {
         let loaded = self.loaded.load();
-        if loaded
-            .generation
-            .map_or(epoch != 0, |at| (at >> 64) != u128::from(epoch))
-            || generation
-                .is_some_and(|generation| Some(version(epoch, generation)) != loaded.generation)
-        {
+        if version.is_some() && version != loaded.version {
             return None;
         }
         match loaded.codes.get(id) {
@@ -372,42 +405,27 @@ impl CodeCache {
 
     /// Whether [`get`](Self::get) would find a code, without copying it.
     pub fn contains(&self, id: NodeId) -> bool {
-        self.contains_at(id, 0)
+        self.contains_at(id, None)
     }
 
-    pub(super) fn contains_at(&self, id: NodeId, epoch: u32) -> bool {
+    /// [`get_at`](Self::get_at) without the copy: whether a code is held for
+    /// a read at `version`.
+    pub(super) fn contains_at(&self, id: NodeId, version: Option<Version>) -> bool {
         let loaded = self.loaded.load();
-        loaded
-            .generation
-            .map_or(epoch == 0, |at| at >> 64 == u128::from(epoch))
+        (version.is_none() || version == loaded.version)
             && (loaded.codes.index.contains_key(&id) || loaded.misses.contains_key(&id))
     }
 
     /// Keeps a code read on a miss, where the budget has room for it and no
-    /// reload is waiting for that room.
-    pub fn insert(&self, id: NodeId, coded: Coded) {
-        self.insert_at(id, coded, 0, None);
-    }
-
-    /// [`insert`](Self::insert) for a search reading at `generation`, which
-    /// keeps a code only beside codes of that generation. False only when
-    /// the budget refused the code: a reload in progress, another generation
-    /// and a dropped index are not pressure on the budget.
-    pub(super) fn insert_at(
-        &self,
-        id: NodeId,
-        coded: Coded,
-        epoch: u32,
-        generation: Option<u64>,
-    ) -> bool {
+    /// reload is waiting for that room. A read at `version` keeps it only
+    /// beside codes of that version. False only when the budget refused the
+    /// code: a reload in progress, another version and a dropped index are
+    /// not pressure on the budget.
+    pub fn insert_at(&self, id: NodeId, coded: Coded, version: Option<Version>) -> bool {
         let loaded = self.loaded.load();
         if loaded.detached
             || loaded.loading.is_some()
-            || loaded
-                .generation
-                .map_or(epoch != 0, |at| (at >> 64) != u128::from(epoch))
-            || generation
-                .is_some_and(|generation| Some(version(epoch, generation)) != loaded.generation)
+            || (version.is_some() && version != loaded.version)
             || loaded.misses.contains_key(&id)
         {
             return true;
@@ -422,36 +440,41 @@ impl CodeCache {
         true
     }
 
-    /// Starts reloading the codes for `generation`, unless they are already
-    /// that new or another search is reloading them. The old codes are
-    /// dropped first, so their room goes to the new ones.
-    pub fn begin_reload(&self, generation: u64) -> Option<Reload<'_>> {
-        self.begin_reload_version(version(0, generation))
-    }
-
-    pub(super) fn begin_reload_version(&self, generation: u128) -> Option<Reload<'_>> {
-        Reload::begin(self, generation)
+    /// Starts reloading the codes for `version`, unless they already cover it
+    /// or another search's reload is under way. The old codes are dropped
+    /// first, so their room goes to the new ones.
+    pub fn begin_reload(&self, version: Version) -> Option<Reload<'_>> {
+        Reload::begin(self, version)
     }
 
     /// Publishes a pending-list copy unless a code reload is running, so the
     /// pending copy cannot take the room that reload reserved.
     pub fn publish_pending(&self, next: Arc<super::pending_cache::Copy>) {
-        self.pending.publish_if(next, || {
-            let loaded = self.loaded.load();
-            !loaded.detached && loaded.loading.is_none()
-        });
+        self.pending.publish_if(next, || self.takes_room());
     }
 
-    /// Whether the codes are at least as new as `generation`.
-    pub fn is_current(&self, generation: u64) -> bool {
-        self.is_current_version(version(0, generation))
+    /// Whether anything may take room beside the codes: not while a reload
+    /// runs, which dropped them to have it, and never for a dropped index.
+    pub(super) fn takes_room(&self) -> bool {
+        let loaded = self.loaded.load();
+        !loaded.detached && loaded.loading.is_none()
     }
 
-    pub(super) fn is_current_version(&self, generation: u128) -> bool {
+    /// Holds off a reload's start while the caller takes room beside the
+    /// codes, so the reload never finds the room it freed already gone.
+    /// `None` where [`takes_room`](Self::takes_room) is false, and while the
+    /// pending copy is being published or cleared.
+    pub(super) fn hold_room(&self) -> Option<PendingUpdate<'_>> {
+        let update = self.pending.begin_update()?;
+        self.takes_room().then_some(update)
+    }
+
+    /// Whether the codes [`cover`](Version::covers) `version`.
+    pub fn is_current(&self, version: Version) -> bool {
         self.loaded
             .load()
-            .generation
-            .is_some_and(|loaded| loaded >= generation)
+            .version
+            .is_some_and(|held| held.covers(version))
     }
 
     /// The bytes the loaded codes and the misses hold.
@@ -460,15 +483,10 @@ impl CodeCache {
         loaded.codes_charge.bytes() + loaded.misses_charge.bytes()
     }
 
-    /// Replaces every code, unless a concurrent reload already got further.
+    /// Replaces every code, unless the codes held already cover `version`.
     /// Codes the budget has no room for are not kept.
-    pub fn replace(&self, generation: u64, codes: Codes) {
-        self.replace_charged(
-            version(0, generation),
-            codes,
-            Charge::empty(&self.budget),
-            None,
-        );
+    pub fn replace(&self, version: Version, codes: Codes) {
+        self.replace_charged(version, codes, Charge::empty(&self.budget), None);
     }
 
     /// [`replace`](Self::replace) with the room `charge` already took for
@@ -478,7 +496,7 @@ impl CodeCache {
     /// its claim wiped by an older one's codes.
     pub(super) fn replace_charged(
         &self,
-        generation: u128,
+        version: Version,
         mut codes: Codes,
         mut charge: Charge,
         claim: Option<Claim>,
@@ -488,14 +506,14 @@ impl CodeCache {
             charge.release();
             codes = Codes::default();
         }
-        let mut fresh = Loaded::empty(&self.budget, Some(generation), None);
+        let mut fresh = Loaded::empty(&self.budget, Some(version), None);
         fresh.codes = codes;
         fresh.codes_charge = charge;
         let fresh = Arc::new(fresh);
         let mut replaced = None;
         self.loaded.rcu(|current| {
             replaced = None;
-            let newer = current.generation.is_none_or(|loaded| loaded < generation);
+            let newer = !current.version.is_some_and(|held| held.covers(version));
             if !current.detached && newer && (claim.is_none() || current.loading == claim) {
                 replaced = Some(current.clone());
                 fresh.clone()
@@ -512,3 +530,7 @@ impl CodeCache {
         kovan::flush();
     }
 }
+
+#[cfg(test)]
+#[path = "../../../../../tests/vector/code_release_table.rs"]
+mod tests;
