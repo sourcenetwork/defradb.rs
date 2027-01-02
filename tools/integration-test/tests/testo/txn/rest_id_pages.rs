@@ -143,8 +143,10 @@ fn document_id_pages_count_and_list_the_same_transaction() {
 
     TestCase {
         id: integration_test::scenario_id!(),
-        // Only Rust exposes GET /collections/{name} for ID pages, and HttpAuth
-        // needs an HTTP server rather than the in-process client.
+        // Only Rust exposes GET /collections/{name} for ID pages, and the
+        // in-process client has no HTTP server. The CLI has no command to
+        // list a collection's document IDs, so its HttpAuth adapter would
+        // just repeat the same request against the Rust HTTP server.
         client_types: Some(&[ClientType::RustHttp]),
         ..TestCase::from_actions(actions)
     }
