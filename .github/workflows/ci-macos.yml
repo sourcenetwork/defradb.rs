@@ -16,7 +16,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}
+  # A label other than ci:full and ci:macos asks for no tests, so it gets a group
+  # of its own: in the run's group it would cancel the tests in flight and, once
+  # ci:full has come off (ci-full-passed.yml), run none in their place.
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || 'tip' }}${{ github.event.action == 'labeled' && github.event.label.name != 'ci:full' && github.event.label.name != 'ci:macos' && '-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -27,6 +30,7 @@ jobs:
     name: Wait for CI approval
     if: >-
       github.event_name == 'pull_request' &&
+      (github.event.action != 'labeled' || github.event.label.name == 'ci:full' || github.event.label.name == 'ci:macos') &&
       (github.event.pull_request.stack == null || github.event.pull_request.stack.position >= github.event.pull_request.stack.size || github.event.pull_request.base.ref == 'main') &&
       (contains(github.event.pull_request.labels.*.name, 'ci:macos') || contains(github.event.pull_request.labels.*.name, 'ci:full'))
     permissions:

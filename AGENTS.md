@@ -786,9 +786,14 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   A path in workspace code that no rule names (a new crate, say) requests every
   queue-only job, so a missing rule over-requests; add a rule to narrow it.
 - **Labels add jobs:** `ci:full` runs everything, the quick benchmark and the
-  native consumer included. `ci:fast` adds the fast checks (`Lint (default)`,
-  `Dependency checks`, `Docs`, `OpenAPI`) to a single PR, through the same
-  `ci:` approval; the suite stays in the queue. `ci:<job>` runs only the named
+  native consumer included. It comes off once a PR run passes the suite
+  (`ci-full-passed.yml`), so later pushes do not run it again; add it again to
+  rerun. A failed, cancelled or superseded run keeps it, as does a prototype
+  build, which stamps no tree. Only `ci.yml`'s result counts: the benchmark,
+  native consumer and macOS runs it started are not waited for. `ci:fast` adds
+  the fast checks (`Lint (default)`, `Dependency checks`, `Docs`, `OpenAPI`) to a
+  single PR, through the same `ci:` approval; the suite stays in the queue.
+  `ci:<job>` runs only the named
   queue job, with the builds it needs (integration binaries, the Go binary), and
   leaves the PR single otherwise: no fast checks, unit tests, in-process testo
   (`ci:testo-in-process` adds it), benchmark or native consumer. Every pull
