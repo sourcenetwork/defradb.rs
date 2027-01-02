@@ -3,11 +3,12 @@
 //! These tests use proptest to verify that schema types maintain invariants
 //! across a wide range of randomly generated inputs.
 
+use defra_core::block::IMMUTABLE_LINK_NAME;
 use proptest::prelude::*;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::{
     validate_schema, CType, CollectionBuilder, CollectionVersion, FieldDescription, FieldKind,
-    ScalarArrayKind, ScalarKind,
+    ScalarArrayKind, ScalarKind, SchemaError,
 };
 
 // ============================================================================
@@ -82,9 +83,14 @@ fn arb_ctype() -> impl Strategy<Value = CType> {
     ]
 }
 
-fn arb_valid_field_name() -> impl Strategy<Value = String> {
-    // Valid field names: alphanumeric starting with letter or underscore
+fn arb_field_name() -> impl Strategy<Value = String> {
     "[_a-zA-Z][_a-zA-Z0-9]{0,30}"
+}
+
+fn arb_fresh_field_name() -> impl Strategy<Value = String> {
+    arb_field_name().prop_filter("fresh user field", |name| {
+        !matches!(name.as_str(), "_docID" | IMMUTABLE_LINK_NAME)
+    })
 }
 
 /// A relation field name. `doc` is excluded: its `_docID` would collide with the
@@ -95,6 +101,13 @@ fn relation_field_name() -> impl Strategy<Value = String> {
 
 fn arb_valid_collection_name() -> impl Strategy<Value = String> {
     "[A-Z][a-zA-Z0-9]{1,30}"
+}
+
+fn arb_distinct_collection_names() -> impl Strategy<Value = (String, String)> {
+    (arb_valid_collection_name(), arb_valid_collection_name())
+        .prop_filter("distinct lowercase collection keys", |(first, second)| {
+            !first.eq_ignore_ascii_case(second)
+        })
 }
 
 // ============================================================================
@@ -220,24 +233,27 @@ proptest! {
     #[test]
     fn valid_collections_pass_validation(
         name in arb_valid_collection_name(),
-        field_name in arb_valid_field_name(),
+        field_name in arb_fresh_field_name(),
     ) {
+        prop_assert_ne!(field_name.as_str(), "_docID");
+        prop_assert_ne!(field_name.as_str(), IMMUTABLE_LINK_NAME);
+
         let coll = CollectionBuilder::new(&name, format!("coll-{}", name.to_lowercase()))
             .scalar("1", "_docID", FieldKind::doc_id())
-            .scalar("2", &field_name, FieldKind::string())
+            .scalar("2", field_name, FieldKind::string())
             .build();
 
         let mut collections = RapidHashMap::new();
-        collections.insert(name.clone(), coll);
+        collections.insert(name, coll);
         let result = validate_schema(&collections);
-        prop_assert!(result.is_ok());
+        prop_assert!(result.is_ok(), "Valid collection should pass: {:?}", result.err());
     }
 
     /// Property: Collections with duplicate field names fail validation
     #[test]
     fn duplicate_field_names_fail(
         name in arb_valid_collection_name(),
-        field_name in arb_valid_field_name(),
+        field_name in arb_field_name(),
     ) {
         let coll = CollectionBuilder::new(&name, format!("coll-{}", name.to_lowercase()))
             .scalar("1", "_docID", FieldKind::doc_id())
@@ -245,7 +261,11 @@ proptest! {
             .scalar("3", &field_name, FieldKind::int()) // Duplicate!
             .build();
 
-        prop_assert!(coll.validate().is_err());
+        let result = coll.validate();
+        prop_assert!(
+            matches!(&result, Err(SchemaError::DuplicateFieldName(actual)) if actual == &field_name),
+            "Expected duplicate field name: {:?}", result
+        );
     }
 
     /// Property: Counter fields must have numeric types
@@ -579,43 +599,58 @@ proptest! {
 // Primary Validation Property Tests
 // ============================================================================
 
+fn two_sided_relation(
+    (first, second): (String, String),
+    relation_name: &str,
+    [first_primary, second_primary]: [bool; 2],
+) -> RapidHashMap<String, CollectionVersion> {
+    let first_key = first.to_ascii_lowercase();
+    let second_key = second.to_ascii_lowercase();
+    let side = |name: String, key: &str, target: &str, primary: bool| {
+        let field = FieldDescription::new(
+            "1",
+            "rel",
+            FieldKind::relation(target, false),
+            CType::LwwRegister,
+        )
+        .with_relation_name(relation_name);
+        CollectionBuilder::new(name, key)
+            .scalar("0", "_docID", FieldKind::doc_id())
+            .field(if primary { field.as_primary() } else { field })
+            .build()
+    };
+
+    let first = side(first, &first_key, &second_key, first_primary);
+    let second = side(second, &second_key, &first_key, second_primary);
+    let mut collections = RapidHashMap::new();
+    collections.insert(first_key, first);
+    collections.insert(second_key, second);
+    collections
+}
+
+fn primary_count(collections: &RapidHashMap<String, CollectionVersion>) -> usize {
+    collections
+        .values()
+        .flat_map(CollectionVersion::relation_fields)
+        .filter(|field| field.is_primary)
+        .count()
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 
     /// Property: Exactly one primary in two-sided relation passes validation
     #[test]
     fn one_primary_valid(
-        col1_name in arb_valid_collection_name(),
-        col2_name in arb_valid_collection_name(),
+        names in arb_distinct_collection_names(),
         relation_name in "[a-z_]{3,20}",
         primary_on_first in any::<bool>(),
     ) {
-        // Ensure different names
-        prop_assume!(col1_name != col2_name);
-
-        let mut field1 = FieldDescription::new("1", "rel", FieldKind::relation(col2_name.to_lowercase(), false), schema::CType::LwwRegister)
-            .with_relation_name(&relation_name);
-        let mut field2 = FieldDescription::new("1", "rel", FieldKind::relation(col1_name.to_lowercase(), false), schema::CType::LwwRegister)
-            .with_relation_name(&relation_name);
-
-        if primary_on_first {
-            field1 = field1.as_primary();
-        } else {
-            field2 = field2.as_primary();
-        }
-
-        let coll1 = CollectionVersion::new(&col1_name, "v1", "coll-1", vec![
-            FieldDescription::new("0", "_docID", FieldKind::doc_id(), schema::CType::LwwRegister),
-            field1,
-        ]);
-        let coll2 = CollectionVersion::new(&col2_name, "v1", "coll-2", vec![
-            FieldDescription::new("0", "_docID", FieldKind::doc_id(), schema::CType::LwwRegister),
-            field2,
-        ]);
-
-        let mut collections = RapidHashMap::new();
-        collections.insert(col1_name.to_lowercase(), coll1);
-        collections.insert(col2_name.to_lowercase(), coll2);
+        let collections = two_sided_relation(
+            names, &relation_name, [primary_on_first, !primary_on_first],
+        );
+        prop_assert_eq!(collections.len(), 2);
+        prop_assert_eq!(primary_count(&collections), 1);
 
         let result = validate_schema(&collections);
         prop_assert!(result.is_ok(), "One primary should pass: {:?}", result.err());
@@ -624,34 +659,18 @@ proptest! {
     /// Property: Both sides primary in two-sided relation fails validation
     #[test]
     fn both_primary_invalid(
-        col1_name in arb_valid_collection_name(),
-        col2_name in arb_valid_collection_name(),
+        names in arb_distinct_collection_names(),
         relation_name in "[a-z_]{3,20}",
     ) {
-        // Ensure different names
-        prop_assume!(col1_name != col2_name);
-
-        let field1 = FieldDescription::new("1", "rel", FieldKind::relation(col2_name.to_lowercase(), false), schema::CType::LwwRegister)
-            .with_relation_name(&relation_name)
-            .as_primary();
-        let field2 = FieldDescription::new("1", "rel", FieldKind::relation(col1_name.to_lowercase(), false), schema::CType::LwwRegister)
-            .with_relation_name(&relation_name)
-            .as_primary(); // BOTH primary!
-
-        let coll1 = CollectionVersion::new(&col1_name, "v1", "coll-1", vec![
-            FieldDescription::new("0", "_docID", FieldKind::doc_id(), schema::CType::LwwRegister),
-            field1,
-        ]);
-        let coll2 = CollectionVersion::new(&col2_name, "v1", "coll-2", vec![
-            FieldDescription::new("0", "_docID", FieldKind::doc_id(), schema::CType::LwwRegister),
-            field2,
-        ]);
-
-        let mut collections = RapidHashMap::new();
-        collections.insert(col1_name.to_lowercase(), coll1);
-        collections.insert(col2_name.to_lowercase(), coll2);
+        let collections = two_sided_relation(names, &relation_name, [true, true]);
+        prop_assert_eq!(collections.len(), 2);
+        prop_assert_eq!(primary_count(&collections), 2);
 
         let result = validate_schema(&collections);
-        prop_assert!(result.is_err(), "Both primary should fail");
+        prop_assert!(
+            matches!(&result, Err(SchemaError::RelationPrimaryConflict { relation_name: actual })
+                if actual == &relation_name),
+            "Expected a primary conflict for {}: {:?}", relation_name, result
+        );
     }
 }
