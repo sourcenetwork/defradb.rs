@@ -250,6 +250,16 @@ and the deleted document still has only the create and delete commits.
 
 An unknown mutation field fails with `Cannot query field "dostuff_User" on type "Mutation".`; `delete_User` without a selection set fails with `Field "delete_User" of type "[User]" must have a sub selection.`; an empty selection set fails with a `Syntax Error GraphQL` error.
 
+# `defra.mutation.relation.update_alias`: A malformed author ID leaves the book linked to its author
+
+- **Parents:** ["go.mutation.relation"]
+- **Scenarios:** ["mutation::update::field_kinds::one_to_many::graphql_alias::an_invalid_graphql_author_update_preserves_the_existing_relation"]
+
+A GraphQL `update_Book` that supplies a malformed document ID in `input.author`
+returns the invalid-ID error. Both `_authorID` and `author` still point to the
+original author. Supplying a valid ID through the same field changes both on
+the same book.
+
 # `go.mutation.relation.one_to_many_link`: Linking a one-to-many from the many side
 
 - **Parents:** ["go.mutation.relation"]
