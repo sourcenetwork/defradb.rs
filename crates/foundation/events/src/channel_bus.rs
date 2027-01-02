@@ -1,7 +1,7 @@
 //! Channel-based event bus implementation.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use async_channel::{Sender, TrySendError};
@@ -11,7 +11,9 @@ use rapidhash::{HashMapExt, RapidHashMap, RapidHashSet};
 use crate::bus::Bus;
 use crate::document_changes::{ChangePublisher, DocumentChangeSubscription};
 use crate::event::{EventName, Message};
-use crate::subscription::{Registration, Subscription, SubscriptionReceiver, Unregister};
+use crate::subscription::{
+    LossCounter, Registration, Subscription, SubscriptionReceiver, Unregister,
+};
 
 /// Configuration for the channel-based event bus.
 #[derive(Debug, Clone)]
@@ -53,9 +55,9 @@ impl ChannelBusConfig {
 
 /// Why a subscriber did not take a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NotTaken {
+pub(crate) enum NotTaken {
     /// Below no bound: the subscriber's queue is at `event_buffer_size`.
-    Full,
+    Full(u64),
     /// The subscriber's channel closed.
     Closed,
 }
@@ -68,12 +70,11 @@ struct Subscriber {
     /// is the same as a bounded channel's, but only the queued messages hold
     /// memory.
     queue: Sender<Message>,
-    queued: Arc<AtomicUsize>,
     /// Events this subscriber is interested in.
     events: Vec<EventName>,
     /// Shared count of messages dropped due to buffer overflow.
     /// Used to signal clients that they may need to resync.
-    dropped_count: Arc<AtomicU64>,
+    dropped_count: Arc<LossCounter>,
     close_on_overflow: bool,
 }
 
@@ -90,34 +91,22 @@ impl Subscriber {
         if self.queue.is_closed() {
             return Err(NotTaken::Closed);
         }
-        if self
-            .queued
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |queued| {
-                (queued < capacity).then_some(queued + 1)
-            })
-            .is_err()
-        {
-            return Err(NotTaken::Full);
+        if let Err(reason) = self.dropped_count.reserve(capacity) {
+            if self.close_on_overflow && matches!(reason, NotTaken::Full(_)) {
+                self.close();
+            }
+            return Err(reason);
         }
         if let Err(TrySendError::Closed(_)) = self.queue.try_send(msg) {
-            // The receiver is gone: the slot reserved above will never be
-            // released by a take.
-            let _ = self
-                .queued
-                .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
-                    queued.checked_sub(1)
-                });
+            self.dropped_count.release();
             return Err(NotTaken::Closed);
         }
         Ok(())
     }
 
-    fn record_overflow(&self) -> u64 {
-        let previous = self.dropped_count.fetch_add(1, Ordering::Relaxed);
-        if self.close_on_overflow {
-            self.queue.close();
-        }
-        previous
+    fn close(&self) {
+        self.dropped_count.close();
+        self.queue.close();
     }
 }
 
@@ -170,6 +159,12 @@ impl ChannelBus {
 impl Default for ChannelBus {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for ChannelBus {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -229,10 +224,12 @@ impl Bus for ChannelBus {
         }
         // Same reasoning as `unsubscribe`: close every channel explicitly
         // before dropping the maps that held them.
-        let old_subscribers = self.subscribers.swap(RapidHashMap::new());
-        for subscriber in old_subscribers.values() {
-            subscriber.queue.close();
-        }
+        self.subscribers.rcu(|old| {
+            for subscriber in old.values() {
+                subscriber.close();
+            }
+            RapidHashMap::new()
+        });
         let old_observers = self.document_observers.swap(RapidHashMap::new());
         for observer in old_observers.values() {
             observer.close();
@@ -338,9 +335,8 @@ impl ChannelBus {
 
             match subscriber.try_send(msg.clone(), self.config.event_buffer_size) {
                 Ok(()) => delivered += 1,
-                Err(NotTaken::Full) => {
+                Err(NotTaken::Full(prev_dropped)) => {
                     // Buffer full - track dropped count for resync signaling
-                    let prev_dropped = subscriber.record_overflow();
                     tracing::warn!(
                         sub_id = *id,
                         event = %msg.name,
@@ -369,7 +365,9 @@ impl ChannelBus {
             self.subscribers.rcu(|old| {
                 let mut m = old.clone();
                 for id in &dead_subs {
-                    m.remove(id);
+                    if let Some(subscriber) = m.remove(id) {
+                        subscriber.close();
+                    }
                 }
                 m
             });
@@ -409,12 +407,10 @@ impl ChannelBus {
         let (tx, rx) = async_channel::unbounded();
 
         // Create shared dropped counter for both Subscriber and Subscription
-        let dropped_count = Arc::new(AtomicU64::new(0));
-        let queued = Arc::new(AtomicUsize::new(0));
+        let dropped_count = Arc::new(LossCounter::default());
 
         let subscriber = Subscriber {
             queue: tx,
-            queued: queued.clone(),
             events: events.to_vec(),
             dropped_count: dropped_count.clone(),
             close_on_overflow,
@@ -449,7 +445,8 @@ impl ChannelBus {
         let table: Weak<dyn Unregister> = table;
         Subscription::with_dropped_counter(
             id,
-            SubscriptionReceiver::new(rx, queued).registered(Registration::new(id, table)),
+            SubscriptionReceiver::new(rx, dropped_count.clone())
+                .registered(Registration::new(id, table)),
             dropped_count,
         )
     }
@@ -465,7 +462,7 @@ impl Unregister for Atom<RapidHashMap<u64, Subscriber>> {
         self.rcu(|old| {
             let mut m = old.clone();
             if let Some(subscriber) = m.remove(&id) {
-                subscriber.queue.close();
+                subscriber.close();
             }
             m
         });
