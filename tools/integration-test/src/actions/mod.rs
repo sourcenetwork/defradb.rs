@@ -1,4 +1,5 @@
 mod backup;
+mod blob_upload;
 mod block;
 mod collection;
 mod compiled_queries;
@@ -33,6 +34,7 @@ mod view_sync;
 mod wait;
 
 pub use backup::*;
+pub use blob_upload::*;
 pub use block::*;
 pub use collection::*;
 pub use compiled_queries::{CompiledQueryFiles, CompiledQueryReport};
@@ -237,6 +239,7 @@ client_actions! {
         WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        BlobUpload,
         CreateStoreBackup,
         ListStoreBackups,
         PurgeStoreBackups,

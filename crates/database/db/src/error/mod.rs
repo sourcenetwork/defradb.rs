@@ -347,6 +347,9 @@ pub enum Error {
     Query(#[from] query::error::QueryError),
 
     #[error(transparent)]
+    BlobUpload(#[from] crate::write::blob_upload::BlobUploadError),
+
+    #[error(transparent)]
     Transaction(query::QueryError),
 
     #[error("transaction not found: {0}")]

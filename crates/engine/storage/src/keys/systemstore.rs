@@ -833,6 +833,20 @@ impl Key for PieceOwnerKey {
     }
 }
 
+/// BlobUploadKey: Records that an identity uploaded the bytes of a Blob value.
+/// Only that identity may name the value in a write.
+///
+/// Structure: `/blob/upload/[ValueHashCID]/[Uploader]`  →  the list root's CID bytes
+/// Example: /blob/upload/bafkrea4.../did:key:z6Mk
+pub struct BlobUploadKey;
+
+impl BlobUploadKey {
+    /// The key recording that `uploader` uploaded the value with hash `hash`.
+    pub fn bytes_for(hash: &str, uploader: &str) -> Vec<u8> {
+        format!("/blob/upload/{hash}/{uploader}").into_bytes()
+    }
+}
+
 /// Last collection ID issued by the legacy counter. Rust wrote big-endian
 /// u32; initialization also accepts a big-endian u64 that fits in a short ID.
 /// Read only to initialize the engine's collection root allocator.
@@ -1092,6 +1106,14 @@ mod tests {
         assert_eq!(
             PieceHeldKey::piece("bafyx", "bae-x", "bafk-piece"),
             b"/blob/part/bafyx/bae-x/bafk-piece"
+        );
+    }
+
+    #[test]
+    fn test_blob_upload_key() {
+        assert_eq!(
+            BlobUploadKey::bytes_for("bafyx", "did:key:z6Mk"),
+            b"/blob/upload/bafyx/did:key:z6Mk"
         );
     }
 

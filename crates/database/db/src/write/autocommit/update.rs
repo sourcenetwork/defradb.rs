@@ -155,6 +155,14 @@ impl AutoCommitMutator {
                 .await?;
         let canonical_doc_id = canonical.to_string();
         doc.set_id(canonical);
+        crate::write::blob_claim::claim_blobs(
+            &self.db,
+            &collection,
+            &mut doc,
+            context,
+            Some(&modified_fields),
+        )
+        .await?;
         let sealed = crate::write::blob_cut::sealed_on_stored_update(
             &self.db,
             &collection,

@@ -9,7 +9,7 @@
 use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
 use document::{Document, NormalValue};
-use pieces::{PieceSizes, PieceWriter};
+use pieces::PieceSizes;
 use query::fetcher::{BlobHeld, BlobSource};
 use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
 use rapidhash::RapidHashSet;
@@ -18,6 +18,7 @@ use schema::PieceSettings;
 use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
+use crate::write::blob_writer::BlobWriter;
 
 /// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
 /// for. Such a write is kept although the value is equal.
@@ -124,6 +125,27 @@ impl SealSlot<'_> {
 /// value writes nothing the second time. Callers run it before the transaction
 /// where they can; a batch cuts inside its attempt, and a retry cuts again.
 pub(crate) async fn cut_blobs(
+    db: &DB,
+    collection: &Collection,
+    doc: &mut Document,
+    sealed: &RapidHashSet<String>,
+    seals: Seals<'_>,
+    systemstore: Option<&datastore::NamespaceView>,
+) -> query::error::Result<()> {
+    if !has_blobs(collection) {
+        return Ok(());
+    }
+    Box::pin(cut_fields(db, collection, doc, sealed, seals, systemstore)).await
+}
+
+/// Every write passes the cut and the claim, so a collection without a Blob
+/// skips them and their state lives on the heap, not in each write's.
+pub(crate) fn has_blobs(collection: &Collection) -> bool {
+    let fields = &collection.schema().fields;
+    fields.iter().any(|field| field.kind.is_blob())
+}
+
+async fn cut_fields(
     db: &DB,
     collection: &Collection,
     doc: &mut Document,
@@ -313,7 +335,8 @@ fn cut_or_large(
         .collect()
 }
 
-/// The Blob fields of `doc` holding inline bytes over the inline limit.
+/// The Blob fields of `doc` holding inline bytes over the inline limit, or
+/// pieces already cut: a claimed upload arrives as pieces.
 fn large_blobs(collection: &Collection, doc: &Document) -> Vec<String> {
     collection
         .schema()
@@ -321,8 +344,9 @@ fn large_blobs(collection: &Collection, doc: &Document) -> Vec<String> {
         .iter()
         .filter(|field| field.kind.is_blob())
         .filter(|field| {
-            matches!(doc.get(&field.name), Some(NormalValue::Blob(blob))
-                if blob.inline_bytes().is_some_and(|bytes| !pieces::is_inline(bytes.len() as u64)))
+            matches!(doc.get(&field.name), Some(NormalValue::Blob(blob)) if
+                blob.inline_bytes().is_some_and(|bytes| !pieces::is_inline(bytes.len() as u64))
+                    || matches!(blob.body(), BlobBody::Pieces(_)))
         })
         .map(|field| field.name.clone())
         .collect()
@@ -363,14 +387,14 @@ pub(crate) async fn sealed_on_update(
         .write_preparation()
         .map(|prepared| prepared.written_fields.clone())
         .unwrap_or_default();
-    let (_, written) = crate::block::builder::doc_scope_fields(
+    let (_, written) = Box::pin(crate::block::builder::doc_scope_fields(
         blockstore,
         headstore,
         identity,
         &large,
         context.encryption(),
         &pending,
-    )
+    ))
     .await
     .map_err(query::error::QueryError::execution)?;
     Ok(written
@@ -459,25 +483,22 @@ async fn cut(
     settings: Option<&PieceSettings>,
     bytes: &[u8],
 ) -> query::error::Result<pieces::ListRoot> {
-    let sizes = sizes(settings)?;
     let mut writer =
-        PieceWriter::with_sizes(sizes, Vec::new()).map_err(query::error::QueryError::BlobCut)?;
-    writer
-        .write(bytes)
-        .map_err(query::error::QueryError::BlobCut)?;
-    let (_, _, list, pieces) = writer
-        .finish_with_sink()
-        .map_err(query::error::QueryError::BlobCut)?;
-    let root = db
-        .piece_store()
-        .put_cut(&pieces, &list)
-        .await
-        .map_err(|error| crate::error::storage_query_error(error.into(), "write blob pieces"))?;
-    Ok(root)
+        BlobWriter::in_memory(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
+    writer.write(bytes).await.map_err(cut_error)?;
+    Ok(writer.finish().await.map_err(cut_error)?.root)
+}
+
+/// The cutter error is already a query error; a store error takes the put's context.
+pub(crate) fn cut_error(error: crate::error::Error) -> query::error::QueryError {
+    match error {
+        crate::error::Error::Query(error) => error,
+        error => crate::error::storage_query_error(error, "write blob piece"),
+    }
 }
 
 /// The cutter sizes a field's `@pieces` settings state, in bytes.
-fn sizes(settings: Option<&PieceSettings>) -> query::error::Result<PieceSizes> {
+pub(crate) fn sizes(settings: Option<&PieceSettings>) -> query::error::Result<PieceSizes> {
     let Some(settings) = settings else {
         return Ok(PieceSizes::DEFAULT);
     };

@@ -15,8 +15,11 @@
 \* once for every piece although they fit together (FewCommits).
 \*
 \* Code it models: crates/engine/storage/src/stores/piece_store.rs
-\* PieceStore::put_cut (the batches and the list in the last one), PutCut (one
-\* commit); crates/database/db/src/write/blob_cut.rs cut (the caller).
+\* PieceStore::write_cut (the batches and the list in the last one), PutCut (one
+\* commit); crates/database/db/src/write/blob_writer.rs BlobWriter::store_closed
+\* (batches written before the list is known) and BlobWriter::end (the list and
+\* the last pieces). An upload in parts stores what closed after every part, so
+\* it makes more commits than FewCommits allows, and holds less in memory.
 EXTENDS Naturals
 
 \* The guards. Each RED configuration turns one off.

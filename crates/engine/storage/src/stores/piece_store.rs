@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use defra_core::{KeyId, PieceKey, SealRef};
-use pieces::{ListRoot, Piece, PieceHash, PieceList};
+use pieces::{ListRoot, Piece, PieceHash, PieceList, ValueId};
 use rapidhash::RapidHashSet;
 use thiserror::Error;
 
@@ -22,7 +22,7 @@ use crate::corekv::{
     RetryTxn, Store, Txn,
 };
 use crate::dyn_store::DynStore;
-use crate::keys::PieceHeldKey;
+use crate::keys::{BlobUploadKey, PieceHeldKey};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, decode_whole, encode_whole, place, LayoutError, Placement, CAP,
@@ -31,7 +31,7 @@ use crate::stores::piece_layout::{
 
 /// The most bytes of pieces and list one commit carries, or one larger piece
 /// or list alone. A small device cannot hold a whole value in a transaction.
-const COMMIT_BYTES: usize = 1024 * 1024;
+pub const COMMIT_BYTES: usize = 1024 * 1024;
 
 /// What a piece read or write is refused for.
 #[derive(Debug, Error)]
@@ -215,7 +215,32 @@ impl PieceStore {
 
     /// Stores a value's `pieces` and the `list` that names them, sharing commits.
     pub async fn put_cut(&self, pieces: &[Piece], list: &PieceList) -> crate::Result<ListRoot> {
-        let root = list.root();
+        self.write_cut(pieces, Some(PutList::new(list, None)))
+            .await?;
+        Ok(list.root())
+    }
+
+    /// [`Self::put_cut`] for a value `uploader` sent, recorded so that writer may name it.
+    pub async fn put_cut_uploaded(
+        &self,
+        uploader: &str,
+        id: ValueId,
+        pieces: &[Piece],
+        list: &PieceList,
+    ) -> crate::Result<ListRoot> {
+        let record = held_key(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
+        let record = Some((record, list.root_cid().to_bytes()));
+        self.write_cut(pieces, Some(PutList::new(list, record)))
+            .await?;
+        Ok(list.root())
+    }
+
+    /// Stores `pieces` of a value whose list is not known yet, sharing commits.
+    pub async fn put_pieces(&self, pieces: &[Piece]) -> crate::Result<()> {
+        self.write_cut(pieces, None).await
+    }
+
+    async fn write_cut(&self, pieces: &[Piece], list: Option<PutList>) -> crate::Result<()> {
         let mut cut = PutCut::default();
         let mut held = 0;
         for piece in pieces {
@@ -229,13 +254,15 @@ impl PieceStore {
             cut.pieces.push(PutPiece::new(&piece.hash(), bytes, None));
         }
         // The list goes last: a stored list never names a piece that is not stored.
-        let list = PutList::new(list, None);
-        if held > 0 && held + list.bytes.len() > COMMIT_BYTES {
+        let list_len = list.as_ref().map_or(0, |list| list.bytes.len());
+        if held > 0 && held + list_len > COMMIT_BYTES {
             self.commit(std::mem::take(&mut cut)).await?;
         }
-        cut.list = Some(list);
-        self.commit(cut).await?;
-        Ok(root)
+        cut.list = list;
+        if !cut.pieces.is_empty() || cut.list.is_some() {
+            self.commit(cut).await?;
+        }
+        Ok(())
     }
 
     async fn commit(&self, cut: PutCut) -> PieceResult<()> {
@@ -256,13 +283,13 @@ impl PieceStore {
     /// [`Self::put_list`] for a list fetched for `doc_id`, recorded as that document's.
     pub async fn put_list_for(&self, doc_id: &str, list: &PieceList) -> crate::Result<ListRoot> {
         let record = held_key(PieceHeldKey::list(&list.root_cid().to_string(), doc_id));
-        self.write_list(list, Some(record)).await
+        self.write_list(list, Some((record, Vec::new()))).await
     }
 
     async fn write_list(
         &self,
         list: &PieceList,
-        record: Option<Vec<u8>>,
+        record: Option<(Vec<u8>, Vec<u8>)>,
     ) -> crate::Result<ListRoot> {
         let root = list.root();
         let attempt = Box::new(PutList::new(list, record));
@@ -643,12 +670,13 @@ impl RetryAttemptFn for PutCut {
 struct PutList {
     key: Vec<u8>,
     bytes: Vec<u8>,
-    /// The raw key recording the list as fetched for a document, if any.
-    record: Option<Vec<u8>>,
+    /// The raw key and the value recording the list as fetched for a document or
+    /// uploaded by an identity, if any.
+    record: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl PutList {
-    fn new(list: &PieceList, record: Option<Vec<u8>>) -> Self {
+    fn new(list: &PieceList, record: Option<(Vec<u8>, Vec<u8>)>) -> Self {
         Self {
             key: list_key(&list.root_cid().to_bytes()),
             bytes: list.encode(),
@@ -663,8 +691,8 @@ impl RetryAttemptFn for PutList {
             if !txn.has(&self.key).await? {
                 txn.set(&self.key, &self.bytes).await?;
             }
-            if let Some(record) = &self.record {
-                txn.set(record, &[]).await?;
+            if let Some((key, value)) = &self.record {
+                txn.set(key, value).await?;
             }
             Ok(Box::new(()) as RetryAttemptValue)
         })

@@ -5,6 +5,7 @@
 mod common;
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use common::{noise, prose, sizes, Stream};
@@ -240,4 +241,32 @@ fn the_writer_records_the_spec_it_cut_with() {
             .expect("a list of one cut")
             .root()
     );
+}
+
+#[test]
+fn pieces_taken_from_the_sink_as_they_close_are_the_whole_value() {
+    let bytes = noise(1024 * 1024);
+    let sizes = sizes();
+    let mut writer =
+        PieceWriter::with_sizes(sizes, VecDeque::new()).expect("sizes this build cuts at");
+    let mut taken: Vec<Piece> = Vec::new();
+    for slice in bytes.chunks(10_000) {
+        writer.write(slice).expect("a sink that never fails");
+        taken.extend(writer.sink_mut().drain(..));
+    }
+    let (id, root, list, mut left) = writer.finish_with_sink().expect("a sink that never fails");
+    taken.extend(left.drain(..));
+    let joined: Vec<u8> = taken
+        .iter()
+        .flat_map(|piece| piece.bytes())
+        .copied()
+        .collect();
+    assert_eq!(joined, bytes);
+
+    let mut whole = PieceWriter::with_sizes(sizes, Vec::new()).expect("sizes this build cuts at");
+    whole.write(&bytes).expect("a sink that never fails");
+    let (whole_id, whole_root, whole_list) = whole.finish().expect("a sink that never fails");
+    assert_eq!(id, whole_id);
+    assert_eq!(root, whole_root);
+    assert_eq!(list, whole_list);
 }

@@ -20,6 +20,7 @@ mod pieces;
 mod read;
 mod related;
 mod support;
+mod upload;
 mod value;
 mod version;
 mod view;

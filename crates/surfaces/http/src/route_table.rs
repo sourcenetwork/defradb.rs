@@ -198,6 +198,11 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/storage/backups", POST, Dynamic),
     row("/api/v0/storage/backups", GET, Dynamic),
     row("/api/v0/storage/backups/purge", POST, Dynamic),
+    row("/api/v0/blobs", POST, Dynamic),
+    row("/api/v0/blobs/{upload}", PATCH, Dynamic),
+    row("/api/v0/blobs/{upload}", GET, Dynamic),
+    row("/api/v0/blobs/{upload}", DELETE, Dynamic),
+    row("/api/v0/blobs/{upload}/commit", POST, Dynamic),
     row("/api/v0/node/options", GET, Dynamic),
     row("/api/v0/node/identity", GET, Dynamic),
 ];

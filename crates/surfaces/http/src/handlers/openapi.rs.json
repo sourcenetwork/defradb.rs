@@ -1620,6 +1620,162 @@
         "x-defra-permission": "exempt"
       }
     },
+    "/blobs": {
+      "post": {
+        "description": "Begin an upload of a Blob value: {\"collection\", \"field\", \"size\"} answers 201 with the upload's id and received: 0. Needs update-document. Every refusal comes before any byte is sent.",
+        "operationId": "post_blobs",
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "blobs"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/blobs/{upload}": {
+      "delete": {
+        "description": "Send a part of an upload (PATCH, with Content-Range: bytes <first>-<last>/*, its bytes as the body), how far the upload got (GET), or forget the upload (DELETE, 204). A part must start where the upload is; the bytes that came in order stay when a body does not match its range.",
+        "operationId": "delete_blobs_upload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "blobs"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "get": {
+        "description": "Send a part of an upload (PATCH, with Content-Range: bytes <first>-<last>/*, its bytes as the body), how far the upload got (GET), or forget the upload (DELETE, 204). A part must start where the upload is; the bytes that came in order stay when a body does not match its range.",
+        "operationId": "get_blobs_upload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "blobs"
+        ],
+        "x-defra-permission": "dynamic"
+      },
+      "patch": {
+        "description": "Send a part of an upload (PATCH, with Content-Range: bytes <first>-<last>/*, its bytes as the body), how far the upload got (GET), or forget the upload (DELETE, 204). A part must start where the upload is; the bytes that came in order stay when a body does not match its range.",
+        "operationId": "patch_blobs_upload",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "blobs"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
+    "/blobs/{upload}/commit": {
+      "post": {
+        "description": "End a complete upload and name the value it wrote ({\"hash\", \"size\"}). A commit before the last byte answers 400; a second commit answers 409.",
+        "operationId": "post_blobs_upload_commit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The operation's result. No response schema is derived yet (#3263)."
+          },
+          "default": {
+            "$ref": "#/components/responses/rust_error"
+          }
+        },
+        "security": [
+          {},
+          {
+            "bearerToken": []
+          }
+        ],
+        "tags": [
+          "blobs"
+        ],
+        "x-defra-permission": "dynamic"
+      }
+    },
     "/block/signed": {
       "get": {
         "description": "Served by this node. No description or request body is derived yet (#3263).",
@@ -4325,6 +4481,9 @@
     },
     {
       "name": "batch"
+    },
+    {
+      "name": "blobs"
     },
     {
       "name": "block"

@@ -126,9 +126,10 @@ pub fn json_to_normal_value_with_kind(
 /// Convert a mutation's JSON value for `field` of the collection named
 /// `owner`, with schema-aware type coercion.
 ///
-/// A Blob field is written as the base64 of its bytes or a `{hash, size, bytes}`
-/// map whose bytes match its identity; a value that carries no bytes, or that
-/// names bytes behind a pieces root, is refused with an error naming the field.
+/// A Blob field is written as the base64 of its bytes, a `{hash, size, bytes}`
+/// map whose bytes match its identity, or a `{hash, size}` map naming bytes
+/// uploaded to this node; a value that carries no bytes, or that names bytes
+/// behind a pieces or sealed root, is refused with an error naming the field.
 pub fn json_to_normal_value_for_field(
     value: &JsonValue,
     owner: &str,
@@ -155,13 +156,19 @@ pub fn json_to_normal_value_for_field(
     )
 }
 
-/// The value a Blob write names: the base64 of its bytes, or the
-/// `{hash, size, bytes}` map. A map without bytes, or naming a pieces root,
-/// carries no bytes this node checked, so it names no accepted write value.
+/// The value a Blob write names: the base64 of its bytes, the
+/// `{hash, size, bytes}` map, or the `{hash, size}` map claiming uploaded
+/// bytes. A map naming a pieces or sealed root carries no bytes this node
+/// checked, so it names no accepted write value.
 fn blob_to_normal_value(value: &JsonValue, kind: &ScalarKind) -> Option<document::NormalValue> {
     let parsed = document::encoding::json_to_normal_value_for_kind(value, kind)?;
     match &parsed {
-        document::NormalValue::Blob(blob) if blob.inline_bytes().is_some() => Some(parsed),
+        document::NormalValue::Blob(blob)
+            if blob.inline_bytes().is_some()
+                || matches!(blob.body(), defra_core::BlobBody::Identity) =>
+        {
+            Some(parsed)
+        }
         _ => None,
     }
 }

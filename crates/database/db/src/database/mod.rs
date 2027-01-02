@@ -429,6 +429,9 @@ pub struct DB {
     store: Arc<DynStore>,
     /// Pieces and lists, over the same store.
     piece_store: storage::stores::piece_store::PieceStore,
+    /// Blob values arriving in parts. Boxed: a node build copies this struct on
+    /// a deep stack, and the map inside pads its fields to cache lines.
+    blob_uploads: Box<crate::write::blob_upload::BlobUploads>,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
@@ -727,6 +730,7 @@ impl DB {
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
             piece_store,
+            blob_uploads: Default::default(),
             vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
@@ -1578,6 +1582,11 @@ impl DB {
     /// Get a reference to the store pieces and piece lists are written to.
     pub fn piece_store(&self) -> &storage::stores::piece_store::PieceStore {
         &self.piece_store
+    }
+
+    /// The uploads of Blob values that are open.
+    pub fn blob_uploads(&self) -> &crate::write::blob_upload::BlobUploads {
+        &self.blob_uploads
     }
 
     /// Runtime identity and notifications shared by this database's transports.

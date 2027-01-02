@@ -1,6 +1,9 @@
 //! The write path: the mutators that produce document deltas.
 pub mod autocommit;
+pub(crate) mod blob_claim;
 pub(crate) mod blob_cut;
+pub mod blob_upload;
+pub mod blob_writer;
 pub(crate) mod create;
 pub(crate) mod dagless;
 pub mod doc;

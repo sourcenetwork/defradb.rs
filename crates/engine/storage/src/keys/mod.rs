@@ -78,10 +78,10 @@ pub use peerstore::{
     ReplicatorRetryIDKey,
 };
 pub use systemstore::{
-    CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey, CollectionVersionKey,
-    FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey, P2PCollectionKey, P2PDocumentKey,
-    P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey, PieceHeldKey, PieceOwnerKey,
-    StoredCrdtTypeKey, ViewAcpRegistrationKey,
+    BlobUploadKey, CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey,
+    CollectionVersionKey, FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey,
+    P2PCollectionKey, P2PDocumentKey, P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey,
+    PieceHeldKey, PieceOwnerKey, StoredCrdtTypeKey, ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
 pub use view::{

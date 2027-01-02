@@ -569,6 +569,20 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         | DbError::UnsafePolicyTransition(_) => HttpError::UnprocessableEntity(message),
         DbError::DatabaseClosed | DbError::NetworkNotSet => HttpError::ServiceUnavailable(message),
         DbError::Query(source) => http_error_from_query_error(source),
+        DbError::BlobUpload(error) => match error {
+            db::write::blob_upload::BlobUploadError::NotFound(_) => HttpError::NotFound(message),
+            db::write::blob_upload::BlobUploadError::Committed(_)
+            | db::write::blob_upload::BlobUploadError::WrongStart { .. }
+            | db::write::blob_upload::BlobUploadError::Busy(_) => HttpError::Conflict(message),
+            db::write::blob_upload::BlobUploadError::TooMany(_) => {
+                HttpError::ServiceUnavailable(message)
+            }
+            db::write::blob_upload::BlobUploadError::OverSize { .. }
+            | db::write::blob_upload::BlobUploadError::Incomplete { .. }
+            | db::write::blob_upload::BlobUploadError::NotBlob { .. } => {
+                HttpError::BadRequest(message)
+            }
+        },
         DbError::Other(message) | DbError::Acp(message) | DbError::Lens(message) => {
             http_error_from_backend_message(message.clone())
         }
@@ -1627,5 +1641,67 @@ mod query_boundary_tests {
             let owned = axum::body::to_bytes(owned.into_body(), 4096).await.unwrap();
             assert_eq!(owned, direct);
         }
+    }
+
+    /// Every `BlobUploadError` answers its own status, with the variant's own
+    /// text as the body's `error` (`defra.blob.upload.parts`).
+    #[test]
+    fn a_blob_upload_error_maps_to_its_status_and_text() {
+        use axum::response::IntoResponse;
+        use db::write::blob_upload::BlobUploadError;
+        let cases: [(BlobUploadError, StatusCode); 8] = [
+            (BlobUploadError::NotFound("u".into()), StatusCode::NOT_FOUND),
+            (BlobUploadError::Committed("u".into()), StatusCode::CONFLICT),
+            (
+                BlobUploadError::WrongStart {
+                    upload: "u".into(),
+                    received: 1,
+                    start: 0,
+                },
+                StatusCode::CONFLICT,
+            ),
+            (BlobUploadError::Busy("u".into()), StatusCode::CONFLICT),
+            (
+                BlobUploadError::OverSize {
+                    upload: "u".into(),
+                    received: 1,
+                    size: 0,
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                BlobUploadError::Incomplete {
+                    upload: "u".into(),
+                    received: 0,
+                    size: 1,
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                BlobUploadError::NotBlob {
+                    collection: "C".into(),
+                    field: "f".into(),
+                },
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                BlobUploadError::TooMany(256),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+        ];
+        workers::block_on(async {
+            for (variant, expected) in cases {
+                let text = variant.to_string();
+                let error = HttpError::from(DbError::BlobUpload(variant));
+                let response = error.into_response();
+                assert_eq!(response.status(), expected, "{text}");
+                let body = axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(body["error"], text);
+            }
+        })
+        .unwrap();
     }
 }

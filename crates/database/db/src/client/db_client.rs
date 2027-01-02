@@ -145,6 +145,67 @@ impl Client for DbClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    async fn begin_blob_upload(
+        &self,
+        context: &RequestContext,
+        collection: &str,
+        field: &str,
+        size: u64,
+    ) -> crate::Result<crate::write::blob_upload::UploadProgress> {
+        self.registry
+            .db()
+            .blob_uploads()
+            .begin(self.registry.db(), context, collection, field, size)
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn blob_upload_part(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+        start: u64,
+        len: u64,
+    ) -> crate::Result<super::BlobPart> {
+        let part = self
+            .registry
+            .db()
+            .blob_uploads()
+            .part(context, upload, start, len)?;
+        Ok(super::BlobPart::new(
+            self.registry.db().pool().cloned(),
+            part,
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn blob_upload_progress(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> crate::Result<crate::write::blob_upload::UploadProgress> {
+        self.registry.db().blob_uploads().progress(context, upload)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn commit_blob_upload(
+        &self,
+        context: &RequestContext,
+        upload: &str,
+    ) -> crate::Result<crate::write::blob_writer::WrittenBlob> {
+        self.registry
+            .db()
+            .blob_uploads()
+            .commit(context, upload)
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn abort_blob_upload(&self, context: &RequestContext, upload: &str) -> crate::Result<()> {
+        self.registry.db().blob_uploads().abort(context, upload)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     async fn create_store_backup(
         &self,
         context: &RequestContext,

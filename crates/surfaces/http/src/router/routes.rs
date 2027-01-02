@@ -56,6 +56,8 @@ pub fn create_router_with_state(state: AppState) -> Router {
 pub(crate) struct BodyLimits {
     pub schema: Option<usize>,
     pub backup_import: handlers::backup::ImportLimits,
+    /// How long a blob part may go without sending a frame.
+    pub blob_part_idle: Option<std::time::Duration>,
 }
 
 impl BodyLimits {
@@ -67,6 +69,7 @@ impl BodyLimits {
                 idle: None,
                 full_export: None,
             },
+            blob_part_idle: None,
         }
     }
 }
@@ -342,6 +345,19 @@ pub(crate) fn create_router_with_state_and_body_limits(
         .route(
             "/storage/backups/purge",
             post(handlers::storage_backups::purge),
+        )
+        // Blob upload routes (`defra.blob.upload`)
+        .route("/blobs", post(handlers::blob_uploads::begin))
+        .route(
+            "/blobs/{upload}",
+            patch(handlers::blob_uploads::upload_part)
+                .layer(Extension(limits.blob_part_idle))
+                .get(handlers::blob_uploads::progress)
+                .delete(handlers::blob_uploads::abort),
+        )
+        .route(
+            "/blobs/{upload}/commit",
+            post(handlers::blob_uploads::commit),
         )
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))

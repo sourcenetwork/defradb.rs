@@ -289,6 +289,9 @@ pub enum QueryError {
         version: Option<String>,
     },
 
+    #[error("value not held by this writer. Hash: {hash}")]
+    BlobNotHeld { hash: String },
+
     #[error("reading bytes from pieces failed. Field: {field}: {source}")]
     BlobPieceRead {
         field: String,
@@ -665,6 +668,7 @@ impl QueryError {
             | Self::CommitAccessCheckFailed(_)
             | Self::BlobBytesInPieces { .. }
             | Self::BlobNotLocal { .. }
+            | Self::BlobNotHeld { .. }
             | Self::BlobPieceRead { .. }
             | Self::BlobCut(_)
             | Self::AcpRegistrationCheckFailed { .. }

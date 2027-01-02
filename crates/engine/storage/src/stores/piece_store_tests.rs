@@ -5,13 +5,13 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use pieces::{ListRoot, PieceHash, PieceList, PieceSizes, PieceWriter};
+use pieces::{ListRoot, PieceHash, PieceList, PieceSizes, PieceWriter, ValueId};
 use regolith::{Statistics, Ticker};
 
 use super::{PieceError, PieceStore, COMMIT_BYTES};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
-use crate::keys::PieceHeldKey;
+use crate::keys::{BlobUploadKey, PieceHeldKey};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
@@ -990,6 +990,40 @@ fn a_fetched_piece_and_its_record_are_stored_together() {
             .unwrap();
         txn.discard();
         assert!(recorded.is_none());
+    })
+    .unwrap();
+}
+
+/// An uploaded value's list lands with the uploader's record and no other
+/// uploader's, naming the list's root.
+#[test]
+fn an_uploaded_list_and_its_record_are_stored_together() {
+    workers::block_on(async {
+        let store = store();
+        let pieces = pieces(Arc::clone(&store));
+        let bytes = value(4096, 0x0a0b_0c0d);
+        let hash = PieceHash::of(&bytes);
+        let mut list = PieceList::with_spec(Default::default());
+        list.push(hash, bytes.len() as u32).unwrap();
+        let id = ValueId::of(&bytes);
+        let uploader = "did:key:z6Mk";
+
+        let root = pieces
+            .put_cut_uploaded(uploader, id, &[], &list)
+            .await
+            .unwrap();
+        assert_eq!(pieces.require_list(root).await.unwrap().root(), root);
+        let key = held(BlobUploadKey::bytes_for(&id.to_cid().to_string(), uploader));
+        let other_key = held(BlobUploadKey::bytes_for(
+            &id.to_cid().to_string(),
+            "did:key:zOther",
+        ));
+        let txn = store.new_txn(true).await.unwrap();
+        let recorded = txn.get(&key).await.unwrap();
+        let other = txn.get(&other_key).await.unwrap();
+        txn.discard();
+        assert_eq!(recorded.as_deref(), Some(&root.to_cid().to_bytes()[..]));
+        assert!(other.is_none());
     })
     .unwrap();
 }
