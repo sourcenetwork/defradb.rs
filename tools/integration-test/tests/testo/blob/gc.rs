@@ -129,6 +129,61 @@ fn uploads(value: &[u8], last: UploadStep, answer: Value) -> Actions {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.piece.gc.streaming")]
+fn a_sweep_between_the_parts_of_an_upload_removes_none_of_it() {
+    let value = bytes_of(SIZE);
+    let named = json!({ "hash": blob_hash(&value), "size": SIZE });
+    // Two of the 32 pieces.
+    let sent = 8192;
+    let part = |first: usize, end: usize| UploadStep::Part {
+        first: first as u64,
+        last: end as u64 - 1,
+        bytes: STANDARD.encode(&value[first..end]),
+    };
+    let received =
+        |bytes: usize| json!({ "status": 200, "body": { "upload": "<id>", "received": bytes } });
+    let upload = BlobUpload {
+        collection: "Recording".into(),
+        field: "audio".into(),
+        size: SIZE as u64,
+        steps: vec![
+            part(0, sent),
+            UploadStep::Sweep,
+            part(sent, SIZE),
+            UploadStep::Commit,
+        ],
+        expected_data: json!([
+            { "status": 201, "body": { "upload": "<id>", "received": 0 } },
+            received(sent),
+            { "status": 200, "body": { "removed": 0, "freed": 0 } },
+            received(SIZE),
+            { "status": 200, "body": named },
+        ]),
+        common: compared(),
+        ..Default::default()
+    };
+    over_http(vec![
+        upload.into(),
+        adds("talk", named),
+        BlobGet {
+            collection: "Recording".into(),
+            doc_id: Text::reference("talk"),
+            field: "audio".into(),
+            range: Some("bytes=0-131071".into()),
+            expected_data: json!({
+                "status": 206,
+                "contentLength": SIZE.to_string(),
+                "contentRange": "bytes 0-131071/131072",
+                "bytes": STANDARD.encode(&value),
+            }),
+            common: compared(),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+}
+
+#[test]
 #[mantra_macros::req_test("defra.piece.gc.aborted")]
 fn an_aborted_uploads_pieces_go_and_a_document_keeps_its_own() {
     let kept = other();

@@ -57,7 +57,7 @@ Every version the node still keeps names its pieces, so the window a `@retention
 # `defra.piece.gc.streaming`: A sweep during an upload removes none of its pieces
 
 - **Parents:** ["defra.piece.gc"]
-- **Scenarios:** ["blob_sweep::a_sweep_beside_an_upload_keeps_it_until_it_is_aborted"]
+- **Scenarios:** ["blob::gc::a_sweep_between_the_parts_of_an_upload_removes_none_of_it", "blob_sweep::a_sweep_beside_an_upload_keeps_it_until_it_is_aborted"]
 
 The pieces of an upload still arriving are held until it commits or aborts, so a sweep between its parts removes none of them. With 2 of the 32 pieces in and the rest of the parts still to come of an upload of 131072 bytes, `POST /api/v0/pieces/gc` answers 200 `{"removed": 0}`, the remaining parts answer 200, `POST /api/v0/blobs/<id>/commit` answers 200 `{"hash": "<hash>", "size": 131072}`, and after `add_Recording(input: {title: "talk", audio: {hash: "<hash>", size: 131072}})` names the value, a `Range: bytes=0-131071` request over it answers 206 with every byte the upload sent.
 
