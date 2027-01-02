@@ -11,6 +11,7 @@ use storage::keys::systemstore::{P2PPendingDagKey, P2PQuarantinedDagKey};
 use storage::stores::Systemstore;
 use storage::RegolithStore;
 
+mod bytes;
 mod rewrites;
 
 struct ConflictInjectingStore {
@@ -272,7 +273,7 @@ async fn pending_store_conflicts_run_under_the_configured_retry_budget() {
         .unwrap();
     assert_eq!(
         txn.get(&key.bytes()).await.unwrap(),
-        Some(bytes::Bytes::from_static(b"competing write"))
+        Some(::bytes::Bytes::from_static(b"competing write"))
     );
     txn.discard();
 }

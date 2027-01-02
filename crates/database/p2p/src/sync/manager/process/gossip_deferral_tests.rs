@@ -7,7 +7,7 @@ use storage::RegolithStore;
 use super::*;
 use crate::message::PushLogRequest;
 use crate::sync::manager::config::DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES;
-use crate::sync::pending_store::PendingDagStore;
+use crate::sync::pending_store::{record_footprint, PendingDagStore};
 use crate::sync::{PeerStateTracker, SyncConfig};
 
 /// A libp2p peer ID, as an origin is named.
@@ -207,6 +207,78 @@ fn the_total_budget_bounds_every_peer_together() {
         ));
     })
     .unwrap();
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.net.sync.pending_bytes")]
+async fn push_and_provider_updates_share_the_deferral_budget() {
+    let (root, push) = head_with_missing_link(1);
+    let (probe, _events) = manager_with(SyncConfig::default()).await;
+    probe
+        .process_pushlog(&push, Some(PEER), false, None)
+        .await
+        .unwrap();
+    let paid = probe.persisted.total_bytes();
+    let (deferred, gossip) = head_with_missing_link(2);
+    let (manager, _events) = manager_with(SyncConfig {
+        gossip_deferral_peer_bytes: paid + footprint_of(2, PEER),
+        ..SyncConfig::default()
+    })
+    .await;
+    manager.defer_gossip_head(&gossip, PEER).await.unwrap();
+    manager
+        .process_pushlog(&push, Some(PEER), false, None)
+        .await
+        .unwrap();
+
+    let authorization = crate::ExplicitReplayAuthorization {
+        source_peer_id: PEER.into(),
+        target_peer_id: OTHER_PEER.into(),
+        collection_id: COLLECTION.into(),
+        authorizer_did: CREATOR.into(),
+        expires_at: u64::MAX,
+        capability: None,
+    };
+    assert!(matches!(
+        manager
+            .process_pushlog(&push, Some(PEER), true, Some(authorization))
+            .await,
+        Err(Error::PendingDagCapacity { .. })
+    ));
+    assert!(matches!(
+        manager
+            .process_pushlog(&push, Some(OTHER_PEER), true, None)
+            .await,
+        Err(Error::PendingDagCapacity { .. })
+    ));
+    let (extra, refused) = head_with_missing_link(3);
+    assert!(matches!(
+        manager
+            .process_pushlog(&refused, Some(PEER), false, None)
+            .await,
+        Err(Error::PendingDagCapacity { .. })
+    ));
+    assert!(manager.pending_dag_snapshot(&extra).is_none());
+    let store = manager.pending_store().unwrap();
+    assert!(store.restorable(&extra).await.unwrap().is_none());
+    let unchanged = store.restorable(&root).await.unwrap().unwrap();
+    assert!(unchanged.alternate_providers.is_empty());
+    assert!(unchanged.explicit_replay_authorization.is_none());
+    let resident = manager.pending_dag_snapshot(&root).unwrap();
+    assert!(resident.alternate_providers.is_empty());
+    assert!(resident.explicit_replay_authorization.is_none());
+
+    manager.discharge_merged(&deferred).await;
+    manager
+        .process_pushlog(&push, Some(OTHER_PEER), true, None)
+        .await
+        .unwrap();
+    let updated = store.restorable(&root).await.unwrap().unwrap();
+    assert_eq!(updated.alternate_providers, [OTHER_PEER]);
+    assert!(matches!(
+        manager.defer_gossip_head(&gossip, PEER).await,
+        Err(Error::GossipHeadDropped { .. })
+    ));
 }
 
 #[test]

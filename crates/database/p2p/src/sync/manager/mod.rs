@@ -35,6 +35,7 @@ pub use config::{
     DEFAULT_PUSH_SEND_TIMEOUT, DEFAULT_RATE_LIMIT_BACKOFF_SECS, DEFAULT_RATE_LIMIT_BURST,
     DEFAULT_RATE_LIMIT_RATE,
 };
+pub(crate) use config::{DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES, DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES};
 pub use diagnostics::{
     record_gossip_decode_failure_sample, GossipDecodeFailureSample, SyncDiagnostics,
     SyncDiagnosticsSnapshot,

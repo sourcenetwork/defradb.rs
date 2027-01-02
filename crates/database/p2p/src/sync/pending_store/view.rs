@@ -2,8 +2,8 @@
 //!
 //! The view keeps the roots with a durable record, how many of them and how
 //! many bytes each announcing peer holds and, for each sender scope, its
-//! durable current head, so admission and the resync sweep decide without
-//! reading the store.
+//! durable current head. Byte admission itself uses the transaction's
+//! validated counters, not this asynchronously published snapshot.
 //! Nothing writes it but a commit of the store:
 //! each transition registers one of the callbacks below on its transaction,
 //! and the store dispatches them in commit-receipt order. Two transitions of
@@ -23,6 +23,9 @@ use storage::corekv::TxnCallback;
 use super::shares::{self, Charge};
 use super::PersistedPendingDag;
 use crate::sync::head_scope::{HeadVersion, Scope, ScopeDecision};
+use crate::sync::manager::{
+    DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES, DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,
+};
 
 /// The roots with a durable record, the peer that announced each, the
 /// durable current head of each sender scope, and the bytes the records take
@@ -32,18 +35,19 @@ pub struct PersistedView {
     /// The live records charged to each payer. Only the commits'
     /// callbacks change it, and the store runs those one at a time.
     sources: HopscotchMap<Option<String>, usize, RandomState>,
-    source_bytes: HopscotchMap<String, Arc<AtomicU64>, RandomState>,
+    source_bytes: HopscotchMap<String, u64, RandomState>,
     total_bytes: AtomicU64,
+    pub(super) peer_limit: u64,
+    pub(super) total_limit: u64,
     scope_heads: HopscotchMap<Scope, HeadVersion, RandomState>,
     quarantined: AtomicUsize,
 }
 
-/// Recovery and byte accounting use the provider; admission uses the payer.
+/// Recovery uses the provider; slot admission uses the payer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Footprint {
     source: Option<String>,
     charge: Charge,
-    bytes: u64,
 }
 
 impl Footprint {
@@ -55,18 +59,28 @@ impl Footprint {
         }
     }
 
-    fn of(root: &Cid, record: &PersistedPendingDag, charge: Charge) -> Self {
+    fn of(record: &PersistedPendingDag, charge: Charge) -> Self {
         Self {
             charge,
             source: record.source_peer.clone(),
-            bytes: super::store::footprint(root, record),
         }
     }
 }
 
 impl Default for PersistedView {
     fn default() -> Self {
+        Self::with_byte_limits(
+            DEFAULT_GOSSIP_DEFERRAL_PEER_BYTES,
+            DEFAULT_GOSSIP_DEFERRAL_TOTAL_BYTES,
+        )
+    }
+}
+
+impl PersistedView {
+    pub(crate) fn with_byte_limits(peer_limit: u64, total_limit: u64) -> Self {
         Self {
+            peer_limit,
+            total_limit,
             roots: HopscotchMap::with_hasher(RandomState::default()),
             sources: HopscotchMap::with_hasher(RandomState::default()),
             source_bytes: HopscotchMap::with_hasher(RandomState::default()),
@@ -75,9 +89,7 @@ impl Default for PersistedView {
             quarantined: AtomicUsize::new(0),
         }
     }
-}
 
-impl PersistedView {
     /// Whether a root has a durable record.
     pub fn contains(&self, root: &Cid) -> bool {
         self.roots.contains_key(root)
@@ -112,16 +124,40 @@ impl PersistedView {
             .unwrap_or_default()
     }
 
-    /// Bytes the durable records of `source_peer` take.
+    /// Bytes of this source's live records, scope heads and retained evidence.
     pub fn source_bytes(&self, source_peer: &str) -> u64 {
-        self.source_bytes
-            .get(source_peer)
-            .map_or(0, |bytes| bytes.load(Ordering::Relaxed))
+        self.source_bytes.get(source_peer).unwrap_or_default()
     }
 
-    /// Bytes every durable record takes.
+    /// Bytes of all live records, scope heads and retained evidence.
     pub fn total_bytes(&self) -> u64 {
         self.total_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Publish absolute balances, not deltas against a possibly unseeded view.
+    pub(super) fn bytes_changed(
+        self: &Arc<Self>,
+        total: u64,
+        sources: Vec<(String, u64)>,
+        rebuilt: bool,
+    ) -> TxnCallback {
+        let view = Arc::clone(self);
+        Box::new(move || {
+            if rebuilt {
+                let previous: Vec<_> = view.source_bytes.keys().collect();
+                for peer in previous {
+                    view.source_bytes.remove(&peer);
+                }
+            }
+            for (peer, held) in sources {
+                if held == 0 {
+                    view.source_bytes.remove(&peer);
+                } else {
+                    view.source_bytes.insert(peer, held);
+                }
+            }
+            view.total_bytes.store(total, Ordering::Relaxed);
+        })
     }
 
     /// How many roots are quarantined.
@@ -169,7 +205,7 @@ impl PersistedView {
     ) -> TxnCallback {
         let view = Arc::clone(self);
         let head = scope_head(root, record);
-        let footprint = Footprint::of(&root, record, charge);
+        let footprint = Footprint::of(record, charge);
         Box::new(move || {
             // The retired root shares the scope, whose head this one takes.
             if let Some(retired) = retired {
@@ -253,7 +289,7 @@ impl PersistedView {
         for (root, record) in records {
             let charge =
                 shares::charge_of(systemstore, root, record.source_peer.as_deref()).await?;
-            footprints.push((*root, Footprint::of(root, record, charge)));
+            footprints.push((*root, Footprint::of(record, charge)));
             budget.spend(1).await;
         }
         let heads: Vec<(Scope, HeadVersion)> = records
@@ -289,9 +325,7 @@ impl PersistedView {
 
     /// Gives `root` a record that takes `footprint`.
     fn hold(&self, root: Cid, footprint: Footprint) {
-        self.charge(&footprint, true);
         if let Some(previous) = self.roots.insert(root, footprint.clone()) {
-            self.charge(&previous, false);
             if previous.payer() == footprint.payer() {
                 return;
             }
@@ -307,7 +341,6 @@ impl PersistedView {
     /// Takes `root`'s record away.
     fn release(&self, root: &Cid) {
         if let Some(previous) = self.roots.remove(root) {
-            self.charge(&previous, false);
             if let Some(peer) = previous.payer() {
                 self.uncount(peer);
             }
@@ -317,26 +350,6 @@ impl PersistedView {
     fn count(&self, source_peer: Option<String>) {
         let held = self.sources.get(&source_peer).unwrap_or_default();
         self.sources.insert(source_peer, held + 1);
-    }
-
-    fn charge(&self, footprint: &Footprint, add: bool) {
-        let apply = |counter: &AtomicU64| {
-            if add {
-                counter.fetch_add(footprint.bytes, Ordering::Relaxed);
-            } else {
-                counter.fetch_sub(footprint.bytes, Ordering::Relaxed);
-            }
-        };
-        apply(&self.total_bytes);
-        if let Some(source) = &footprint.source {
-            let counter = match self.source_bytes.get(source.as_str()) {
-                Some(counter) => counter,
-                None => self
-                    .source_bytes
-                    .get_or_insert(source.clone(), Arc::new(AtomicU64::new(0))),
-            };
-            apply(&counter);
-        }
     }
 
     fn uncount(&self, source_peer: &Option<String>) {
