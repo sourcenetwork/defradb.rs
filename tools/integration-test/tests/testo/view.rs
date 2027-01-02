@@ -56,6 +56,7 @@ mod simple {
     mod read_order;
     mod refresh_atomic;
     mod refresh_selectors;
+    mod root_aggregates;
     mod simple;
     mod stored_query;
     mod streaming_cache;
