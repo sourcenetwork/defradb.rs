@@ -109,6 +109,28 @@ fn planner_read_error(context: String, error: QueryError) -> QueryError {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
+    /// The wrapped fetcher computing `fields`. A wrapper that hides indexes
+    /// is made from a fetcher already scoped, so it scopes nothing again.
+    fn computing<'a>(
+        &'a self,
+        fields: &crate::function_fields::FunctionFields,
+    ) -> Option<Box<dyn DocFetcher + 'a>> {
+        if !self.indexes {
+            return None;
+        }
+        self.get_fetcher().computing(fields)
+    }
+
+    async fn compute_function_fields(
+        &self,
+        collection_name: &str,
+        document: Document,
+    ) -> Result<Document> {
+        self.get_fetcher()
+            .compute_function_fields(collection_name, document)
+            .await
+    }
+
     async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
         self.get_fetcher().blob_bytes(source, offset, len).await
     }

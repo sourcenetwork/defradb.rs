@@ -17,7 +17,9 @@ use crate::access_hooks::read::app_allows;
 use crate::access_hooks::AppReadCheck;
 use crate::document::DocumentMapping;
 use crate::error::Result;
+use crate::plan::AuthorizedFunctionFieldsHandle;
 use crate::planner::{index_selection::CursorSeek, Doc, ExecInfo, PlanNode};
+use crate::prepared::PreparedInputMemo;
 use crate::txn::AcpRegistrationProjection;
 
 // Keep enough remote checks moving to hide latency without letting one query
@@ -172,6 +174,17 @@ impl AcpReadCheck {
     }
 }
 
+/// `doc` with the function fields this filter computes, if it computes any.
+async fn with_computed_function_fields(
+    fields: &Option<AuthorizedFunctionFieldsHandle>,
+    doc: Doc,
+) -> Result<Doc> {
+    match fields {
+        Some(fields) => fields.computed(&doc).await,
+        None => Ok(doc),
+    }
+}
+
 /// PermissionFilterNode filters documents based on ACP permissions.
 ///
 /// This node wraps a source node and only yields documents that the
@@ -198,6 +211,11 @@ pub struct PermissionFilterNode {
 
     /// Document mapping from source
     document_mapping: DocumentMapping,
+
+    /// The function fields computed for each admitted document, and where the
+    /// scan put the stored fields their transforms read. None on a read that
+    /// computes none, which is every collection without a policy.
+    function_fields: Option<AuthorizedFunctionFieldsHandle>,
 
     /// Ordered checks retain source order while allowing bounded concurrency.
     /// The wrapper only supplies the `Sync` bound required by `PlanNode`;
@@ -259,6 +277,7 @@ impl PermissionFilterNode {
             chunk_row: None,
             current_doc: Doc::default(),
             document_mapping,
+            function_fields: None,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
             visible_docs: 0,
@@ -300,15 +319,20 @@ impl PermissionFilterNode {
 
     /// A filter that applies only an app read check.
     pub fn app_only(source: Box<dyn PlanNode>, app: AppReadCheck) -> Self {
+        Self::without_acp(source, Some(app))
+    }
+
+    fn without_acp(source: Box<dyn PlanNode>, app: Option<AppReadCheck>) -> Self {
         let document_mapping = source.document_map().clone();
         Self {
             source,
             acp: None,
-            app: Some(app),
+            app,
             chunk: None,
             chunk_row: None,
             current_doc: Doc::default(),
             document_mapping,
+            function_fields: None,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
             visible_docs: 0,
@@ -338,6 +362,7 @@ impl PermissionFilterNode {
             chunk_row,
             current_doc: Doc::default(),
             document_mapping,
+            function_fields: None,
             pending: SyncWrapper::new(FuturesOrdered::new()),
             source_exhausted: false,
             visible_docs: 0,
@@ -384,6 +409,13 @@ impl PermissionFilterNode {
         self
     }
 
+    /// Set the function fields computed for every document this filter
+    /// admits, if it computes any.
+    fn with_function_fields(mut self, fields: Option<AuthorizedFunctionFieldsHandle>) -> Self {
+        self.function_fields = fields;
+        self
+    }
+
     fn with_collection(mut self, collection_id: impl Into<Arc<str>>, is_branchable: bool) -> Self {
         if let Some(acp) = &mut self.acp {
             acp.collection_id = collection_id.into();
@@ -417,19 +449,35 @@ impl PermissionFilterNode {
         acp: Option<AcpRead>,
         app: Option<AppReadCheck>,
         projection: Option<Arc<AcpRegistrationProjection>>,
-        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+        retry_inputs: Option<PreparedInputMemo>,
     ) -> Box<dyn PlanNode> {
         Self::wrap_with_accepted_rows(source, acp, app, projection, retry_inputs, None)
     }
 
-    /// [`Self::wrap_with_projection_and_inputs`] reporting the rows it lets
-    /// through, for a routed scan below it whose page is counted in those.
+    /// Report admitted rows to the routed scan that counts them toward its page.
     pub fn wrap_with_accepted_rows(
         source: Box<dyn PlanNode>,
         acp: Option<AcpRead>,
         app: Option<AppReadCheck>,
         projection: Option<Arc<AcpRegistrationProjection>>,
-        retry_inputs: Option<crate::prepared::PreparedInputMemo>,
+        retry_inputs: Option<PreparedInputMemo>,
+        accepted: Option<crate::planner::vector_routing::AcceptedRows>,
+    ) -> Box<dyn PlanNode> {
+        Self::wrap_computing(source, acp, app, projection, retry_inputs, None, accepted)
+    }
+
+    /// [`Self::wrap_with_projection_and_inputs`], also computing `fields` on
+    /// each document the filter admits: a `@policy` collection's scan reads
+    /// documents before the caller's read is decided, so its function fields
+    /// are computed here, on the rows the check let through, and never for a
+    /// hidden document.
+    pub(crate) fn wrap_computing(
+        source: Box<dyn PlanNode>,
+        acp: Option<AcpRead>,
+        app: Option<AppReadCheck>,
+        projection: Option<Arc<AcpRegistrationProjection>>,
+        retry_inputs: Option<PreparedInputMemo>,
+        fields: Option<AuthorizedFunctionFieldsHandle>,
         accepted: Option<crate::planner::vector_routing::AcceptedRows>,
     ) -> Box<dyn PlanNode> {
         match (acp, app) {
@@ -447,15 +495,25 @@ impl PermissionFilterNode {
                 .with_app_check(app)
                 .with_projection(projection)
                 .with_retry_inputs(retry_inputs)
+                .with_function_fields(fields)
                 .with_accepted_rows(accepted),
             ),
-            (None, Some(app)) => Box::new(Self::app_only(source, app).with_accepted_rows(accepted)),
+            (None, Some(app)) => Box::new(
+                Self::app_only(source, app)
+                    .with_function_fields(fields)
+                    .with_accepted_rows(accepted),
+            ),
             (None, None) => {
                 debug_assert!(
                     accepted.is_none(),
                     "a routed scan's page is counted by no read check above it"
                 );
-                source
+                match fields {
+                    Some(fields) => {
+                        Box::new(Self::without_acp(source, None).with_function_fields(Some(fields)))
+                    }
+                    None => source,
+                }
             }
         }
     }
@@ -511,6 +569,9 @@ impl PlanNode for PermissionFilterNode {
     }
 
     async fn next(&mut self) -> Result<bool> {
+        // Cloned out of the node: it holds a plan, which is not shareable, so
+        // it is not borrowed across the awaits below.
+        let computing = self.function_fields.clone();
         loop {
             while !self.source_exhausted
                 && self.pending.get_mut().len() < MAX_IN_FLIGHT_PERMISSION_CHECKS
@@ -544,6 +605,7 @@ impl PlanNode for PermissionFilterNode {
                 if let Some(Some(result)) = self.pending.get_mut().next().now_or_never() {
                     let (doc, allowed) = result?;
                     if allowed {
+                        let doc = with_computed_function_fields(&computing, doc).await?;
                         self.yield_allowed(doc);
                         return Ok(true);
                     }
@@ -553,6 +615,7 @@ impl PlanNode for PermissionFilterNode {
 
             match self.pending.get_mut().next().await {
                 Some(Ok((doc, true))) => {
+                    let doc = with_computed_function_fields(&computing, doc).await?;
                     self.yield_allowed(doc);
                     return Ok(true);
                 }

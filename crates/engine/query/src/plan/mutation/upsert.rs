@@ -357,11 +357,7 @@ impl UpsertNode {
                 .update_as(&self.context, &self.collection_name, doc, modified_fields)
                 .await?;
 
-            let plan_doc = answer_doc(
-                &result.document,
-                result.document.id().map(|id| id.to_string()),
-                &self.document_mapping,
-            )?;
+            let plan_doc = self.result_to_doc(&result.document).await?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Updated);
         } else {
@@ -398,11 +394,7 @@ impl UpsertNode {
                 .create_as(&self.context, &self.collection_name, doc)
                 .await?;
 
-            let plan_doc = answer_doc(
-                &result.document,
-                result.document.id().map(|id| id.to_string()),
-                &self.document_mapping,
-            )?;
+            let plan_doc = self.result_to_doc(&result.document).await?;
             self.upserted_docs.push(plan_doc);
             self.actions.push(UpsertAction::Created);
         }
@@ -438,15 +430,35 @@ impl UpsertNode {
             .create_as(&self.context, &self.collection_name, doc)
             .await?;
 
-        let plan_doc = answer_doc(
-            &result.document,
-            result.document.id().map(|id| id.to_string()),
-            &self.document_mapping,
-        )?;
+        let plan_doc = self.result_to_doc(&result.document).await?;
         self.upserted_docs.push(plan_doc);
         self.actions.push(UpsertAction::Created);
 
         Ok(())
+    }
+
+    /// Convert a Document to a plan Doc using our document mapping, and fill
+    /// in the function fields the response selects: the written document holds
+    /// stored fields only.
+    async fn result_to_doc(&self, document: &Document) -> Result<Doc> {
+        let mut doc = answer_doc(
+            document,
+            document.id().map(|id| id.to_string()),
+            &self.document_mapping,
+        )?;
+        if let Some(doc_id) = document.id() {
+            super::response_fields::fill_response_function_fields(
+                Some(&self.fetcher),
+                self.collection.as_ref(),
+                &self.document_mapping,
+                &self.collection_name,
+                &doc_id.to_string(),
+                &mut doc,
+            )
+            .await?;
+        }
+
+        Ok(doc)
     }
 }
 

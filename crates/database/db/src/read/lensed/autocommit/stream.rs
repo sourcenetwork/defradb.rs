@@ -57,7 +57,11 @@ impl LensedAutoCommitDocStream {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocStream for LensedAutoCommitDocStream {
     fn set_projection(&mut self, projection: query::fetcher::FieldProjection) {
-        if !self.has_migrations {
+        let computes = crate::read::lensed::functions::computes_at_read(
+            self.collection.schema(),
+            &self.fetcher.function_fields,
+        );
+        if !self.has_migrations && !computes {
             self.source.set_projection(projection);
         }
     }

@@ -285,6 +285,7 @@ enum SyncStep {
 /// A definition whose blocks are local: its own block's bytes, and the
 /// collection IDs of the types its view output embeds.
 struct FetchedDefinition {
+    transforms: RapidHashSet<cid::Cid>,
     data: bytes::Bytes,
     embedded_types: Vec<cid::Cid>,
 }
@@ -315,14 +316,26 @@ impl DbTransportVersionSyncer {
             .db
             .network()
             .map_err(|error| P2PError::internal(error.to_string()))?;
+        // A version whose transform cannot be fetched is not merged, and the
+        // call fails once it has tried the others: one missing transform does
+        // not hold back versions that do not name it.
+        let mut lens_failure = None;
         for version_id_str in &version_ids {
             let version_cid = cid::Cid::try_from(version_id_str.as_str())
                 .map_err(|error| P2PError::invalid_input(format!("invalid cid: {error}")))?;
-            self.sync_definition(&network, version_cid, &connected_peers)
-                .await?;
+            if let Err(error) = self
+                .sync_definition(&network, version_cid, &connected_peers)
+                .await
+            {
+                tracing::warn!(cid = %version_cid, error = %error, "collection version sync failed");
+                lens_failure.get_or_insert(error);
+            }
         }
 
-        Ok(())
+        match lens_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Syncs the definition `version_cid` names. A view's output types come
@@ -353,6 +366,16 @@ impl DbTransportVersionSyncer {
                     else {
                         continue;
                     };
+                    for transform in fetched.transforms {
+                        sync_lens(
+                            &transform,
+                            self.blockstore.inner().as_ref(),
+                            &self.transport,
+                            &self.db,
+                            connected_peers,
+                        )
+                        .await?;
+                    }
                     steps.push(SyncStep::Merge {
                         cid,
                         embedded,
@@ -372,10 +395,7 @@ impl DbTransportVersionSyncer {
                     cid,
                     embedded,
                     data,
-                } => {
-                    self.merge_definition(cid, &data, embedded, connected_peers)
-                        .await?
-                }
+                } => self.merge_definition(cid, &data, embedded).await?,
             }
         }
         Ok(())
@@ -459,6 +479,12 @@ impl DbTransportVersionSyncer {
         // an embedded type's fields reach.
         let embeds_types = embedded || is_view_definition(&block_data);
         let mut embedded_types = Vec::new();
+        let mut transforms = RapidHashSet::new();
+        if let Ok(block) = defra_core::Block::from_dag_cbor(&block_data) {
+            if let defra_core::CrdtDelta::CollectionDefinition(payload) = block.delta {
+                transforms.extend(payload.query_transform);
+            }
+        }
 
         let mut fetch_queue: VecDeque<cid::Cid> = linked_cids.into_iter().collect();
         let mut fetched: RapidHashSet<String> = RapidHashSet::new();
@@ -512,6 +538,19 @@ impl DbTransportVersionSyncer {
 
             if let Ok(Some(link_data)) = self.blockstore.get(&link_cid).await {
                 if let Ok(link_block) = defra_core::Block::from_dag_cbor(&link_data) {
+                    match &link_block.delta {
+                        defra_core::CrdtDelta::FieldDefinition(_) => {
+                            if let Some(cid) =
+                                link_block.get_link_by_name(defra_core::block::FUNCTION_LINK_NAME)
+                            {
+                                transforms.insert(cid.to_owned());
+                            }
+                        }
+                        defra_core::CrdtDelta::CollectionDefinition(payload) => {
+                            transforms.extend(payload.query_transform)
+                        }
+                        _ => {}
+                    }
                     if matches!(
                         &link_block.delta,
                         defra_core::block::CrdtDelta::CollectionDefinition(_)
@@ -531,6 +570,7 @@ impl DbTransportVersionSyncer {
         }
 
         Some(FetchedDefinition {
+            transforms,
             data: block_data,
             embedded_types,
         })
@@ -543,7 +583,6 @@ impl DbTransportVersionSyncer {
         version_cid: cid::Cid,
         block_data: &[u8],
         embedded: bool,
-        connected_peers: &[PeerId],
     ) -> P2PResult<()> {
         crate::schema_history::merge_schema_history(
             version_cid,
@@ -560,24 +599,7 @@ impl DbTransportVersionSyncer {
         }
         if let Ok(block) = defra_core::Block::from_dag_cbor(block_data) {
             if let defra_core::CrdtDelta::CollectionDefinition(ref payload) = block.delta {
-                let mut lens_local = true;
-                if let Some(ref transform_cid) = payload.query_transform {
-                    if let Err(error) = sync_lens(
-                        transform_cid,
-                        self.blockstore.inner().as_ref(),
-                        &self.transport,
-                        &self.db,
-                        connected_peers,
-                    )
-                    .await
-                    {
-                        lens_local = false;
-                        tracing::warn!(error = %error, "lens sync failed");
-                    }
-                }
-                if lens_local {
-                    read_received_view_scope(&self.db, version_cid, payload).await;
-                }
+                read_received_view_scope(&self.db, version_cid, payload).await;
             }
         }
         Ok(())

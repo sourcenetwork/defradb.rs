@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
 use crate::executor::GqlWarning;
+use crate::function_fields::FunctionFields;
 use crate::mapper::{Filter, Requestable, Select};
 use crate::planner::index_selection::{
     can_be_ordered_by_index, can_or_filter_use_index, filtered_index_order_prefix,
@@ -32,6 +33,9 @@ impl QueryRunner {
         warnings: &mut Vec<GqlWarning>,
         refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
+        let fields = self.function_fields_of(select).await;
+        let scoped = fetcher.computing(&fields);
+        let fetcher = scoped.as_deref().unwrap_or(fetcher);
         // Index scans can materialize all candidates before yielding a row.
         // Keep bounded reads on the streaming scan (including point reads).
         if self.context().result_memory_bytes().is_some() && fetcher.supports_index_queries() {
@@ -56,6 +60,37 @@ impl QueryRunner {
             }
             outcome => outcome,
         }
+    }
+
+    /// The function fields `select` references. A view's source query is
+    /// not part of the select: a select of a view also references what the
+    /// view's source query names, and so on through views of views.
+    pub(crate) async fn function_fields_of(&self, select: &Select) -> FunctionFields {
+        let mut fields = FunctionFields::of_select(select);
+        // A nested select reads its own collection, or the view it joins, with
+        // the same fetcher: a field its source filter names is computed too.
+        let mut pending: Vec<String> = FunctionFields::targets(select).collect();
+        let mut seen = rapidhash::RapidHashSet::default();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let Ok(collection) = self.get_collection(&name).await else {
+                continue;
+            };
+            for source in [&collection.query, &collection.downsample_source]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(name) = source.query.get("Name").and_then(JsonValue::as_str) {
+                    pending.push(name.to_owned());
+                }
+                let named = FunctionFields::of_source(&source.query);
+                pending.extend(named.names().map(str::to_owned));
+                fields = fields.and(named);
+            }
+        }
+        fields
     }
 
     async fn execute_select_attempt(
@@ -483,8 +518,16 @@ impl QueryRunner {
             .await
         } else {
             // Use the optimized path for simple queries
-            self.execute_simple_select(select, fetcher, &collection, caller_identity, refusals)
-                .await
+            let fields = self.function_fields_of(select).await;
+            self.execute_simple_select(
+                select,
+                fetcher,
+                &collection,
+                caller_identity,
+                &fields,
+                refusals,
+            )
+            .await
         }
     }
 

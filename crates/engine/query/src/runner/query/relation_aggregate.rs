@@ -210,20 +210,14 @@ impl QueryRunner {
                             if let JsonValue::Array(items) = relation_data {
                                 use crate::plan::aggregate::select_target_items_with_blobs;
                                 let blobs = blob_targets.get(&target_key(target));
-                                // A deferred filter or a reused join can supply nulls
-                                // even though AVG normally excludes them on the scan.
-                                // They must not consume a slot in the target's page.
-                                let final_items = match (agg_type, field_name) {
-                                    (AggregateType::Average, Some(field))
-                                        if target.limit.is_some() =>
-                                    {
-                                        let present = items.iter().filter(|row| {
-                                            row.get(field).is_some_and(|v| !v.is_null())
-                                        });
-                                        select_target_items_with_blobs(present, target, blobs)?
-                                    }
-                                    _ => select_target_items_with_blobs(items, target, blobs)?,
-                                };
+                                let average_field =
+                                    field_name.filter(|_| agg_type == AggregateType::Average);
+                                let final_items = select_target_items_with_blobs(
+                                    items,
+                                    target,
+                                    blobs,
+                                    average_field,
+                                )?;
                                 match agg_type {
                                     AggregateType::Count => {
                                         total_count += match target.group_by {

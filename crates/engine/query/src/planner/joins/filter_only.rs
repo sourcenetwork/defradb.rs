@@ -109,6 +109,8 @@ impl Planner {
                 }
             }
 
+            self.extend_related_mapping(&mut child_mapping, &target_collection);
+
             // Build child scan, using an index if the filter is index-eligible.
             let child_index_result = self.try_select_child_index(
                 Some(&nested_conditions),
@@ -136,7 +138,7 @@ impl Planner {
             };
             // The filter may match only the related documents a selection of
             // the relation would show the reader.
-            let child_plan = self.maybe_wrap_with_acp_filter(child_plan, &target_collection, None);
+            let child_plan = self.wrap_related_with_acp_filter(child_plan, &target_collection);
 
             // Get field indices
             let relation_field_index =

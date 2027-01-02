@@ -10,8 +10,9 @@ use crate::plan::{compare_json_values, resolve_nested_field};
 pub(crate) fn select_target_items<'a>(
     items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
+    average_field: Option<&str>,
 ) -> Result<Vec<&'a JsonValue>> {
-    select_target_items_with_blobs(items, target, None)
+    select_target_items_with_blobs(items, target, None, average_field)
 }
 
 /// Like [`select_target_items`]; `blobs` names the item fields that are
@@ -20,6 +21,7 @@ pub(crate) fn select_target_items_with_blobs<'a>(
     items: impl IntoIterator<Item = &'a JsonValue>,
     target: &AggregateTarget,
     blobs: Option<&RapidHashSet<String>>,
+    average_field: Option<&str>,
 ) -> Result<Vec<&'a JsonValue>> {
     let mut selected = if let Some(filter) = &target.filter {
         let mut selected = Vec::new();
@@ -40,6 +42,10 @@ pub(crate) fn select_target_items_with_blobs<'a>(
     } else {
         items.into_iter().collect()
     };
+
+    if let Some(field) = average_field {
+        selected.retain(|item| item.get(field).is_some_and(|value| !value.is_null()));
+    }
 
     if let Some(ref order) = target.order {
         if !order.conditions.is_empty() {
@@ -128,7 +134,7 @@ mod tests {
         ));
         let items = [json!({"score": 5})];
         assert!(matches!(
-            select_target_items(&items, &target),
+            select_target_items(&items, &target, None),
             Err(QueryError::InvalidFilter(message))
                 if message == "filter exceeds maximum nesting depth of 1"
         ));

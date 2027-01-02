@@ -17,12 +17,13 @@ use tracing;
 use crate::document::{document_to_plan_doc, DocumentMapping};
 use crate::error::{QueryError, Result};
 use crate::fetcher::DocFetcher;
+use crate::function_fields::FunctionFields;
 use crate::mapper::{Filter, InputOp};
-use crate::mutator::DocMutator;
+use crate::mutator::{DocMutator, UpdateResult};
 use crate::planner::{Doc, PlanNode};
 
 use super::answer::answer_doc;
-use super::create_conversions::json_to_normal_value_for_field;
+use super::create_conversions::{json_to_normal_value_for_field, normal_value_to_json};
 use super::update_ops;
 use chrono::{DateTime, FixedOffset};
 
@@ -293,6 +294,54 @@ impl UpdateNode {
         &self.not_found_ids
     }
 
+    /// Function fields the response selects, read again from the updated
+    /// document: the document the update applied its input to may carry
+    /// values computed before the update, or only some of its fields, and a
+    /// function field is computed from the whole stored document.
+    async fn refresh_function_fields(&self, result: &UpdateResult, doc: &mut Doc) -> Result<()> {
+        let Some(collection) = self.collection.as_deref() else {
+            return Ok(());
+        };
+        let selected: Vec<(usize, &str)> = collection
+            .fields
+            .iter()
+            .filter(|field| field.function.is_some())
+            .flat_map(|field| {
+                self.document_mapping
+                    .indexes_of_name(&field.name)
+                    .into_iter()
+                    .flatten()
+                    .map(move |&index| (index, field.name.as_str()))
+            })
+            .collect();
+        if selected.is_empty() || result.document.id().is_none() {
+            return Ok(());
+        }
+        let names = FunctionFields::named(selected.iter().map(|(_, name)| *name));
+        // The update was authorized on this document, so its fields are
+        // computed here even on a collection whose reads wait for a permission
+        // check: the caller was let write it. The document the write committed
+        // carries every stored field, so computing from it needs no read: a
+        // read here would record a dependency on parts the update does not
+        // write, and a concurrent write to one of them would re-run it.
+        let current = super::response_fields::computed_document(
+            self.fetcher.as_ref(),
+            &names,
+            &self.collection_name,
+            result.document.clone(),
+        )
+        .await?;
+        for (index, name) in selected {
+            let value = current
+                .get(name)
+                .map(normal_value_to_json)
+                .transpose()?
+                .unwrap_or(JsonValue::Null);
+            doc.set(index, value);
+        }
+        Ok(())
+    }
+
     /// The parts this update decides on, or `None` when it reads its
     /// documents whole (see [`crate::update_parts`]).
     fn projected_update_fields(&self) -> Option<RapidHashSet<String>> {
@@ -336,6 +385,11 @@ impl PlanNode for UpdateNode {
         // On first call, perform all updates
         if !self.did_update {
             let decided_on = self.projected_update_fields();
+            // The documents an update decides on carry the function fields
+            // its filter rechecks, and no other.
+            let base = self.fetcher.clone();
+            let scoped = base.computing(&FunctionFields::of_filter(self.filter.as_ref()));
+            let fetcher = scoped.as_deref().unwrap_or(base.as_ref());
             // Get document IDs to update
             let doc_ids_to_update = if let Some(ref ids) = self.doc_ids {
                 // Explicit doc_ids provided
@@ -344,11 +398,11 @@ impl PlanNode for UpdateNode {
                 // No doc_ids - fetch documents and optionally filter
                 let all_docs = match &decided_on {
                     Some(fields) => {
-                        self.fetcher
+                        fetcher
                             .get_all_projected(&self.collection_name, fields)
                             .await?
                     }
-                    None => self.fetcher.get_all(&self.collection_name).await?,
+                    None => fetcher.get_all(&self.collection_name).await?,
                 };
                 let mut matching_ids = Vec::new();
 
@@ -388,7 +442,7 @@ impl PlanNode for UpdateNode {
                 // field values (e.g., SetDefault) are present before the update
                 // patch is applied and the result is returned.
                 let projected_result = if let Some(fields) = &decided_on {
-                    self.fetcher
+                    fetcher
                         .get_by_ids_projected(
                             &self.collection_name,
                             std::slice::from_ref(&doc_id_str),
@@ -401,7 +455,7 @@ impl PlanNode for UpdateNode {
                 let (fetch_result, projected_fields) = match projected_result {
                     Some(result) => (result, decided_on.clone()),
                     None => (
-                        self.fetcher
+                        fetcher
                             .get_by_ids(&self.collection_name, std::slice::from_ref(&doc_id_str))
                             .await?,
                         None,
@@ -418,9 +472,30 @@ impl PlanNode for UpdateNode {
                     // select that resolved the IDs; only the document's own
                     // conditions can be checked against it here.
                     let local_filter = self.filter.as_ref().and_then(Filter::local_part);
-                    if let Some(ref filter) = local_filter {
+                    if let Some(filter) = &local_filter {
                         let matches = if let Some(collection) = &self.collection {
-                            crate::document::matches_document_filter(&doc, collection, filter)?
+                            // A predicate on a function field decides on the
+                            // computed value: a write that named its documents
+                            // by ID resolved no selection to decide it, so the
+                            // field is computed here for the document the
+                            // caller was authorized to write. A predicate the
+                            // selection already decided holds only its stored
+                            // conditions, which need no computation.
+                            if crate::runner::plan::reads_function_field(filter, collection) {
+                                let names = FunctionFields::of_filter(Some(filter));
+                                let computed = super::response_fields::computed_document(
+                                    self.fetcher.as_ref(),
+                                    &names,
+                                    &self.collection_name,
+                                    doc.clone(),
+                                )
+                                .await?;
+                                crate::document::matches_document_filter(
+                                    &computed, collection, filter,
+                                )?
+                            } else {
+                                crate::document::matches_document_filter(&doc, collection, filter)?
+                            }
                         } else {
                             let plan_doc = document_to_plan_doc(&doc, &self.document_mapping)?;
                             filter.matches(plan_doc.fields(), &self.document_mapping)?
@@ -546,11 +621,12 @@ impl PlanNode for UpdateNode {
                     };
 
                     // Convert to plan Doc
-                    let plan_doc = answer_doc(
+                    let mut plan_doc = answer_doc(
                         &result.document,
                         result.document.id().map(|id| id.to_string()),
                         &self.document_mapping,
                     )?;
+                    self.refresh_function_fields(&result, &mut plan_doc).await?;
 
                     // Go does NOT re-filter after update: the filter is only used to
                     // find documents to update, and all updated documents are returned

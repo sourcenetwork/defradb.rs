@@ -29,7 +29,7 @@ impl crate::database::DB {
     /// source documents out (`defra.view.encrypted_skip`); a member's read heads
     /// come from the same snapshot as its outputs.
     pub(super) async fn build_output(
-        &self,
+        self: &Arc<Self>,
         txn: &LentTxn,
         view: &CollectionVersion,
         collections: &[CollectionVersion],
@@ -37,7 +37,12 @@ impl crate::database::DB {
         lenses: Arc<dyn lens::TransformStore>,
         blocks: bool,
     ) -> Result<BuildOutput> {
-        let fetcher = crate::read::doc::DbDocFetcher::lent(txn);
+        let fetcher = crate::read::lensed::fetcher::LensedDocFetcher::lent(
+            self.clone(),
+            txn,
+            lenses.clone(),
+            Default::default(),
+        );
         let Some(source) = view.query.as_ref() else {
             return Ok(BuildOutput::Rows(Vec::new()));
         };
@@ -70,7 +75,27 @@ impl crate::database::DB {
         }
         let outputs =
             views::run_view_query_by_source(fetcher, view, collections, registered, lenses).await?;
-        let fields = views::single::read_fields(&source.query)?;
+        let mut fields = views::single::read_fields(&source.query)?;
+        if let Some(schema) = held
+            .iter()
+            .find(|c| Some(c.name.as_str()) == source.query.get("Name").and_then(|v| v.as_str()))
+        {
+            // A function can read the entire source document and has no heads of its own.
+            if fields.iter().any(|name| {
+                schema
+                    .field_by_name(name)
+                    .is_some_and(|f| f.function.is_some())
+            }) {
+                fields = schema
+                    .fields
+                    .iter()
+                    .filter(|f| f.function.is_none())
+                    .map(|f| f.name.clone())
+                    .collect();
+                fields.sort_unstable();
+                fields.dedup();
+            }
+        }
         let heads = StoreHeads {
             systemstore: txn.systemstore()?,
             headstore: txn.headstore()?,

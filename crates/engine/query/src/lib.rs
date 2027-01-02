@@ -49,6 +49,7 @@ pub mod test_utils;
 mod blob_select;
 pub mod doc_stream;
 pub mod fetcher;
+pub mod function_fields;
 pub mod mutator;
 mod plain_fields;
 pub mod plan;

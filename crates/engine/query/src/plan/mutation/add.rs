@@ -15,7 +15,8 @@ use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
-use crate::mutator::DocMutator;
+use crate::fetcher::DocFetcher;
+use crate::mutator::{CreateResult, DocMutator};
 use crate::planner::{Doc, PlanNode};
 
 use super::answer::answer_doc;
@@ -154,6 +155,8 @@ pub struct AddNode {
     document_mapping: DocumentMapping,
     /// Collection schema for schema-aware type coercion (e.g., DateTime parsing)
     collection: Option<Arc<CollectionVersion>>,
+    /// The fetcher a response's function fields are computed through.
+    fetcher: Option<Arc<dyn DocFetcher>>,
     /// Pre-computed request time for UTC_NOW resolution (ensures consistency within a request)
     request_time: Option<DateTime<FixedOffset>>,
     /// Input documents to create
@@ -190,6 +193,7 @@ impl AddNode {
             context: RequestContext::ambient(),
             document_mapping,
             collection: None,
+            fetcher: None,
             request_time: None,
             inputs: Vec::new(),
             prepared_documents: None,
@@ -233,6 +237,12 @@ impl AddNode {
         self
     }
 
+    /// Set the fetcher a response's function fields are computed through.
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn DocFetcher>) -> Self {
+        self.fetcher = Some(fetcher);
+        self
+    }
+
     /// Set the pre-computed request time for UTC_NOW resolution.
     ///
     /// When set, all `UTC_NOW` values in this node's inputs will resolve
@@ -245,6 +255,28 @@ impl AddNode {
     /// Get the number of documents that were created.
     pub fn created_count(&self) -> usize {
         self.created_docs.len()
+    }
+
+    /// Convert a CreateResult to a plan Doc using our document mapping, and
+    /// fill in the function fields the response selects: the created document
+    /// holds stored fields only.
+    async fn create_result_to_doc(&self, result: &CreateResult) -> Result<Doc> {
+        let mut doc = answer_doc(
+            &result.document,
+            Some(result.doc_id.to_string()),
+            &self.document_mapping,
+        )?;
+        super::response_fields::fill_response_function_fields(
+            self.fetcher.as_ref(),
+            self.collection.as_ref(),
+            &self.document_mapping,
+            &self.collection_name,
+            &result.doc_id.to_string(),
+            &mut doc,
+        )
+        .await?;
+
+        Ok(doc)
     }
 }
 
@@ -293,11 +325,7 @@ impl PlanNode for AddNode {
                 .await?;
 
             for result in &results {
-                let plan_doc = answer_doc(
-                    &result.document,
-                    Some(result.doc_id.to_string()),
-                    &self.document_mapping,
-                )?;
+                let plan_doc = self.create_result_to_doc(result).await?;
                 self.created_docs.push(plan_doc);
             }
             self.did_create = true;

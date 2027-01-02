@@ -337,16 +337,54 @@ impl Planner {
             Some(filter) => filter.split_for_scores(),
             None => (None, None),
         };
-        if let Some(filter) = row_filter {
+
+        // A child collection with a policy computes its function fields inside
+        // its own permission filter: a child the caller may not read is never
+        // transformed, and a condition on a function field decides on the
+        // computed value of a readable one. The child scan mapping carries
+        // every schema field at its schema index, so a transform's inputs come
+        // from the row the check admitted.
+        let child_gated_fields =
+            crate::plan::declared_function_fields(&target_collection, &self.function_fields);
+        let child_gated = target_collection.policy.is_some()
+            && self.fetcher.is_some()
+            && child_gated_fields.names().next().is_some();
+        let child_deferred_filter = if child_gated {
+            let aliases = crate::runner::plan::selected_aliases(nested_select);
+            let (stored, computed) =
+                crate::runner::plan::split_function_field_filter_parts_with_aliases(
+                    row_filter.as_ref(),
+                    &child_gated_fields,
+                    Some(&aliases),
+                );
+            if let Some(stored) = stored {
+                child_plan = Box::new(
+                    SelectNode::new(child_plan, child_scan_mapping.clone()).with_filter(stored),
+                );
+            }
+            computed
+        } else {
+            if let Some(filter) = row_filter {
+                child_plan = Box::new(
+                    SelectNode::new(child_plan, child_scan_mapping.clone()).with_filter(filter),
+                );
+            }
+            None
+        };
+        // The plan's own mapping is what its rows follow, whether they come
+        // from the scan alone or through the sub-joins applied above.
+        let child_computing =
+            self.admitted_function_fields(&target_collection, child_plan.document_map());
+
+        // Insert ACP permission filter for the child collection (if ACP-protected).
+        let (gated_plan, reads_gated) =
+            self.wrap_reporting_gate(child_plan, &target_collection, child_computing, None);
+        child_plan = gated_plan;
+        if let Some(filter) = child_deferred_filter {
             child_plan = Box::new(
                 SelectNode::new(child_plan, child_scan_mapping.clone()).with_filter(filter),
             );
         }
-
-        // Insert ACP permission filter for the child collection (if ACP-protected).
-        let (gated_plan, reads_gated) =
-            self.wrap_reporting_gate(child_plan, &target_collection, None);
-        child_plan = gated_plan;
 
         let mut child_scope_path = scope_path.to_vec();
         child_scope_path.push(output_name);
@@ -357,7 +395,6 @@ impl Planner {
             &child_scope_path,
             reads_gated,
         )?;
-
         child_plan = self.add_similarity_nodes(
             child_plan,
             nested_select,

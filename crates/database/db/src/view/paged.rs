@@ -280,7 +280,7 @@ impl crate::database::DB {
     /// The build's output, in the form its generation was started in, whatever
     /// the view's storage was when the build was asked for
     /// (`ViewBuildStorage`'s `Write`).
-    async fn view_output(&self, build: &Build) -> Result<BuildOutput> {
+    async fn view_output(self: &Arc<Self>, build: &Build) -> Result<BuildOutput> {
         let view = &build.view;
         let txn = Arc::new(self.new_txn(true).await?);
         let output = async {

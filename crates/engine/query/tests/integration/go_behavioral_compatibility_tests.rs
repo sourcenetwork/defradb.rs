@@ -532,3 +532,22 @@ fn test_p2_string_vs_int_comparison_returns_false() {
     let result = filter.matches(&fields, &mapping);
     assert!(!result.unwrap());
 }
+
+#[test]
+fn child_average_uses_scalar_items_without_a_field_name() {
+    workers::block_on(async {
+        let collection = CollectionVersion::new("Posts", "v1", "posts", vec![]);
+        let mut mapping = DocumentMapping::new();
+        mapping.add(0, "ratings");
+        mapping.add(1, "AVG");
+        let doc = Doc::with_fields(vec![Some(json!([2, null, 5]))]);
+        let scan = ScanNode::new(collection, mapping.clone()).with_docs(vec![doc]);
+        let mut avg = AverageNode::new(Box::new(scan), mapping, 0, 1)
+            .with_child_aggregate_source(0, String::new())
+            .with_child_aggregate_target(query::mapper::AggregateTarget::new("ratings"));
+        avg.init().await.unwrap();
+        assert!(avg.next().await.unwrap());
+        assert_eq!(avg.value().get(1), Some(&json!(3.5)));
+        assert!(!avg.next().await.unwrap());
+    });
+}

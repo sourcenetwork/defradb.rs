@@ -300,7 +300,8 @@ impl LensedAutoCommitFetcher {
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Document> {
         let kms = self.db.kms();
-        self.db
+        let read = self
+            .db
             .read_lent(|txn| async move {
                 VersionedFetcher::with_kms(Some(txn), kms, caller_identity.cloned())
                     .get_document_at_cid(cid, expected_doc_id, collection.clone())
@@ -315,7 +316,12 @@ impl LensedAutoCommitFetcher {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 other => query::error::QueryError::execution(other.to_string()),
-            })
+            })?;
+        // A CID read reconstructs a document the caller may not be allowed to
+        // read, and no permission check has run yet: the query path admits the
+        // caller's documents first and computes their function fields, so a
+        // document nobody may read is never transformed.
+        Ok(read)
     }
 
     pub(super) async fn get_documents_at_cid_impl(
@@ -326,7 +332,8 @@ impl LensedAutoCommitFetcher {
         caller_identity: Option<&identity::Did>,
     ) -> query::error::Result<Vec<Document>> {
         let kms = self.db.kms();
-        self.db
+        let read = self
+            .db
             .read_lent(|txn| async move {
                 VersionedFetcher::with_kms(Some(txn), kms, caller_identity.cloned())
                     .get_documents_at_cid(
@@ -346,6 +353,10 @@ impl LensedAutoCommitFetcher {
                     query::error::QueryError::HistoryPruned { doc_id, cid }
                 }
                 other => query::error::QueryError::execution(other.to_string()),
-            })
+            })?;
+        // A CID read hands out the reconstructed documents untransformed: the
+        // query path admits the caller's documents first and computes their
+        // function fields, so a document nobody may read is never transformed.
+        Ok(read)
     }
 }

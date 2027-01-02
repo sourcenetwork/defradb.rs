@@ -101,6 +101,7 @@ impl QueryRunner {
             .with_chunk_cut_cache(self.chunk_cuts.clone())
             .with_cutters(self.cutters.clone())
             .with_index_estimates(index_estimates)
+            .with_function_fields(self.function_fields_of(select).await)
             .with_live_views(live_views)
             .with_view_orders(view_orders);
         if !fts_scores.is_empty() {

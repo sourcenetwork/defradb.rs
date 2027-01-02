@@ -34,7 +34,7 @@
 (*     view_source (every way in calls it)                                 *)
 (*   crates/database/db/src/collection/ops/create.rs                                *)
 (*     DB::stage_new_collections,                                         *)
-(*     DB::require_view_transforms (the lens config, in the transaction)   *)
+(*     DB::require_lens_transforms (the lens config, in the transaction)   *)
 (*   crates/database/db/src/txn/registry/views.rs DB::stage_view (NAC)     *)
 (*   crates/database/db/src/definition/migration/committed_lenses.rs DB::add_lens,  *)
 (*     DB::commit_synced_lens, write_lens_config                           *)

@@ -370,7 +370,7 @@ pub fn generate_schema(
         object_type = object_type.with_field(GqlField::new(&field.name, gql_type.clone()));
 
         // Add to create input (skip _docID as it's auto-generated)
-        if field.name != "_docID" {
+        if field.name != "_docID" && field.function.is_none() {
             // A Blob is written as the base64 of its bytes, which no object holds.
             let input_type = if field.kind.is_blob() {
                 GqlType::string()

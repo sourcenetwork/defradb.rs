@@ -118,6 +118,9 @@ pub fn lens_doc_to_document(
         if field.name == DOC_ID_FIELD {
             continue;
         }
+        if field.function.is_some() {
+            continue;
+        }
         if let Some(value) = lens_doc.remove(&field.name) {
             let value = json_to_native_value(&value, &field.name, collection.schema());
             doc.set_unchecked(field.name.clone(), with_seal_key(value, original_doc));

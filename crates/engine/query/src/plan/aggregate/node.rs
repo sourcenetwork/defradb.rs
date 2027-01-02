@@ -267,7 +267,7 @@ where
                 if let Some(ref target) = self.child_target {
                     Op::accumulate_from_group(
                         &mut acc,
-                        select_target_items(items, target)?,
+                        select_target_items(items, target, None)?,
                         field_name,
                         target.group_by.as_ref(),
                     );

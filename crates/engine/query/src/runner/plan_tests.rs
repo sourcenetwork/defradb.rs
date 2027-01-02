@@ -5,7 +5,7 @@ use crate::planner::{Doc, PlanNode};
 use crate::Result;
 use serde_json::{json, Value as JsonValue};
 
-use super::{build_plan, doc_to_json, ScanSource};
+use super::{build_plan, doc_to_json, PlanAccess, ScanSource};
 
 #[test]
 #[mantra_macros::req_test("defra.query.simple.large_read_ownership")]
@@ -68,9 +68,13 @@ fn a_chunk_collection_is_refused_off_the_planner() {
         ScanSource::Docs(Vec::new()),
         DocumentMapping::default(),
         chunks_col,
-        None,
-        None,
-        QueryLimits::default(),
+        PlanAccess {
+            acp_filter: None,
+            app_read: None,
+            query_limits: QueryLimits::default(),
+            function_fields: &crate::function_fields::FunctionFields::None,
+            computing: None,
+        },
     );
 
     let Err(error) = refused else {
@@ -130,9 +134,13 @@ fn a_float_sum_target_cancels_through_the_plan() {
         ScanSource::Docs(docs),
         mapping,
         collection,
-        None,
-        None,
-        QueryLimits::default(),
+        PlanAccess {
+            acp_filter: None,
+            app_read: None,
+            query_limits: QueryLimits::default(),
+            function_fields: &crate::function_fields::FunctionFields::None,
+            computing: None,
+        },
     )
     .unwrap();
 
@@ -190,9 +198,13 @@ fn a_fractional_float_sum_prints_as_a_float() {
         ScanSource::Docs(docs),
         mapping,
         collection,
-        None,
-        None,
-        QueryLimits::default(),
+        PlanAccess {
+            acp_filter: None,
+            app_read: None,
+            query_limits: QueryLimits::default(),
+            function_fields: &crate::function_fields::FunctionFields::None,
+            computing: None,
+        },
     )
     .unwrap();
 
