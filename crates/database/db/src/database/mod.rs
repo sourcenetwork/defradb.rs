@@ -538,6 +538,10 @@ pub struct DB {
     /// `?Send`, so wrapping it in an `Arc` would be an `Arc` over a value that
     /// is neither `Send` nor `Sync`.
     merge_governance: regolith::sync::OnceCell<crate::merge::governance::MergeGovernance>,
+    /// The app's say over which documents a peer may receive. Set once,
+    /// before any serving path answers.
+    peer_read_validator:
+        regolith::sync::OnceCell<Option<Arc<dyn crate::peer_read::PeerReadValidator>>>,
     /// Which replicated documents this node registers with a remote ACP
     /// provider. Set once, before replication starts.
     replica_registration: regolith::sync::OnceCell<Arc<crate::merge::ReplicaRegistration>>,
@@ -762,6 +766,7 @@ impl DB {
             node_access_writes: regolith::sync::OnceCell::new(),
             dac_policies: regolith::sync::OnceCell::new(),
             merge_governance: regolith::sync::OnceCell::new(),
+            peer_read_validator: regolith::sync::OnceCell::new(),
             replica_registration: regolith::sync::OnceCell::new(),
             local_commit_release: regolith::sync::OnceCell::new(),
             txn_broadcaster: regolith::sync::OnceCell::new(),
@@ -1057,6 +1062,32 @@ impl DB {
 
     pub fn merge_governance(&self) -> Option<&crate::merge::governance::MergeGovernance> {
         self.merge_governance.get()
+    }
+
+    /// Install the app's say over which documents a peer may receive. First
+    /// call wins, and it must come before the peer starts: an install after
+    /// that, or a second one, is an error.
+    pub fn set_peer_read_validator(
+        &self,
+        validator: Arc<dyn crate::peer_read::PeerReadValidator>,
+    ) -> Result<()> {
+        // One decision: a started peer has already filled the cell with none.
+        self.peer_read_validator.set(Some(validator)).map_err(|_| {
+            Error::Other("install the peer-read validator before the peer starts".into())
+        })
+    }
+
+    /// Record that a peer runs over this database, so the peer-read validator
+    /// can no longer be installed.
+    pub fn mark_peer_started(&self) {
+        let _ = self.peer_read_validator.set(None);
+    }
+
+    /// The installed peer-read validator, if any.
+    pub fn peer_read_validator(&self) -> Option<&Arc<dyn crate::peer_read::PeerReadValidator>> {
+        self.peer_read_validator
+            .get()
+            .and_then(|installed| installed.as_ref())
     }
 
     /// Register replicated documents of the listed collections with a remote

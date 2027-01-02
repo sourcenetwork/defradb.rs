@@ -189,6 +189,7 @@ registry! {
     ExpectHeldCompiledQueryRan => [v("node.expectHeldCompiledQueryRan")],
     Restart => [v("node.stop").all(&["stop"]).implied(&[("stop", "true")]), v("node.restart")],
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
+    SetPeerReadValues => [v("peer.setReadValues")],
     Start => [v("node.startNAC")],
     StorageStats => [v("storage.stats")],
     CreateStoreBackup => [v("storage.backupCreate")],

@@ -21,6 +21,9 @@ mod car_serving;
 #[path = "../../../tests/unit/cid_check.rs"]
 mod cid_check;
 
+#[path = "../../../tests/unit/peer_read_gate.rs"]
+mod peer_read_gate;
+
 #[path = "../../../tests/unit/selected_car_authority.rs"]
 #[cfg(not(target_arch = "wasm32"))]
 mod selected_car_authority;
@@ -430,6 +433,8 @@ where
             crate::sync::car_authorization::RootedAuthorizationProgress::new(),
         ),
         document_acp: super::new_document_acp_cell(),
+        peer_read: None,
+        peer_read_reply_limit: None,
         #[cfg(feature = "kms")]
         kms_transport: Arc::new(regolith::sync::OnceCell::new()),
     };

@@ -111,7 +111,10 @@ type ChosenIndexes = HopscotchMap<(String, String), Option<Arc<SimpleIndex>>, Ra
 /// `OnceCell` and the memos are lock-free maps: two reads that race to fill
 /// the same entry compute the same value from the same snapshot.
 pub(crate) struct DbMergeView<'a> {
-    handler: &'a DbMergeHandler,
+    /// The merge handler this view belongs to; `None` for a view that only
+    /// reads the store and loads no block.
+    handler: Option<&'a DbMergeHandler>,
+    db: &'a Arc<crate::database::DB>,
     snapshot: OnceCell<DbTxn>,
     /// The index chosen for each (collection, field) looked up this verdict.
     pub(super) indexes: ChosenIndexes,
@@ -123,8 +126,19 @@ pub(crate) struct DbMergeView<'a> {
 
 impl<'a> DbMergeView<'a> {
     pub(crate) fn new(handler: &'a DbMergeHandler) -> Self {
+        Self::over(&handler.db, Some(handler))
+    }
+
+    /// A view over `db` alone: its reads come from the store, and a read that
+    /// needs a block answers an error rather than loading one.
+    pub(crate) fn over_db(db: &'a Arc<crate::database::DB>) -> Self {
+        Self::over(db, None)
+    }
+
+    fn over(db: &'a Arc<crate::database::DB>, handler: Option<&'a DbMergeHandler>) -> Self {
         Self {
             handler,
+            db,
             snapshot: OnceCell::new(),
             indexes: HopscotchMap::with_hasher(RandomState::default()),
             deleted: HopscotchMap::with_hasher(RandomState::default()),
@@ -138,7 +152,10 @@ impl<'a> DbMergeView<'a> {
     }
 
     async fn load(&self, cid: &Cid) -> Result<Option<Block>, String> {
-        match self.handler.cached_block_bytes(cid).await {
+        let Some(handler) = self.handler else {
+            return Err("this view reads the store only and loads no block".to_string());
+        };
+        match handler.cached_block_bytes(cid).await {
             Ok(Some(data)) => Block::from_dag_cbor(&data)
                 .map(Some)
                 .map_err(|error| error.to_string()),
@@ -223,7 +240,12 @@ impl MergeView for DbMergeView<'_> {
     async fn genesis(&self, cid: &Cid) -> crate::Result<Option<Cid>> {
         let mut current = *cid;
         for depth in 0.. {
-            self.handler
+            let Some(handler) = self.handler else {
+                return Err(crate::Error::Other(
+                    "this view reads the store only and loads no block".to_string(),
+                ));
+            };
+            handler
                 .ensure_merge_depth_merge(&current, depth)
                 .map_err(|error| error.to_string())?;
             let Some(block) = self.load(&current).await? else {
@@ -294,8 +316,7 @@ impl DbMergeView<'_> {
     pub(super) async fn snapshot(&self) -> Result<&DbTxn, String> {
         self.snapshot
             .get_or_try_init(async {
-                self.handler
-                    .db
+                self.db
                     .new_txn(true)
                     .await
                     .map_err(|error| error.to_string())
@@ -303,9 +324,33 @@ impl DbMergeView<'_> {
             .await
     }
 
+    /// The merged fields of `doc_id` in `collection`, deleted or not: those
+    /// `names` picks, or every field when `names` is empty. `None` when the
+    /// collection or the document is unknown here.
+    pub(crate) async fn document_fields(
+        &self,
+        collection: &str,
+        doc_id: &str,
+        names: &[&str],
+    ) -> Result<Option<Vec<(String, FieldValue)>>, String> {
+        let Some((_, document)) = self.document(collection, doc_id).await? else {
+            return Ok(None);
+        };
+        let mut fields: Vec<(String, FieldValue)> = document
+            .field_names()
+            .filter(|name| names.is_empty() || names.contains(name))
+            .filter_map(|name| {
+                document
+                    .get(name)
+                    .map(|value| (name.to_string(), FieldValue::Value(value.clone())))
+            })
+            .collect();
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Some(fields))
+    }
+
     fn collection(&self, name: &str) -> Result<Option<Collection>, String> {
-        self.handler
-            .db
+        self.db
             .get_collection(name)
             .map_err(|error| error.to_string())
     }
@@ -343,6 +388,28 @@ impl DbMergeView<'_> {
             .map_err(|error| error.to_string())?
             .map(|(document, _)| document);
         Ok(document.map(|document| (collection, document)))
+    }
+
+    /// The canonical id of `doc_id` in `collection`, on this view's snapshot.
+    /// `None` when the collection or the id is unknown here.
+    pub(crate) async fn canonical_doc_id(
+        &self,
+        collection: &str,
+        doc_id: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(collection) = self.collection(collection)? else {
+            return Ok(None);
+        };
+        let Ok(parsed) = doc_id.parse::<DocID>() else {
+            return Ok(None);
+        };
+        let txn = self.snapshot().await?;
+        let systemstore = txn.systemstore().map_err(|error| error.to_string())?;
+        let resolved = collection
+            .resolve_doc_identity(&systemstore, &parsed)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(resolved.map(|(_, canonical)| canonical.to_string()))
     }
 
     /// Every merged document of `collection` on this verdict's snapshot,

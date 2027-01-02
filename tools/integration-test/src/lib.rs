@@ -24,6 +24,7 @@ pub mod merge_validator;
 pub mod multiplier;
 pub mod node_scope;
 pub mod nodes;
+pub mod peer_read_field;
 mod placement;
 pub mod process;
 mod purge;

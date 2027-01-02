@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use db::merge::governance::{MergeGovernance, MergeValidator};
+use db::peer_read::PeerReadValidator;
 use query::access_hooks::{ReadValidator, WriteValidator};
 
 /// An app's own access control for a P2P node.
@@ -17,12 +18,17 @@ use query::access_hooks::{ReadValidator, WriteValidator};
 /// merges as any other.
 /// The read and write validators are node-local and narrow what this node's
 /// clients may do; they compose with ACP and never widen it.
+/// The peer-read validator narrows what a peer receives on document sync,
+/// block requests and collection history, after every other check this node
+/// makes; it composes with the replicator registration, a rooted CAR grant and
+/// `AccessMode::Open`, and never widens them.
 #[derive(Clone, Default)]
 pub struct AccessHooks {
     governed: Vec<String>,
     merge: Option<Arc<dyn MergeValidator>>,
     read: Option<Arc<dyn ReadValidator>>,
     write: Option<Arc<dyn WriteValidator>>,
+    peer_read: Option<Arc<dyn PeerReadValidator>>,
 }
 
 impl AccessHooks {
@@ -51,12 +57,21 @@ impl AccessHooks {
         self
     }
 
-    pub(crate) fn install(&self, database: &db::DB) {
+    pub fn with_peer_read_validator(mut self, validator: Arc<dyn PeerReadValidator>) -> Self {
+        self.peer_read = Some(validator);
+        self
+    }
+
+    pub(crate) fn install(&self, database: &db::DB) -> db::Result<()> {
         let governance = MergeGovernance::new(self.governed.iter().cloned());
         database.set_merge_governance(match &self.merge {
             Some(validator) => governance.with_validator(validator.clone()),
             None => governance,
         });
+        match &self.peer_read {
+            Some(validator) => database.set_peer_read_validator(validator.clone()),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn apply(&self, runner: query::QueryRunner) -> query::QueryRunner {

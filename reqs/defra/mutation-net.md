@@ -689,6 +689,16 @@ When no connected peer answered, one taking the request and never replying and o
 
 A node whose only connected peer admits no request (its rate bucket is empty and does not refill) syncs an `@branchable` collection; the peer answers with its rate-limit error and the sync fails with `branchable collection sync refused by every peer that answered: rate limited: too many requests, retry later`.
 
+# `defra.net.sync.retry_parts`: A document sync asks again in smaller requests
+
+- **Parents:** ["defra.net.sync"]
+- **Scope:** "a crate test, not testo: `crates/surfaces/p2p-adapter/src/doc_sync/sync.rs` (`a_request_splits_into_at_most_four_parts`, `the_next_attempt_keeps_only_parts_holding_a_missing_document`, `a_retry_asks_in_parts_holding_the_missing_documents`) drives the retry with a recording dispatch that reports merges without a live transport, which no testo client can hold still"
+
+A document sync that still misses documents asks again, up to three times
+in all. Each time it splits the requests that miss a document into at most
+four parts and sends only the parts that hold a missing one, so a peer that
+could not finish one large reply gets further with each attempt.
+
 # `defra.net.replicator.collection_scope`: The receiving node scopes the ordinary replicator exception by collection
 
 - **Parents:** ["go.net.replicator.push"]
