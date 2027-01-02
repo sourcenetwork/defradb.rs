@@ -310,6 +310,10 @@ Piece list (`PieceList`):
 - `neg_constant_digest_collides`, `cuts_whole`: `[propext]`
 - `valueId_cut_independent`: *(no axioms)*
 
+SDL empty types (`SdlEmptyTypes`):
+
+- `SdlEmptyTypes.split`, `SdlEmptyTypes.literal_intact`, `SdlEmptyTypes.adjacent`: `[propext]`
+
 Optional float lists (`OptionalList`):
 
 - `present`, `missing`: *(no axioms)*

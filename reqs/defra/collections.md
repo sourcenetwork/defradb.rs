@@ -8,7 +8,9 @@ Adding an SDL type (empty, with scalar fields, with inline arrays, several types
 # `go.collection_version.define.default_values`: `@default` field values
 
 - **Parents:** ["go.collection_version.define"]
-- **Scenarios:** ["collection_version.collection-version-with-default-field-values", "collection_version.with-default-field-value-no-arg-returns-error", "collection_version.with-default-field-value-on-list-returns-error", "collection_version.with-default-field-value-on-relation-returns-error", "collection_version.with-incorrect-default-field-value-type-returns-error", "collection_version.with-invalid-default-field-value-type-returns-error", "collection_version.with-unknown-default-field-arg-returns-error"]
+- **Scenarios:** ["collection_version.collection-version-with-default-field-values", "collection_version.string-defaults-preserve-empty-type-text", "collection_version.with-default-field-value-no-arg-returns-error", "collection_version.with-default-field-value-on-list-returns-error", "collection_version.with-default-field-value-on-relation-returns-error", "collection_version.with-incorrect-default-field-value-type-returns-error", "collection_version.with-invalid-default-field-value-type-returns-error", "collection_version.with-unknown-default-field-arg-returns-error"]
+
+A String default keeps its decoded text exactly, including `type Note {}` or `interface I {}` in quoted or block strings. A real empty type in the same SDL still has only `_docID` in its collection definition.
 
 `@default(<kind>: value)` on a scalar field records the default in the collection definition. A value of the wrong kind fails with `default value is invalid. Field: active, Expected: Boolean, Actual: Int, Value: 10`; no argument fails with `default value must specify one argument. Field: name`; an unknown argument fails with `Unknown argument "bool" on directive "@default"`; a default on a relation or list fails with `default value is not allowed for this field type. Name: friend, Type: User` / `Type: List`.
 

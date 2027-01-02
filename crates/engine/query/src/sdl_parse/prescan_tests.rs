@@ -261,20 +261,15 @@ fn preprocess_empty_types_respects_word_boundary() {
 fn preprocess_empty_types_nested_comments_and_unicode() {
     let placeholder = EMPTY_TYPE_PLACEHOLDER;
 
-    assert_eq!(
-        preprocess_empty_types("type Outer { type Inner {} }"),
-        format!("type Outer {{ type Inner {{ {placeholder}: String }} }}")
-    );
-
-    assert_eq!(
-        preprocess_empty_types("type Outer @d1(type Inner {}) @d2(x) invalid"),
-        format!("type Outer @d1(type Inner {{ {placeholder}: String }}) @d2(x) invalid")
-    );
-
-    assert_eq!(
-        preprocess_empty_types("# type Empty {}"),
-        format!("# type Empty {{ {placeholder}: String }}")
-    );
+    for text in [
+        "type Outer { type Inner {} }",
+        "type Outer @d1(type Inner {}) @d2(x) invalid",
+        "# type Empty {}",
+        r#""type Note {}" "#,
+        r#""""interface I {}""""#,
+    ] {
+        assert_eq!(preprocess_empty_types(text), text);
+    }
 
     let with_comment = "type A { # comment\n }";
     assert_eq!(preprocess_empty_types(with_comment), with_comment);
@@ -286,6 +281,32 @@ fn preprocess_empty_types_nested_comments_and_unicode() {
 
     let malformed = "type A @dir(unclosed {} type B @ {}";
     assert_eq!(preprocess_empty_types(malformed), malformed);
+}
+
+#[test]
+fn preprocess_empty_types_preserves_escaped_delimiters() {
+    let placeholder = EMPTY_TYPE_PLACEHOLDER;
+    let prefix = concat!(
+        "# \"\"\" type Fake {} 𝄞\r",
+        r#""café \" type Note {} \\""#,
+        "\n",
+        r#""""漢字 \""" interface I {} # """"#,
+        "\n",
+        "type # interface NotReal {} \"\n",
+        r#"A @policy(id: ") {} type Fake {}", resource: "résumé") "#,
+    );
+    assert_eq!(
+        preprocess_empty_types(&format!("{prefix}{{}}interface B{{}}")),
+        format!("{prefix}{{ {placeholder}: String }}interface B{{ {placeholder}: String }}")
+    );
+
+    for unfinished in [
+        r#""type Note {}"#,
+        r#""""interface I {}"#,
+        "\"trailing backslash\\",
+    ] {
+        assert_eq!(preprocess_empty_types(unfinished), unfinished);
+    }
 }
 
 #[test]

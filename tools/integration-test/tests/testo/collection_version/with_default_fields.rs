@@ -8,6 +8,55 @@ use serde_json::json;
 
 #[test]
 #[mantra_macros::req_test("go.collection_version.define.default_values")]
+fn string_defaults_preserve_empty_type_text() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            AddCollection {
+                sdl: r#"
+                    type Users {
+                        block: String @default(value: """東京 # interface I {}""")
+                        literal: String @default(value: "type Note {}")
+                        ordinary: String @default(value: "café")
+                        quoted: String @default(value: "\"interface I {}\"")
+                    }
+                    # "type Decoy {}
+                    type Empty {}
+                "#
+                .into(),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                expected_data: json!({
+                    "collections": [
+                        m::object(json!({
+                            "Name": "Empty",
+                            "Fields": [m::object(json!({ "Name": "_docID" }))],
+                        })),
+                        m::object(json!({
+                            "Name": "Users",
+                            "Fields": [
+                                m::object(json!({ "Name": "_docID" })),
+                                m::object(json!({ "Name": "block", "DefaultValue": "東京 # interface I {}" })),
+                                m::object(json!({ "Name": "literal", "DefaultValue": "type Note {}" })),
+                                m::object(json!({ "Name": "ordinary", "DefaultValue": "café" })),
+                                m::object(json!({ "Name": "quoted", "DefaultValue": "\"interface I {}\"" })),
+                            ],
+                        })),
+                    ],
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.collection_version.define.default_values")]
 fn collection_version_with_default_field_values() {
     TestCase {
         id: integration_test::scenario_id!(),
