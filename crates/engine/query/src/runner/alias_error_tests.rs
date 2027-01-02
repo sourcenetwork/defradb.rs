@@ -288,9 +288,7 @@ fn a_refused_write_names_the_old_doc_id_the_caller_gave() {
                 true,
             );
             let runner = runner.with_write_validator(Arc::new(Refusing));
-            let response = runner
-                .execute(QueryRequest::new(mutation.as_str()))
-                .await;
+            let response = runner.execute(QueryRequest::new(mutation.as_str())).await;
             let errors: Vec<_> = response.errors.iter().map(|e| e.message.as_str()).collect();
             assert_eq!(errors, [refusal.as_str()]);
 
