@@ -88,11 +88,11 @@ pub struct DocumentGetArgs {
 /// Arguments for document update command
 #[derive(Args, Debug)]
 pub struct DocumentUpdateArgs {
-    /// Document ID
-    #[arg(long = "docID")]
+    /// Document ID (instead of --filter)
+    #[arg(long = "docID", conflicts_with = "filter")]
     pub doc_id: Option<String>,
 
-    /// Document filter
+    /// Document filter (instead of --docID)
     #[arg(long)]
     pub filter: Option<String>,
 
@@ -104,11 +104,11 @@ pub struct DocumentUpdateArgs {
 /// Arguments for document delete command
 #[derive(Args, Debug)]
 pub struct DocumentDeleteArgs {
-    /// Document ID
-    #[arg(long = "docID")]
+    /// Document ID (instead of --filter)
+    #[arg(long = "docID", conflicts_with = "filter")]
     pub doc_id: Option<String>,
 
-    /// Document filter
+    /// Document filter (instead of --docID)
     #[arg(long)]
     pub filter: Option<String>,
 }

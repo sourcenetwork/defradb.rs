@@ -203,6 +203,15 @@ Only `http` and `https` schemes are accepted, including when the input names a s
 
 The client signs and sends the same normalized URL. Before loading an identity, the `--identity` of `client p2p manage` included, it refuses non-loopback HTTP with `identity requires HTTPS outside loopback`. Anonymous HTTP remains available. Embedded credentials fail with `endpoint credentials are not allowed` without echoing them.
 
+# `defra.cli.client.write_selector`: Document writes take one target selector
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["node::client_write::document_writes_require_one_selector", "node::client_write::document_writes_use_the_selected_target"]
+
+For `client document update` and `client document delete`, `--docID` targets one document and `--filter` targets the matching documents. Passing both exits with status 2 before contacting the node. The error is `the argument '--docID <DOC_ID>' cannot be used with '--filter <FILTER>'` or, in reverse order, `the argument '--filter <FILTER>' cannot be used with '--docID <DOC_ID>'`.
+
+Supply `--collection-name` for both commands and `--updater` for update. With these inputs but no selector, the client sends no request and reports `missing required input: --docID or --filter is required for update` or `missing required input: --docID or --filter is required for delete`. An update with a collection but no updater reports `missing required input: --updater is required for update` first.
+
 # `defra.cli.identity.vera_delegation`: `--identity` acts on a vera.rs node under the identity's own Vera delegation
 
 - **Parents:** ["go.acp.dac.p2p.remote-dac"]
