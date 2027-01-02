@@ -173,6 +173,7 @@ mod tests {
     }
 
     #[nuclei::test]
+    #[mantra_macros::req_test("defra.piece.fetch.retry")]
     async fn a_peer_that_sends_just_fast_enough_is_given_up_in_the_end() {
         // Every step is in time, and together they take twice the longest reply's.
         let body = PieceReply::Bytes(vec![7; 110 * STEP]).encode().unwrap();
@@ -186,6 +187,7 @@ mod tests {
     }
 
     #[nuclei::test]
+    #[mantra_macros::req_test("defra.piece.fetch.retry")]
     async fn a_peer_that_stops_half_way_is_given_up() {
         let (_, mut slow) = slow(2);
         let error = read_reply(&mut slow, 20 * STEP, PATIENCE)

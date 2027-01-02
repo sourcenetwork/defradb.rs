@@ -57,7 +57,7 @@ A node that holds some of a value's pieces fetches the missing ones and reads th
 # `defra.piece.fetch.retry`: A retry goes to another holder
 
 - **Parents:** ["defra.piece.fetch"]
-- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "pieces::client::link::tests::a_reply_that_takes_longer_than_the_patience_still_arrives", "pieces::handler::tests::a_slow_reader_that_keeps_reading_gets_the_whole_reply", "pieces::handler::tests::a_reader_that_stops_reading_loses_its_stream"]
+- **Scenarios:** ["piece_fetch::tests::a_failed_piece_goes_to_another_peer_and_ends_when_none_is_left", "pieces::client::tests::the_next_peer_is_asked_when_one_refuses", "pieces::client::link::tests::a_reply_that_takes_longer_than_the_patience_still_arrives", "pieces::client::link::tests::a_peer_that_sends_just_fast_enough_is_given_up_in_the_end", "pieces::client::link::tests::a_peer_that_stops_half_way_is_given_up", "pieces::handler::tests::a_slow_reader_that_keeps_reading_gets_the_whole_reply", "pieces::handler::tests::a_reader_that_stops_reading_loses_its_stream"]
 
 A piece fetch that fails at one peer is retried at another peer that holds the piece, not at the one that failed: a piece peer `A` does not answer for is asked of peer `B`, and the read returns its bytes. A `Range: bytes=0-1023` request over a value held by `A` and `B` answers 206 with those bytes when `A` drops the connection and `B` does not.
 
