@@ -48,6 +48,14 @@ Non-null `net.iroh_bind_addr` and `net.iroh_bind_port` supply `net.pinc_bind_add
 
 `defradb start` flags are applied after the file, and the check runs once on the config they leave: a `--pinc-allowed-peers`, `--pinc-bind-addr` or `--pinc-bind-port` flag is the effective setting and overrides both the legacy `net.iroh_*` value and the current `net.pinc_*` one. A malformed or conflicting value in the file that a flag replaces therefore does not fail the start, and a malformed flag value fails it with `invalid config: <the endpoint's words>` (`defra.cli.pinc.config_check`). Without a replacing flag the file's value is validated as above, once, with `invalid net.pinc_allowed_peers: <reason>` for the allowlist even when the legacy list is empty or the file has none.
 
+# `defra.cli.sdl.no_overwrite`: SDL generation requires permission to replace an existing schema
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["commands::sdl::tests::only_one_new_schema_can_claim_the_output", "commands::sdl::tests::an_existing_schema_needs_explicit_replacement"]
+- **Scope:** "Native tests in crates/entry-points/cli/tests/unit/sdl_publish.rs: Testo cannot synchronize two CLI publishers at the output file."
+
+Without `--overwrite`, only one of two `sdl generate` commands writing to the same new path succeeds. The other reports `output file <path> already exists (use --overwrite to replace)` without altering the winner’s schema. `--overwrite` permits replacement; `-o -` still prints to stdout.
+
 # `defra.cli.pinc`: A CLI node's pinc settings
 
 - **Parents:** ["defra"]

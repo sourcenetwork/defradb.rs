@@ -1,3 +1,4 @@
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
@@ -122,19 +123,7 @@ impl SdlGenerateArgs {
         if self.output.as_os_str() == "-" {
             println!("{}", output_sdl);
         } else {
-            if self.output.exists() && !self.overwrite {
-                return Err(Error::Server(format!(
-                    "output file {} already exists (use --overwrite to replace)",
-                    self.output.display()
-                )));
-            }
-            std::fs::write(&self.output, &output_sdl).map_err(|e| {
-                Error::Server(format!(
-                    "failed to write output file {}: {}",
-                    self.output.display(),
-                    e
-                ))
-            })?;
+            self.write_output(&output_sdl)?;
             eprintln!(
                 "Generated schema written to {} ({} types)",
                 self.output.display(),
@@ -144,4 +133,31 @@ impl SdlGenerateArgs {
 
         Ok(())
     }
+
+    fn write_output(&self, output_sdl: &str) -> Result<()> {
+        let result = if self.overwrite {
+            std::fs::write(&self.output, output_sdl)
+        } else {
+            // Check for a competing publisher in the same operation that
+            // creates the file. A prior existence check cannot claim it.
+            match std::fs::File::create_new(&self.output) {
+                Ok(mut file) => file.write_all(output_sdl.as_bytes()),
+                Err(source) if source.kind() == ErrorKind::AlreadyExists => {
+                    return Err(Error::SdlOutputExists {
+                        path: self.output.clone(),
+                        source,
+                    });
+                }
+                Err(source) => Err(source),
+            }
+        };
+        result.map_err(|source| Error::WriteSdl {
+            path: self.output.clone(),
+            source,
+        })
+    }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/sdl_publish.rs"]
+mod tests;

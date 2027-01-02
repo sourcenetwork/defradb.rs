@@ -125,7 +125,7 @@ Plumbing/glue crates with no novel modelable invariant; behavior covered by
 integration tests, Go FFI parity, or unit tests. One line each on why.
 
 - **blockstore** — content-addressing + LRU caching + a clean trait surface; merge-tracking already modeled at protocol level; CID verify reduces to the assumed hash boundary.
-- **cli** — argument parsing and adapter wiring delegate to the modeled protocols. Two CLI rules have their own models: checking the client endpoint scheme (`ClientEndpoint.tla`, `ClientEndpoint.lean`) and resolving the data root once (`CliRootdir.tla`, `CliRootdir.lean`).
+- **cli** — argument parsing and adapter wiring delegate to the modeled protocols. The [CLI models](cli.md#candidates) cover endpoint validation, root-relative paths, Go config keys, migration of legacy peer lists and binds, cleanup of retired Rust network keys, and exclusive SDL creation (`CliSdlPublish`).
 - **crypto** — stateless sign/verify/encrypt/hash/encode; correctness rests on vetted RustCrypto crates; round-trips pinned by go_compat parity tests.
 - **cursor** — pure base64url codec; round-trip + Go byte-parity pinned by go_fixtures cross-language tests.
 - **datastore** — txn-wrapper + namespace-prefix shim; lifecycle enforced by Rust ownership; real isolation lives in storage backends.

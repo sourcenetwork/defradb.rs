@@ -47,9 +47,10 @@ single-active-version invariant, blockstore cache↔storage coherence. (Full row
 
 ### Out of scope — 28 crates
 `survey/INDEX.md` §3 explains which wiring is out of scope in each crate.
-The CLI has two modeled exceptions: the Client endpoint family checks the
-endpoint scheme, and the CLI root directory family checks that commands
-resolve relative paths exactly once.
+The [CLI survey](survey/cli.md#candidates) covers endpoint validation,
+root-relative paths, Go config keys and legacy network settings. It also
+covers how `CliSdlPublish` protects an existing file or a concurrent
+creator's output unless the caller requests `--overwrite`.
 
 ## Build / run everything
 

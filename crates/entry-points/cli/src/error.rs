@@ -240,6 +240,20 @@ pub enum Error {
     #[error(transparent)]
     Query(query::QueryError),
 
+    #[error(
+        "server returned error: output file {path} already exists (use --overwrite to replace)"
+    )]
+    SdlOutputExists {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
+    #[error("server returned error: failed to write output file {path}: {source}")]
+    WriteSdl {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("failed to read file {path}: {source}")]
     ReadFile {
         path: PathBuf,
