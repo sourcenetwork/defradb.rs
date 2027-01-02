@@ -287,12 +287,32 @@ fn a_refused_write_names_the_old_doc_id_the_caller_gave() {
                 },
                 true,
             );
+            let runner = runner.with_write_validator(Arc::new(Refusing));
             let response = runner
-                .with_write_validator(Arc::new(Refusing))
                 .execute(QueryRequest::new(mutation.as_str()))
                 .await;
             let errors: Vec<_> = response.errors.iter().map(|e| e.message.as_str()).collect();
             assert_eq!(errors, [refusal.as_str()]);
+
+            // A transaction's statement asks its validator from the memo.
+            let prepared = crate::prepared::PreparedMutations::default();
+            let Err(QueryError::NeedsInput(input)) = runner
+                .execute_parsed_mutations(
+                    crate::parse_mutations(mutation).unwrap(),
+                    Arc::clone(runner.mutator.as_ref().unwrap()),
+                    None,
+                    Some(runner.read_fetcher()),
+                    Some(&prepared),
+                )
+                .await
+            else {
+                panic!("the statement asks for the validator's answer");
+            };
+            let error = runner
+                .resolve_wave(&prepared.inputs, vec![input])
+                .await
+                .unwrap_err();
+            assert_eq!(error.to_string(), refusal);
         }
     })
     .unwrap()
