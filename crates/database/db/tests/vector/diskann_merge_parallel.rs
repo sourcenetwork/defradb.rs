@@ -10,6 +10,7 @@ use db::index::vector::engine::ann::VectorIndexEngine;
 use db::index::vector::engine::diskann::{
     codec, CodeCache, DiskAnn, DiskAnnParams, MergeCrew, MergeOutcome, MERGE_TXN_BYTES,
 };
+use db::index::vector::engine::diskann::{Codes, Version};
 use db::index::vector::merge_workers::VectorMergeWorkers;
 use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
 use db::{DbDocMutator, DbOptions, DB};
@@ -28,6 +29,9 @@ const THREADS: usize = 4;
 
 /// Small enough that a backlog below takes several merges.
 const SMALL_BUDGET: u64 = 96 * 1024;
+
+/// Room for every code of every version a test's merges load.
+const AMPLE_ROOM: u64 = 1 << 30;
 
 /// Room for a handful of the codes, not for the graph's.
 const LITTLE_ROOM: u64 = 2 * 1024;
@@ -131,31 +135,65 @@ struct Merging {
     resident_codes: bool,
     threads: usize,
     budget: u64,
-    /// The bytes of a code cache the plans load, if any.
+    /// The bytes of a shared code cache, if any.
     cache: Option<u64>,
+    fill: Fill,
+}
+
+/// How the cache gets the codes a merge may rank by.
+#[derive(Debug, Clone, Copy)]
+enum Fill {
+    /// The plan loads them, where its merge reads enough to pay for it.
+    Plan,
+    /// It starts each merge empty at the merge's version, and the walks keep
+    /// what they read.
+    Walks,
 }
 
 /// Merges `store`'s backlog to exhaustion, a plan and a merge per round as the
-/// sweep runs them, on a copy of it. What each merge did, and everything the
-/// store holds after.
-async fn merged(store: &MemoryNodeStore, how: Merging) -> (Vec<MergeOutcome>, String) {
+/// sweep runs them, on a copy of it. What each merge did, everything the store
+/// holds after, and the most bytes the cache held after a merge.
+async fn merged(store: &MemoryNodeStore, how: Merging) -> (Vec<MergeOutcome>, String, u64) {
     let mut index = engine(store.clone(), how.resident_codes)
         .with_merge_budget(how.budget)
         .with_merge_crew(MergeCrew::new(how.threads));
-    if let Some(room) = how.cache {
-        let cache = CodeCache::with_budget(MemoryBudget::new(room));
-        index = index.with_codes(Arc::new(cache));
+    let cache = how
+        .cache
+        .map(|room| Arc::new(CodeCache::with_budget(MemoryBudget::new(room))));
+    if let Some(cache) = &cache {
+        index = index.with_codes(cache.clone());
     }
     let mut rounds = Vec::new();
+    let mut held = 0;
     loop {
         let plan = index.merge_plan().await.unwrap();
         if plan.is_empty() {
-            return (rounds, format!("{:?}", index.store()));
+            return (rounds, format!("{:?}", index.store()), held);
         }
-        index.load_codes(&plan).await.unwrap();
+        match (how.fill, &cache) {
+            (Fill::Walks, Some(cache)) => {
+                let version = version(index.store()).await;
+                cache.replace(version, Codes::default());
+            }
+            _ => index.load_codes(&plan).await.unwrap(),
+        }
         rounds.push(index.merge(plan).await.unwrap());
+        held = held.max(cache.as_ref().map_or(0, |cache| cache.resident_bytes()));
         assert!(rounds.len() < 500, "the merge is not making progress");
     }
+}
+
+/// The version a merge of `store` reads codes at.
+async fn version(store: &MemoryNodeStore) -> Version {
+    let trained = store.get_aux(codec::TRAINED, b"").await.unwrap().unwrap();
+    let graph = store
+        .get_aux(codec::GRAPH_STATE, b"")
+        .await
+        .unwrap()
+        .unwrap();
+    codec::decode_trained(&trained)
+        .unwrap()
+        .version(store.epoch(), &codec::decode_graph_state(&graph).unwrap())
 }
 
 /// Merges `what`'s backlog on one thread and on several, in both layouts, and
@@ -169,11 +207,12 @@ async fn assert_parity(what: Backlog, budget: u64) -> usize {
             threads: 1,
             budget,
             cache: None,
+            fill: Fill::Plan,
         };
-        let (serial_rounds, serial) = merged(&store, how).await;
+        let (serial_rounds, serial, _) = merged(&store, how).await;
         {
             let threads = THREADS;
-            let (parallel_rounds, parallel) = merged(&store, Merging { threads, ..how }).await;
+            let (parallel_rounds, parallel, _) = merged(&store, Merging { threads, ..how }).await;
             assert_eq!(
                 parallel_rounds, serial_rounds,
                 "{what:?}, resident codes {resident_codes}, {threads} threads: other merges"
@@ -252,11 +291,12 @@ fn a_cache_the_budget_cannot_fill_merges_the_same_on_any_thread_count() {
             threads: 1,
             budget: MERGE_TXN_BYTES,
             cache: Some(LITTLE_ROOM),
+            fill: Fill::Plan,
         };
-        let (serial_rounds, serial) = merged(&store, how).await;
+        let (serial_rounds, serial, _) = merged(&store, how).await;
         let plain = merged(&store, Merging { cache: None, ..how }).await;
         assert!(serial == plain.1, "the cache changes nothing on one thread");
-        let (parallel_rounds, parallel) = merged(
+        let (parallel_rounds, parallel, _) = merged(
             &store,
             Merging {
                 threads: THREADS,
@@ -271,6 +311,42 @@ fn a_cache_the_budget_cannot_fill_merges_the_same_on_any_thread_count() {
             graph as u64 * (DIMENSIONS as u64 / 2) > LITTLE_ROOM,
             "the budget holds every code"
         );
+    })
+    .unwrap()
+}
+
+/// The production setting: resident codes and a shared cache with room for
+/// them all, loaded by the plan or filled by the walks, several at once.
+#[test]
+#[mantra_macros::req_test("defra.node.vector_merge_workers")]
+fn a_cache_with_room_merges_the_same_on_any_thread_count() {
+    workers::block_on(async {
+        for what in [Backlog::Moved, Backlog::ReInserted] {
+            let store = backlog(true, what).await;
+            let how = Merging {
+                resident_codes: true,
+                threads: 1,
+                budget: MERGE_TXN_BYTES,
+                cache: None,
+                fill: Fill::Plan,
+            };
+            let (serial_rounds, serial, _) = merged(&store, how).await;
+            for fill in [Fill::Plan, Fill::Walks] {
+                for threads in [1, THREADS] {
+                    let cached = Merging {
+                        threads,
+                        cache: Some(AMPLE_ROOM),
+                        fill,
+                        ..how
+                    };
+                    let (rounds, merged, held) = merged(&store, cached).await;
+                    let at = format!("{what:?}, {fill:?}, {threads} threads");
+                    assert_eq!(rounds, serial_rounds, "{at}: other merges");
+                    assert!(merged == serial, "{at}: another store");
+                    assert!(held > 0, "{at}: the cache held no code");
+                }
+            }
+        }
     })
     .unwrap()
 }
@@ -427,7 +503,8 @@ fn a_sweep_leaves_the_same_store_on_any_thread_count() {
             &defra_core::RequestContext::ambient(),
             &format!(
                 "type Notes {{ embedding: [Float32!] @index(name: \"by_embedding\", \
-                 vector: {{dimensions: {DIMENSIONS}, diskann: {{R: 24, m: 8, codesOnly: true}}}}) }}"
+                 vector: {{dimensions: {DIMENSIONS}, diskann: {{R: 24, m: 8, codesOnly: true, \
+                 residentCodes: true}}}}) }}"
             ),
         )
         .await

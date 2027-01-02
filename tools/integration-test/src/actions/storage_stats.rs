@@ -138,6 +138,8 @@ impl Action for StorageStats {
 
 /// Past anything a sweep takes to merge a test's backlog.
 const MERGE_DEADLINE: Duration = Duration::from_secs(120);
+/// A merge landing signals nothing, so the backlog is read again this often.
+const MERGE_POLL: Duration = Duration::from_millis(20);
 
 /// Reads the node's storage report until no vector is pending a merge, as the
 /// node's periodic vector index sweep takes them into its graphs.
@@ -183,7 +185,7 @@ impl Op for AwaitVectorMerge {
                     "a vector backlog never merged: {report}"
                 )));
             }
-            std::thread::yield_now();
+            std::thread::sleep(MERGE_POLL);
         }
     }
 }

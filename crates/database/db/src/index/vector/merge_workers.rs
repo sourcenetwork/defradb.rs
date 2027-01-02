@@ -128,12 +128,12 @@ mod threads {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    /// The merges one database runs on threads of their own, and the flag
+    /// The merges one database runs on threads of their own, and the signal
     /// that tells them it is closing. A merge is counted from before its
     /// transaction opens until its thread holds nothing of the store.
     #[derive(Debug, Default)]
     pub(crate) struct MergeThreads {
-        closing: Arc<AtomicBool>,
+        closing: Arc<regolith::sync::Event>,
         running: AtomicUsize,
         ended: regolith::sync::Notify,
     }
@@ -162,10 +162,10 @@ mod threads {
 
         /// Tells every merge running to stop.
         pub(crate) fn close(&self) {
-            self.closing.store(true, Ordering::SeqCst);
+            self.closing.set();
         }
 
-        pub(crate) fn closing(&self) -> Arc<AtomicBool> {
+        pub(crate) fn closing(&self) -> Arc<regolith::sync::Event> {
             Arc::clone(&self.closing)
         }
 

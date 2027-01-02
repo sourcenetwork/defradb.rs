@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rapidhash::RapidHashMap;
-use regolith::sync::ArrayQueue;
+use regolith::sync::{ArrayQueue, Event};
 
 use super::codec::GraphState;
 use super::merge::Round;
@@ -55,7 +55,7 @@ pub struct MergeCrew {
     /// Set once nothing waits for the merge any more.
     cancelled: Arc<AtomicBool>,
     /// Set once the database closes.
-    closing: Arc<AtomicBool>,
+    closing: Arc<Event>,
 }
 
 impl MergeCrew {
@@ -75,7 +75,7 @@ impl MergeCrew {
         threads: usize,
         pool: Option<workers::Pool>,
         cancelled: Arc<AtomicBool>,
-        closing: Arc<AtomicBool>,
+        closing: Arc<Event>,
     ) -> Self {
         Self {
             threads,
@@ -94,7 +94,7 @@ impl MergeCrew {
     }
 
     pub(crate) fn stopped(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst) || self.closing.load(Ordering::SeqCst)
+        self.cancelled.load(Ordering::SeqCst) || self.closing.is_set()
     }
 
     /// An error once the merge is to stop, which discards its transaction.
@@ -251,7 +251,6 @@ where
                 if !self.has_room(round, more) {
                     break 'slice;
                 }
-                crew.check()?;
                 dealt += 1;
                 // The read of the node the commit validates: the plan's own
                 // is not validated, so a plan the budget cuts off fails no
@@ -287,7 +286,6 @@ where
                 })
             };
             for patch in planned {
-                crew.check()?;
                 if let Some(patch) = patch? {
                     self.stage_patch(patch).await?;
                 }
