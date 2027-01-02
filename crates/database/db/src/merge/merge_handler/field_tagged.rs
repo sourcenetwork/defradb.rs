@@ -42,12 +42,7 @@ impl DbMergeHandler {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
         let target =
             super::field_ops::op_target(datastore, collection, doc_short_id, field).await?;
-        let lands_on = if tagged.ctype() == schema::CType::Set {
-            self.set_lands_on(datastore, collection, target.is_some(), field, doc_short_id)
-                .await?
-        } else {
-            None
-        };
+        let writes_set = tagged.ctype() == schema::CType::Set;
         let state = collection
             .read_part_unvalidated(datastore, doc_short_id, &field.name)
             .await
@@ -96,7 +91,7 @@ impl DbMergeHandler {
                 parked: None,
                 superseded: false,
                 active_result: false,
-                lands_on,
+                writes_set,
             });
         }
         let part = state.as_ref().map(|state| state.part());
@@ -148,43 +143,8 @@ impl DbMergeHandler {
             parked: None,
             superseded: false,
             active_result: false,
-            lands_on,
+            writes_set,
         })
-    }
-
-    /// Keep the stored layout when it can represent the operation. Only the
-    /// active layout can carry a set missing from the stored version.
-    async fn set_lands_on(
-        &self,
-        datastore: &NamespaceView,
-        collection: &Collection,
-        on_active: bool,
-        field: &FieldDescription,
-        doc_short_id: u64,
-    ) -> std::result::Result<Option<String>, MergeError> {
-        let active = || Some(collection.version_id().to_string());
-        if on_active {
-            return Ok(active());
-        }
-        let Some(stored) = collection
-            .load_version(datastore, doc_short_id)
-            .await
-            .map_err(MergeError::Database)?
-        else {
-            return Ok(active());
-        };
-        let systemstore = datastore.sibling(storage::namespace::Namespace::Systemstore);
-        let held = self
-            .exact_collection_version(&stored, Some(&systemstore))
-            .await?
-            .is_some_and(|schema| {
-                !schema.is_placeholder
-                    && schema.collection_id == collection.collection_id()
-                    && schema.field_by_name(&field.name).is_some_and(|stored| {
-                        stored.kind == field.kind && stored.crdt_type == field.crdt_type
-                    })
-            });
-        Ok(if held { Some(stored) } else { active() })
     }
 
     /// How a block's refused operand is answered. A block whose own operations

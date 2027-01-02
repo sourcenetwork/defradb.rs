@@ -5,12 +5,14 @@
 //! from the copy is one the search can never return. So the copy is used only
 //! where it provably holds every vector the search's snapshot has pending
 //! (`proofs/tla/PendingCache.tla`, `proofs/lean/PendingCache`): it is tagged
-//! with the graph generation it belongs to and the head it has caught up to.
-//! Within a generation the log only grows and catching up only ever adds, so
-//! a copy holds everything an older snapshot of its generation has. Each
-//! entry keeps its log position, so a search older than the copy visits only
-//! the entries its own head reaches and never scores a vector by a code from
-//! its future.
+//! with the [`Version`] it belongs to (epoch, training and graph generation)
+//! and the head it has caught up to. A truncate moves the index to another
+//! epoch, and a reindex trains again within one: both start the generations
+//! over, over vectors and codes the copy's are not. Within a generation the
+//! log only grows and catching up only ever adds, so a copy holds everything
+//! an older snapshot of its generation has. Each entry keeps its log position,
+//! so a search older than the copy visits only the entries its own head
+//! reaches and never scores a vector by a code from its future.
 //!
 //! An update logs a vector again, so each entry also carries the position of
 //! the vector's next entry: its superseded marker. A search at head `h`
@@ -25,6 +27,7 @@ use std::sync::Arc;
 use rapidhash::{HashSetExt, RapidHashMap, RapidHashSet};
 use regolith::sync::{Atom, OnceCell};
 
+use super::codec::Version;
 use crate::index::vector::budget::{Charge, MemoryBudget};
 use crate::index::vector::store::NodeId;
 
@@ -39,10 +42,9 @@ const MAX_SEGMENTS: usize = 32;
 /// Which snapshots a copy is valid for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tag {
-    /// The durable build namespace; generations and log positions restart within it.
-    pub epoch: u32,
-    /// The graph generation it belongs to: a merge starts a new one.
-    pub generation: u64,
+    /// The build and graph generation it belongs to: a truncate, a reindex
+    /// and every merge start a new one.
+    pub version: Version,
     /// The newest log position it has caught up to.
     pub position: u64,
 }
@@ -342,12 +344,13 @@ impl PendingCache {
         old.release();
     }
 
-    /// Publishes `next` if it is newer than the current copy: a later
-    /// generation, or the same one caught up further. A copy past
-    /// [`MAX_PENDING_CACHE_BYTES`] is published as an oversized marker, so
-    /// searches at its generation scan without building a copy to discard. A
-    /// copy that fits the cap but not the budget is not published, leaving the
-    /// current copy and a later search free to try again once room frees.
+    /// Publishes `next` unless the current copy is as new: of a later epoch,
+    /// or of the same epoch and training and a later generation, or the same
+    /// one caught up as far. A copy past [`MAX_PENDING_CACHE_BYTES`] is
+    /// published as an oversized marker, so searches at its generation scan
+    /// without building a copy to discard. A copy that fits the cap but not the
+    /// budget is not published, leaving the current copy and a later search free
+    /// to try again once room frees.
     pub fn publish(&self, next: Arc<Copy>) {
         self.publish_if(next, || true);
     }
@@ -379,8 +382,8 @@ impl PendingCache {
         };
         let current = self.current.load();
         if matches!(current.tag, Some(held)
-            if (held.epoch, held.generation, held.position)
-                >= (tag.epoch, tag.generation, tag.position))
+            if held.version.covers(tag.version)
+                && (held.version != tag.version || held.position >= tag.position))
         {
             return;
         }

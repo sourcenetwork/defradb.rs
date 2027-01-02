@@ -1,4 +1,4 @@
-use db::index::vector::engine::diskann::{codec, CodeCaches, TRAIN_THRESHOLD};
+use db::index::vector::engine::diskann::{codec, CodeCaches, Version, TRAIN_THRESHOLD};
 
 use super::*;
 
@@ -51,10 +51,8 @@ pub(super) async fn check() {
     assert_eq!(fixture.nearest([0.0, 1.0, 0.0, 0.0]).await, 9000);
     let cache = caches.get(fixture.collection, fixture.id);
     let old_tag = cache.pending.load().tag().unwrap();
-    assert_eq!(old_tag.epoch, 0);
-    assert!(cache
-        .get_at(NodeId(1), 0, Some(old_tag.generation))
-        .is_some());
+    assert_eq!(old_tag.version.epoch, 0);
+    assert!(cache.get_at(NodeId(1), Some(old_tag.version)).is_some());
 
     let old_snapshot = fixture.db.new_txn(true).await.unwrap();
     let plan = fixture
@@ -73,23 +71,21 @@ pub(super) async fn check() {
         Some(old_tag),
         "no reset may mask the epoch collision"
     );
+    let other_epoch = Version {
+        epoch: 1,
+        ..old_tag.version
+    };
     assert!(
-        cache
-            .get_at(NodeId(1), 1, Some(old_tag.generation))
-            .is_none(),
+        cache.get_at(NodeId(1), Some(other_epoch)).is_none(),
         "loaded codes cannot cross epochs"
     );
     assert_eq!(fixture.nearest([1.0, 0.0, 0.0, 0.0]).await, 9001);
     let new_tag = cache.pending.load().tag().unwrap();
-    assert_eq!(new_tag.epoch, 1);
-    assert_eq!(new_tag.generation, old_tag.generation);
+    assert_eq!(new_tag.version.epoch, 1);
+    assert_eq!(new_tag.version.generation, old_tag.version.generation);
     assert_eq!(new_tag.position, old_tag.position);
-    assert!(cache
-        .get_at(NodeId(1), 1, Some(new_tag.generation))
-        .is_some());
-    assert!(cache
-        .get_at(NodeId(1), 0, Some(old_tag.generation))
-        .is_none());
+    assert!(cache.get_at(NodeId(1), Some(new_tag.version)).is_some());
+    assert!(cache.get_at(NodeId(1), Some(old_tag.version)).is_none());
 
     let before = (fixture.graph(1).await, fixture.pending(1).await);
     assert!(!before.1.is_empty());

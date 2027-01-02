@@ -26,6 +26,7 @@ mod parameter_oid;
 mod predicate_depth;
 mod prepared;
 mod regclass;
+mod table_route;
 mod tls;
 
 const LIMIT: Duration = Duration::from_secs(30);

@@ -6,12 +6,12 @@ pub(super) const CRATES: &str = "db-index (vector), storage";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "DiskANN pending cache",
-        name: "INV_NoHiddenPending — a search using the in-memory pending list never misses a vector its snapshot or its own transaction has pending",
+        name: "INV_NoHiddenPending — a search using the in-memory pending list never misses a vector its snapshot or its own transaction has pending, through a rebuild that starts the generations over too",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/engine/diskann/graph.rs pending_candidates; crates/database/db/src/index/vector/engine/diskann/pending_cache.rs PendingCache; crates/database/db/src/index/vector/engine/diskann/mod.rs insert, delete; crates/database/db/src/index/vector/engine/diskann/merge.rs merge_plan, merge",
-        model_ref: "MC_PendingCache_Green.cfg (GREEN) / MC_PendingCache_Red_NoGeneration.cfg / MC_PendingCache_Red_OwnWrites.cfg / MC_PendingCache_Red_TruncateThroughHead.cfg (RED)",
+        model_ref: "MC_PendingCache_Green.cfg / MC_PendingCache_Green_Rebuild.cfg (GREEN) / MC_PendingCache_Red_NoGeneration.cfg / MC_PendingCache_Red_NoTraining.cfg / MC_PendingCache_Red_OwnWrites.cfg / MC_PendingCache_Red_TruncateThroughHead.cfg (RED)",
         tiers: &[Contract],
-        bound_by: "crates/database/db/tests/vector/diskann_pending_cache.rs later_inserts_catch_the_copy_up_without_a_reload, a_transaction_finds_its_own_uncommitted_insert, a_merge_truncates_the_log_it_absorbed, an_insert_during_a_merge_stays_pending",
+        bound_by: "crates/database/db/tests/vector/diskann_pending_cache.rs later_inserts_catch_the_copy_up_without_a_reload, a_transaction_finds_its_own_uncommitted_insert, a_merge_truncates_the_log_it_absorbed, an_insert_during_a_merge_stays_pending; crates/database/db/tests/vector/diskann_retrain.rs a_search_after_a_rebuild_takes_nothing_from_the_training_before, a_copy_of_the_training_before_published_late_is_replaced_not_used",
     },
     Property {
         family: "DiskANN pending cache",

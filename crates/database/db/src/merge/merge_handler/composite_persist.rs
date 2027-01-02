@@ -163,12 +163,40 @@ impl DbMergeHandler {
             }
         };
 
-        doc.set_collection_version_id(&context.payload.collection_version_id);
-        if let Some(version) = &state.lands_on {
-            doc.set_collection_version_id(version);
-        }
+        // Decide once for the composite. A later set link must never undo a
+        // sibling's need for a field added in the active version.
         if state.active_result {
             doc.set_collection_version_id(collection.version_id());
+        } else if state.writes_set {
+            let stored = collection
+                .load_version(datastore, context.doc_short_id)
+                .await
+                .map_err(MergeError::Database)?;
+            let mut landing = &active_version;
+            if let Some(version) = stored.as_ref().filter(|v| *v != &active_version) {
+                if let Some(layout) = self
+                    .exact_collection_version(version, Some(systemstore))
+                    .await?
+                {
+                    let mut names = state.field_values.keys().chain(state.field_ops.keys());
+                    if !layout.is_placeholder
+                        && layout.collection_id == collection.collection_id()
+                        && names.all(|name| {
+                            layout
+                                .field_by_name(name)
+                                .zip(collection.schema().field_by_name(name))
+                                .is_some_and(|(old, new)| {
+                                    old.kind == new.kind && old.crdt_type == new.crdt_type
+                                })
+                        })
+                    {
+                        landing = version;
+                    }
+                }
+            }
+            doc.set_collection_version_id(landing);
+        } else {
+            doc.set_collection_version_id(&context.payload.collection_version_id);
         }
         for (field_name, value) in &state.field_values {
             doc.set_unchecked(field_name.clone(), value.clone());

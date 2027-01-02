@@ -22,6 +22,7 @@ use crate::index::error::Result;
 use crate::index::vector::codec::{decode_meta, decode_node, encode_meta, encode_node};
 use crate::index::vector::documents::VectorField;
 use crate::index::vector::engine::ann::Admit;
+use crate::index::vector::engine::diskann::codec;
 
 /// One epoch of one vector index, over a transaction.
 pub struct KvNodeStore<'txn> {
@@ -178,11 +179,25 @@ impl KvNodeStore<'_> {
         limit: usize,
     ) -> Result<(usize, Option<Vec<u8>>)> {
         let limit = limit.max(1);
+        let prefix = self.epoch_prefix();
         let log = self.pending_log_keys();
+        // A position in another build is none in this one: after a truncate
+        // moved the index between two pages of a clear, this page is the first
+        // of the build it now reads.
+        let after = after
+            .filter(|after| after.starts_with(&prefix) || after.starts_with(log.entry_prefix()));
         let in_log = after.is_some_and(|after| after.starts_with(log.entry_prefix()));
         let (mut removed, mut last) = (0, None);
+        // A first page decides what the build holds. Every DiskANN merge
+        // writes the graph state, so one that commits under this page makes
+        // it run again rather than leave what the merge added behind it
+        // (`proofs/tla/DiskAnnMergeClear.tla`). Once the page commits, the
+        // codebook it removed stops every later merge.
+        if after.is_none() {
+            self.txn.get(&self.aux_key(codec::GRAPH_STATE, b"")).await?;
+        }
         if !in_log {
-            let keys = self.page(self.epoch_prefix(), after, limit).await?;
+            let keys = self.page(prefix, after, limit).await?;
             for key in &keys {
                 self.txn.delete(key).await?;
             }

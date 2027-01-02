@@ -1130,20 +1130,30 @@ fn test_default_directive_float32() {
 
 #[test]
 fn test_default_directive_datetime() {
-    let sdl = r#"
-        type Event {
-            created: DateTime @default(value: "2024-01-15T10:30:00Z")
-        }
-    "#;
-    let collections = parse_sdl(sdl).unwrap();
-    let event = &collections[0];
-    let created = event.field_by_name("created").unwrap();
-    assert_eq!(
-        created.default_value,
-        Some(serde_json::Value::String(
-            "2024-01-15T10:30:00Z".to_string()
-        ))
-    );
+    for (input, expected) in [
+        ("2024-01-15T10:30:00Z", "2024-01-15T10:30:00Z"),
+        ("2024-01-01T00:30:00+02:00", "2023-12-31T22:30:00Z"),
+        (
+            "2024-02-29T23:45:00.123400000-03:30",
+            "2024-03-01T03:15:00.1234Z",
+        ),
+        ("2024-01-01T00:30:00.000Z", "2024-01-01T00:30:00Z"),
+        (
+            "2024-01-01T00:30:00.000000001Z",
+            "2024-01-01T00:30:00.000000001Z",
+        ),
+    ] {
+        let sdl = format!(r#"type Event {{ created: DateTime @default(value: "{input}") }}"#);
+        let collections = parse_sdl(&sdl).unwrap();
+        let created = collections[0].field_by_name("created").unwrap();
+        let stored = created.default_value.as_ref().unwrap().as_str().unwrap();
+        assert_eq!(stored, expected, "{input}");
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(stored).unwrap(),
+            chrono::DateTime::parse_from_rfc3339(input).unwrap(),
+            "{input}"
+        );
+    }
 }
 
 #[test]

@@ -33,9 +33,8 @@ pub struct FieldMergeResult {
     /// though the block named another version. Its composite must store it
     /// there instead of running the migration again.
     pub(crate) active_result: bool,
-    /// The schema version the composite stores the document under when that is
-    /// not the version its block names.
-    pub(crate) lands_on: Option<String>,
+    /// A set operation requires checking the whole write against the stored layout.
+    pub(crate) writes_set: bool,
 }
 
 impl FieldMergeResult {
@@ -239,7 +238,7 @@ impl DbMergeHandler {
                     parked: Some(crdt),
                     superseded: false,
                     active_result: false,
-                    lands_on: None,
+                    writes_set: false,
                 })
             }
             Err(error @ crdt::FieldCrdtError::MismatchedBlock { .. })

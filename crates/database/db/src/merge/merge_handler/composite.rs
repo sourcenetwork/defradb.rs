@@ -119,9 +119,8 @@ pub struct CompositeMergeState {
     /// A counter operation on another version was translated onto the active
     /// representation. Its value must be stored there, not migrated again.
     pub(crate) active_result: bool,
-    /// The schema version a set operation leaves the document on, when that is
-    /// not the version the composite names.
-    pub(crate) lands_on: Option<String>,
+    /// A set operation requires checking the whole write against the stored layout.
+    pub(crate) writes_set: bool,
 }
 
 impl CompositeMergeState {

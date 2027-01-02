@@ -539,6 +539,13 @@ fn canonical_element(
     }
 }
 
+impl SetField {
+    /// Whether an older layout's part can carry operations for this declaration.
+    pub fn matches_element_kind(field: &FieldDescription, part: Part<'_>) -> bool {
+        part.kind == ValueKind::Set && current_elements(field, Some(part)).is_ok()
+    }
+}
+
 fn current_elements(
     field: &FieldDescription,
     state: Option<Part<'_>>,

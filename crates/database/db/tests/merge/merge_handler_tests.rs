@@ -6297,6 +6297,50 @@ fn a_set_remove_survives_a_change_of_part_ids_and_an_older_add() {
                 .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
                 .await
                 .unwrap();
+            if priority == 3 {
+                // Force a layout change before the stale add arrives. The
+                // removal must survive even though the field gets a new ID.
+                let mut five = Vec::new();
+                ciborium::into_writer(&5i64, &mut five).unwrap();
+                let extra = Block::new(
+                    CrdtDelta::Lww(LwwDeltaPayload {
+                        field_name: "extra".into(),
+                        collection_version_id: active.version_id().to_string(),
+                        priority: 4,
+                        data: five,
+                    }),
+                    vec![created.cid],
+                    vec![],
+                );
+                let extra_cid = extra.generate_cid().unwrap();
+                blockstore
+                    .put(&extra_cid, &extra.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+
+                let next = CompositeDeltaPayload {
+                    collection_version_id: active.version_id().to_string(),
+                    priority: 4,
+                    status: 1,
+                };
+                let update = Block::new(
+                    CrdtDelta::Composite(next.clone()),
+                    vec![cid],
+                    vec![DAGLink::new("extra", extra_cid)],
+                );
+                let root = update.generate_cid().unwrap();
+                blockstore
+                    .put(&root, &update.to_dag_cbor().unwrap())
+                    .await
+                    .unwrap();
+                handler
+                    .process_composite_delta(&root, &update, &next, &metadata, false, 0)
+                    .await
+                    .unwrap();
+                let (moved, version) = read_items(&handler, &active, &id, short_id).await;
+                assert_eq!(version, active.version_id());
+                assert_eq!(moved.get("extra"), Some(&NormalValue::Int(5)));
+            }
         }
         let (result, _) = read_items(&handler, &active, &id, short_id).await;
         assert_eq!(
@@ -6381,6 +6425,118 @@ fn an_older_composite_with_a_set_and_an_lww_write_keeps_the_newer_fields() {
             stored.get("floats"),
             Some(&NormalValue::Float64Array(vec![2.0]))
         );
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.set_crdt.errors")]
+fn a_set_write_keeps_a_sibling_added_by_the_newer_version() {
+    workers::block_on(async {
+        for second_set in [false, true] {
+            let (handler, blockstore) = make_handler();
+            let older = declare_set_items(&handler, SAME, SAME).await;
+            if second_set {
+                let patch = serde_json::json!([{
+                    "op":"add", "path":"/Items/Fields/-",
+                    "value":{"Name":"tags","Kind":"[Float64!]","Typ":"set"}
+                }]);
+                handler
+                    .db()
+                    .patch_collection(
+                        &defra_core::RequestContext::ambient(),
+                        &patch.to_string(),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+            }
+            let collection = handler.db().get_collection("Items").unwrap().unwrap();
+            let first = handler
+                .db()
+                .get_collection_by_version_id_full(&older)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut doc = Document::new(first.schema_arc());
+            doc.set("amount", NormalValue::Int(1)).unwrap();
+
+            doc.set_collection_version_id(older);
+            let (doc_id, short_id, created) = create_doc_locally(&handler, &first, &mut doc).await;
+
+            let (name, delta, expected) = if second_set {
+                (
+                    "tags",
+                    CrdtDelta::Set(SetDeltaPayload {
+                        field_name: "tags".into(),
+                        collection_version_id: collection.version_id().to_string(),
+                        priority: 2,
+                        data: set_peer_operation("Float64", vec![float_element(5.0)]),
+                    }),
+                    NormalValue::Float64Array(vec![5.0]),
+                )
+            } else {
+                let mut five = Vec::new();
+                ciborium::into_writer(&5i64, &mut five).unwrap();
+                (
+                    "extra",
+                    CrdtDelta::Lww(LwwDeltaPayload {
+                        field_name: "extra".into(),
+                        collection_version_id: collection.version_id().to_string(),
+                        priority: 2,
+                        data: five,
+                    }),
+                    NormalValue::Int(5),
+                )
+            };
+            let sibling = Block::new(delta, vec![created.cid], vec![]);
+            let sibling_cid = sibling.generate_cid().unwrap();
+            blockstore
+                .put(&sibling_cid, &sibling.to_dag_cbor().unwrap())
+                .await
+                .unwrap();
+            let (_, set_only, payload) = add_set_peer(
+                &blockstore,
+                collection.version_id().to_string(),
+                created.cid,
+                2,
+                set_peer_operation("Float64", vec![float_element(2.0)]),
+            )
+            .await;
+            let mut links = vec![DAGLink::new(name, sibling_cid)];
+            links.extend(set_only.links.clone().unwrap());
+            let block = Block::new(
+                CrdtDelta::Composite(payload.clone()),
+                vec![created.cid],
+                links,
+            );
+            let cid = block.generate_cid().unwrap();
+            blockstore
+                .put(&cid, &block.to_dag_cbor().unwrap())
+                .await
+                .unwrap();
+            let doc_id_string = doc_id.to_string();
+            let metadata = BlockMetadata::normal(
+                &doc_id_string,
+                collection.collection_id(),
+                "did:key:z6MkrSetMerge",
+                Some("peer"),
+                false,
+            );
+            handler
+                .process_composite_delta(&cid, &block, &payload, &metadata, false, 0)
+                .await
+                .unwrap();
+
+            let (stored, version) = read_items(&handler, &collection, &doc_id, short_id).await;
+            assert_eq!(version, collection.version_id());
+            assert_eq!(stored.get("amount"), Some(&NormalValue::Int(1)));
+            assert_eq!(stored.get(name), Some(&expected));
+            assert_eq!(
+                stored.get("floats"),
+                Some(&NormalValue::Float64Array(vec![2.0]))
+            );
+        }
     })
     .unwrap();
 }

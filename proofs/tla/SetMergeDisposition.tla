@@ -8,13 +8,13 @@
 \* The version that judges the block is its own one when this node holds it,
 \* and the active one otherwise. That judging version can declare the field
 \* as the block does, with another element kind, with another CRDT family
-\* (such as LWW), or not at all. The value always lands in the active
+\* (such as LWW), or not at all. The operation must also match the active
 \* version, which may meanwhile have renamed, removed or redeclared the field.
 \* The operation can be good, malformed, or carry an invalid element, and the
 \* stored set state may hold another element kind.
 \*
 \* The document itself is stored under a schema version too: the active one, an
-\* older one this node holds, one it does not hold, or none yet. An applied
+\* older or newer compatible one, an incompatible one, an unheld one, or none yet. An applied
 \* block decides which version the document is stored under afterwards.
 \*
 \* What must never happen:
@@ -35,7 +35,7 @@
 \*   crates/database/db/src/merge/merge_handler/field.rs
 \*     merge_field_delta_in_txn
 \*   crates/database/db/src/merge/merge_handler/field_tagged.rs
-\*     merge_field_tagged, set_lands_on, tagged_effect_error
+\*     merge_field_tagged, tagged_effect_error
 \*   crates/database/db/src/merge/merge_handler/composite_persist.rs
 \*     persist_merged_document
 \*   crates/database/db/src/merge/merge_handler/chunk_identity.rs
@@ -78,13 +78,15 @@
 \*   "stateTerminal"  RED: a conflict with the stored set state is terminal.
 \*   "blockVersion"   RED: the document is always stored under the version the
 \*                    block names.
+\*   "forceActive" RED: even a compatible stored layout is discarded.
+\*   "keepIncompatible" RED: a layout missing a sibling field is kept.
 EXTENDS Naturals, TLC
 
 CONSTANTS Mode
 \* Which design or planted bug the run uses.
 ASSUME Mode \in {"exact", "active", "familyUnheld", "landingFirst",
                  "landAnywhere", "borrowActive", "retryCompatible",
-                 "retryIntrinsic", "stateTerminal", "blockVersion"}
+                 "retryIntrinsic", "stateTerminal", "blockVersion", "forceActive", "keepIncompatible"}
 
 \* How this node knows the version the block names.
 Versions == {"active", "inactive", "unheld"}
@@ -96,7 +98,7 @@ Decls == {"sameKind", "wrongKind", "wrongFamily", "missing"}
 States == {"none", "sameKind", "wrongKind"}
 
 \* The version the document is stored under before the merge: none yet, the
-\* active one, an inactive one this node holds, or one it does not hold.
+\* active one, an older or newer compatible one, an incompatible one or an unheld one.
 Stored == {"none", "active", "inactive", "newer", "incompatible", "unheld"}
 
 VARIABLES input, outcome, landed
@@ -172,11 +174,14 @@ Decision(version, op, exact, activeDecl, state) ==
   \* Everything matches.
   ELSE "apply"
 
+\* Compatibility covers the whole composite, including every sibling write.
 \* The version the document is stored under after an applied block.
 Landing(version, storedOn) ==
   \* RED "blockVersion": always the one the block names.
   IF Mode = "blockVersion" THEN version
   \* A document on the active version stays there.
+  ELSE IF Mode = "forceActive" THEN "active"
+  ELSE IF Mode = "keepIncompatible" /\ storedOn = "incompatible" THEN storedOn
   ELSE IF storedOn = "active" THEN "active"
   \* A different held layout can contain additional fields.
   ELSE IF storedOn \in {"inactive", "newer"} THEN storedOn
@@ -270,9 +275,11 @@ INV_ActiveStays ==
 INV_LandsOnHeldVersion ==
   outcome = "apply" => landed \in {"active", "inactive", "newer"}
 
+\* Promise: Keep a held layout that carries all sibling writes.
 INV_CompatibleStoredStays ==
   outcome = "apply" /\ input.storedOn \in {"inactive", "newer"} => landed = input.storedOn
 
+\* Promise: Move to the active layout if any sibling requires it.
 INV_IncompatibleUsesActive ==
   outcome = "apply" /\ input.storedOn = "incompatible" => landed = "active"
 
