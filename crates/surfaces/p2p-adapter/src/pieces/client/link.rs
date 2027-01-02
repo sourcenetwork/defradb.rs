@@ -8,13 +8,7 @@ use defra_pinc::ProtocolRecvStream;
 use p2p::rt::time::{timeout, Instant};
 use p2p::transport::PeerId;
 
-use crate::pieces::message::{Error, PieceReply, PieceRequest, PROTOCOL};
-
-const READ: usize = 64 * 1024;
-
-/// How many times the patience a whole reply may take. Without an end, a peer that
-/// sends just fast enough holds a fetch for hours.
-const LONGEST_REPLY: u32 = 40;
+use crate::pieces::message::{Error, PieceReply, PieceRequest, LONGEST_REPLY, PROTOCOL, STEP};
 
 /// How a node reaches the peers it asks.
 #[async_trait]
@@ -131,7 +125,7 @@ where
     while body.len() < len {
         // Grows with what arrived, not with what the peer announced.
         let from = body.len();
-        body.resize(len.min(from + READ), 0);
+        body.resize(len.min(from + STEP), 0);
         heard(patience, recv.fill(&mut body[from..])).await?;
     }
     Ok(PieceReply::decode(&body)?)
@@ -164,7 +158,7 @@ mod tests {
 
     /// A ten step reply, and a peer that sends one `share`th of it.
     fn slow(share: usize) -> (PieceReply, Slow) {
-        let reply = PieceReply::Bytes(vec![7; 10 * READ]);
+        let reply = PieceReply::Bytes(vec![7; 10 * STEP]);
         let body = reply.encode().unwrap();
         let mut bytes = (body.len() as u32).to_be_bytes().to_vec();
         bytes.extend_from_slice(&body[..body.len() / share]);
@@ -178,16 +172,17 @@ mod tests {
     const PATIENCE: Duration = Duration::from_millis(600);
 
     #[nuclei::test]
+    #[mantra_macros::req_test("defra.piece.fetch.retry")]
     async fn a_reply_that_takes_longer_than_the_patience_still_arrives() {
         let (reply, mut slow) = slow(1);
-        let read = read_reply(&mut slow, 20 * READ, PATIENCE).await.unwrap();
+        let read = read_reply(&mut slow, 20 * STEP, PATIENCE).await.unwrap();
         assert_eq!(read, reply);
     }
 
     #[nuclei::test]
     async fn a_peer_that_sends_just_fast_enough_is_given_up_in_the_end() {
         let (_, mut slow) = slow(1);
-        let reply = read_steps(&mut slow, 20 * READ, PATIENCE);
+        let reply = read_steps(&mut slow, 20 * STEP, PATIENCE);
         let error = within(Duration::from_millis(250), reply).await.unwrap_err();
         assert!(matches!(error, Error::TooSlow), "{error}");
     }
@@ -195,7 +190,7 @@ mod tests {
     #[nuclei::test]
     async fn a_peer_that_stops_half_way_is_given_up() {
         let (_, mut slow) = slow(2);
-        let error = read_reply(&mut slow, 20 * READ, PATIENCE)
+        let error = read_reply(&mut slow, 20 * STEP, PATIENCE)
             .await
             .unwrap_err();
         assert!(matches!(error, Error::Silent), "{error}");
