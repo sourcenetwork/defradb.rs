@@ -258,7 +258,7 @@ impl PincPeer {
             Arc::new(pieces::PincLink(transport.clone())),
             &database,
             &replication.merge_handler_inner,
-            std::time::Duration::from_secs(30),
+            pieces::PATIENCE,
         );
         database.set_blob_supply(piece_supply);
         let piece_task = edge.spawn_service(piece_fetches);
