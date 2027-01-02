@@ -138,6 +138,14 @@ fn check_merge(replace: bool) {
         db.add_collection(&RequestContext::ambient(), SDL)
             .await
             .unwrap();
+        if replace {
+            // Recreating the original SDL would otherwise reuse the predecessor ID.
+            patch(
+                &db,
+                r#"[{"op":"add","path":"/Users/Fields/-","value":{"Name":"extra","Kind":"Int"}}]"#,
+            )
+            .await;
+        }
         let blocks = Arc::new(DefraBlockstore::new(store, false));
         let field = Block::new(
             CrdtDelta::FieldDefinition(
@@ -154,6 +162,9 @@ fn check_merge(replace: bool) {
             .await
             .unwrap();
         let held = db.get_collection("Users").unwrap().unwrap();
+        if replace {
+            assert_ne!(held.version_id(), held.schema().collection_id);
+        }
         let payload = CollectionDefinitionDeltaPayload::new(2);
         let definition = Block::new(
             CrdtDelta::CollectionDefinition(Box::new(payload.clone())),
@@ -181,6 +192,65 @@ fn check_merge(replace: bool) {
 
         assert!(matches!(outcome, MergeOutcome::Merged), "{outcome:?}");
         assert_eq!(flags(&db).await, [false, false]);
+        assert_a_later_patch_is_accepted(&db).await;
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.docid_bitmap.sync")]
+fn a_governed_initial_definition_takes_the_flag_of_the_root_held_here() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store.clone()).unwrap());
+        db.add_collection(
+            &RequestContext::ambient(),
+            r#"type Users @governed(root: "root-a") @docIDBitmap { name: String }"#,
+        )
+        .await
+        .unwrap();
+        let blocks = Arc::new(DefraBlockstore::new(store, false));
+        let held = db.get_collection("Users").unwrap().unwrap();
+        let root = held.schema().collection_id.clone();
+
+        // The peer's initial version of the same root, under a policy.
+        let held_cid: Cid = held.version_id().parse().unwrap();
+        let bytes = blocks.get(&held_cid).await.unwrap().unwrap();
+        let mut definition = Block::from_dag_cbor(&bytes).unwrap();
+        assert!(definition
+            .heads
+            .as_ref()
+            .is_none_or(|heads| heads.is_empty()));
+        let CrdtDelta::CollectionDefinition(payload) = &mut definition.delta else {
+            panic!("definition block");
+        };
+        payload.policy_cid = Some(
+            schema::generate_policy_cid(&schema::PolicyDescription::new("policy-users", "users"))
+                .unwrap(),
+        );
+        let payload = payload.clone();
+        let cid = definition.generate_cid().unwrap();
+        assert_ne!(cid, held_cid);
+
+        let outcome = DbMergeHandler::new(db.clone(), blocks)
+            .process_collection_definition_delta(
+                &cid,
+                &definition,
+                &payload,
+                &BlockMetadata::normal("", "", "peer", None, false),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, MergeOutcome::Merged), "{outcome:?}");
+
+        assert_eq!(flags(&db).await, [true, true]);
+        assert!(db
+            .get_all_collection_versions()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|v| v.name == "Users")
+            .all(|v| v.collection_id == root));
         assert_a_later_patch_is_accepted(&db).await;
     })
     .unwrap()

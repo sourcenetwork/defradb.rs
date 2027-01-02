@@ -84,8 +84,8 @@ A synced patch that supersedes a local version of a root carrying
 `@docIDBitmap` keeps this node's flag on the successor version. When a local
 patch changes the flag while the definition is being merged, the synced version
 takes the patched flag, so later patches of the collection are still accepted.
-If the predecessor disappears, only surviving non-placeholder versions of the
-root determine the flag, including for a new governed definition. A collection
+Every synced definition takes the flag of the surviving non-placeholder versions
+of its root, including a governed initial definition that joins an existing root. A collection
 root learned only from a synced definition starts with `@docIDBitmap` off, even
 when the sender had it on.
 
