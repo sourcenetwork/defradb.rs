@@ -19,10 +19,16 @@ use crate::{QueryExecutor, QueryRequest, QueryRunner};
 
 const CHUNKS: &str = "Article__body_chunk";
 const BODY: &str = "Some text.";
+/// A DocID that is not the article's own, which the lookup finds it by.
+const OTHER_DOC_ID: &str = "bae-11111111-1111-5111-8111-111111111111";
+
+/// How a chunk's link writes its article's DocID.
+type Link = fn(&str) -> String;
 
 /// Documents in memory, with every stored chunk on the arrival journal.
 struct Store {
     docs: MockFetcher,
+    parent_id: String,
     chunk_ids: Vec<String>,
 }
 
@@ -58,10 +64,14 @@ impl DocFetcher for Store {
         collection_name: &str,
         doc_ids: &[String],
     ) -> Result<FetchByIdsResult> {
-        // The node's lookup takes any spelling of a DocID.
+        // The node's lookup takes any spelling of a DocID, and may find a
+        // document by a DocID that is not its own.
         let doc_ids: Vec<String> = doc_ids
             .iter()
-            .map(|id| ParsedDocId::canonical_text(id).into_owned())
+            .map(|id| match id.as_str() {
+                OTHER_DOC_ID => self.parent_id.clone(),
+                id => ParsedDocId::canonical_text(id).into_owned(),
+            })
             .collect();
         self.docs.get_by_ids(collection_name, &doc_ids).await
     }
@@ -112,10 +122,7 @@ fn runner(known: Vec<CollectionVersion>) -> (QueryRunner, String) {
 
 /// [`runner`] with the chunk's link written as `link` writes the article's
 /// DocID, which is returned too.
-fn runner_linked(
-    known: Vec<CollectionVersion>,
-    link: fn(&str) -> String,
-) -> (QueryRunner, String, String) {
+fn runner_linked(known: Vec<CollectionVersion>, link: Link) -> (QueryRunner, String, String) {
     let all = collections();
     let (articles, chunks) = (&all[0], &all[1]);
     let chunked = &articles.chunked_fields[0];
@@ -149,6 +156,7 @@ fn runner_linked(
 
     let store = Store {
         docs,
+        parent_id: parent_id.to_string(),
         chunk_ids: vec![chunk_id.to_string()],
     };
     (
@@ -232,46 +240,59 @@ fn a_chunk_whose_parent_collection_does_not_resolve_is_hidden() {
     .unwrap()
 }
 
+/// A chunk linked as `link` writes its article's DocID is shown to the
+/// article's owner and granted reader, and to nobody else.
+async fn assert_read_under_the_parents_access(link: Link) {
+    const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    let mut known = collections();
+    known[0].policy = Some(schema::PolicyDescription::new("policy", "articles"));
+    let (runner, chunk_id, parent_id) = runner_linked(known, link);
+    let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
+    let owner = Did::new(OWNER).unwrap();
+    let reader = Did::new("did:key:z6MkfDbWgu6PsKjEzQqNN2qS4o9J9JrA4bAr4wVHy29zPUWg").unwrap();
+    let stranger = Did::new("did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp").unwrap();
+    acp.register_doc_object(&owner, "policy", "articles", &parent_id, &[])
+        .await
+        .unwrap();
+    acp.add_actor_relationship(
+        &owner,
+        &reader,
+        "policy",
+        "articles",
+        &parent_id,
+        "reader",
+        &[],
+    )
+    .await
+    .unwrap();
+    let runner = runner.with_acp(acp);
+
+    for (caller, expected) in [
+        (None, Vec::new()),
+        (Some(stranger), Vec::new()),
+        (Some(owner), vec![chunk_id.clone()]),
+        (Some(reader), vec![chunk_id]),
+    ] {
+        let (listed, arrivals) = shown(&runner, caller).await;
+        assert_eq!(ids(&listed, "_docID"), expected);
+        assert_eq!(ids(&arrivals, "docID"), expected);
+    }
+}
+
 #[test]
 #[mantra_macros::req_test("defra.acp.doc_id_spelling.lookup")]
 fn a_chunk_linked_by_a_spelling_is_read_under_its_parents_access() {
-    const OWNER: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
-    workers::block_on(async {
-        let mut known = collections();
-        known[0].policy = Some(schema::PolicyDescription::new("policy", "articles"));
-        let spell = |id: &str| id.to_ascii_uppercase().replacen("BAE-", "bae-", 1);
-        let (runner, chunk_id, parent_id) = runner_linked(known, spell);
-        let acp = Arc::new(LocalDocumentACP::new(Arc::new(MemoryAcpStore::new())));
-        let owner = Did::new(OWNER).unwrap();
-        let reader = Did::new("did:key:z6MkfDbWgu6PsKjEzQqNN2qS4o9J9JrA4bAr4wVHy29zPUWg").unwrap();
-        let stranger =
-            Did::new("did:key:z6MkiTBz1ymuepAQ4HEHYSF1H8quG5GLVVQR3djdX3mDooWp").unwrap();
-        acp.register_doc_object(&owner, "policy", "articles", &parent_id, &[])
-            .await
-            .unwrap();
-        acp.add_actor_relationship(
-            &owner,
-            &reader,
-            "policy",
-            "articles",
-            &parent_id,
-            "reader",
-            &[],
-        )
-        .await
-        .unwrap();
-        let runner = runner.with_acp(acp);
+    workers::block_on(assert_read_under_the_parents_access(|id| {
+        id.to_ascii_uppercase().replacen("BAE-", "bae-", 1)
+    }))
+    .unwrap()
+}
 
-        for (caller, expected) in [
-            (None, Vec::new()),
-            (Some(stranger), Vec::new()),
-            (Some(owner), vec![chunk_id.clone()]),
-            (Some(reader), vec![chunk_id]),
-        ] {
-            let (listed, arrivals) = shown(&runner, caller).await;
-            assert_eq!(ids(&listed, "_docID"), expected);
-            assert_eq!(ids(&arrivals, "docID"), expected);
-        }
-    })
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_spelling.lookup")]
+fn a_chunk_linked_by_another_doc_id_is_read_under_its_parents_access() {
+    workers::block_on(assert_read_under_the_parents_access(|_| {
+        OTHER_DOC_ID.to_owned()
+    }))
     .unwrap()
 }
