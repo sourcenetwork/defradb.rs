@@ -73,7 +73,8 @@ jobs:
   # answer from the diff, which keeps a run that cancels an earlier one running
   # the jobs the earlier one would have run.
   # Only the top of a stack answers: its diff against the default branch holds
-  # every member below it, and a lower member runs no suite anyway.
+  # every member below it, and a lower member runs no suite anyway. An
+  # unregistered chain of base branches has its jobs picked at its top too.
   path-labels:
     name: Label queue jobs from paths
     if: github.event_name == 'pull_request'
@@ -105,6 +106,48 @@ jobs:
               core.setOutput('status', 'ok');
               return;
             }
+            // Base branches chain pull requests too, registered as a stack or not.
+            // One is below the top when exactly one open pull request, drafts
+            // aside, is based on its branch and holds its head: that one runs the
+            // jobs, from the chain's whole diff. Several (an epic branch), only
+            // drafts, or one yet to take this head in leave this one answering for
+            // itself, as does a merge of the default branch back into it. Strictly
+            // ahead also keeps two that merge into each other from each leaving
+            // the jobs to the other. Only this repository's branches chain.
+            // Closing or retargeting the top fires no event here, so the next push
+            // or label makes this one the top. A failed lookup covers nothing.
+            let coveredBy = null;
+            let chainTop = false;
+            const trunk = pr.base.repo.default_branch;
+            if (pr.head.repo && pr.head.repo.full_name === pr.base.repo.full_name && pr.head.ref !== trunk) {
+              try {
+                const { above, siblings, parents } = (await github.graphql(`query($owner: String!, $repo: String!, $head: String!, $base: String!) {
+                  repository(owner: $owner, name: $repo) {
+                    above: pullRequests(states: OPEN, baseRefName: $head, first: 100) { nodes { number isDraft isCrossRepository headRefName headRefOid } }
+                    siblings: pullRequests(states: OPEN, baseRefName: $base, first: 100) { nodes { number isDraft isCrossRepository headRefName } }
+                    parents: pullRequests(states: OPEN, headRefName: $base, first: 100) { nodes { isCrossRepository } }
+                  }
+                }`, { ...context.repo, head: pr.head.ref, base: pr.base.ref })).repository;
+                // The one pull request that answers for the branch these are based on.
+                const sole = ({ nodes }) => {
+                  const ready = nodes.filter((node) => !node.isDraft && !node.isCrossRepository && node.headRefName !== trunk);
+                  return ready.length === 1 ? ready[0] : null;
+                };
+                // Settled before the compare, so a failed one leaves this a top.
+                chainTop = pr.base.ref !== trunk && sole(siblings)?.number === pr.number
+                  && parents.nodes.some((node) => !node.isCrossRepository);
+                const higher = sole(above);
+                if (higher) {
+                  const { status } = (await github.rest.repos.compareCommitsWithBasehead({
+                    ...context.repo, basehead: `${pr.head.sha}...${higher.headRefOid}`, per_page: 1,
+                  })).data;
+                  if (status === 'ahead') coveredBy = higher.number;
+                }
+              } catch (error) {
+                core.warning(`#${pr.number}: could not read its chain of pull requests: ${error.message}`);
+              }
+            }
+            const whole = Boolean(stack) || (chainTop && !coveredBy);
             // The crates the jobs below build, from the Cargo.toml files: the path
             // dependencies (and the [patch] path, vendor/pinc) of the crates a job names
             // with -p, with the optional ones its feature flags switch on. A test
@@ -219,24 +262,29 @@ jobs:
             ];
             // Every queue-only job: what an unknown or unbounded diff requests.
             const every = [...new Set([...rules, ...always].flatMap(([, labels]) => labels))].sort();
-            // A stack top answers for every pull request below it, so it reads
-            // the whole stack's diff against main; the compare lists at most 300
-            // files. A single pull request's file list caps at 3000.
+            // The top of a stack or chain answers for every pull request below it,
+            // so it reads their whole diff against main; the compare lists at most
+            // 300 files. A single pull request's file list caps at 3000. Outside a
+            // registered stack the own list is read too: a file a top takes back
+            // out of its chain is in no diff against main.
             let files = [];
             // The compare's file list is optional in its response; without it the
             // diff is unknown, which counts as a list too large to read.
-            let complete = true;
+            let truncated = false;
             try {
-              if (stack) {
+              if (whole) {
                 const listing = (await github.rest.repos.compareCommitsWithBasehead({
                   ...context.repo, basehead: `${pr.base.repo.default_branch}...${pr.head.sha}`, per_page: 300,
                 })).data.files;
-                complete = Array.isArray(listing);
+                truncated = !Array.isArray(listing) || listing.length >= 300;
                 files = listing ?? [];
-              } else {
-                files = await github.paginate(github.rest.pulls.listFiles, {
+              }
+              if (!stack) {
+                const own = await github.paginate(github.rest.pulls.listFiles, {
                   ...context.repo, pull_number: pr.number, per_page: 100,
                 });
+                truncated ||= own.length >= 3000;
+                files = files.concat(own);
               }
             } catch (error) {
               // The jobs the diff needs are unknown, which counts like a list too
@@ -253,7 +301,6 @@ jobs:
               return;
             }
             const paths = files.flatMap((file) => [file.filename, file.previous_filename].filter(Boolean));
-            const truncated = !complete || files.length >= (stack ? 300 : 3000);
             // A path in workspace code that no rule names requests every job: a
             // crate added or moved without a rule must over-request, never
             // under-request. Paths outside it (docs, other workflows) request
@@ -267,15 +314,28 @@ jobs:
             const wanted = truncated
               ? every
               : [...new Set(paths.flatMap(needs))].sort();
-            core.info(`#${pr.number}: ${files.length} changed files${truncated ? ' (possibly truncated)' : ''} -> ${wanted.join(', ') || 'no label'}`);
+            core.info(`#${pr.number}: ${files.length} changed files${truncated ? ' (possibly truncated)' : ''} -> ${wanted.join(', ') || 'no label'}${coveredBy ? `, run by #${coveredBy}` : ''}`);
             await core.summary
               .addHeading('Queue-only jobs this diff needs', 3)
               .addRaw(wanted.length
-                ? `${wanted.map((label) => `\`${label}\``).join(', ')}${truncated ? ' (the file list is at its cap, so every job is requested)' : ''}`
+                ? `${wanted.map((label) => `\`${label}\``).join(', ')}${truncated ? ' (the file list is at its cap, so every job is requested)' : ''}${coveredBy ? ` (not run here: #${coveredBy}, based on this branch, runs them)` : ''}`
                 : 'None.', true)
               .write();
-            core.setOutput('labels', JSON.stringify(wanted));
-            core.setOutput('has_labels', wanted.length ? 'true' : 'false');
+            // Below the top of a chain ci-scope gets no path job, so approval there
+            // would unlock only native-consumer, which yields to this one when it
+            // qualifies a pull request. Its `provider` paths and vera.rs pins,
+            // repeated here; a test checks the two agree over every tracked file.
+            const veraPaths = [
+              /^crates\/engine\/vera(-embedded|-delegation)?\//,
+              /^crates\/entry-points\/(cli|defra-node)\/(src\/|Cargo\.toml$)/,
+              /^tools\/integration-test\/(tests\/vera\/|Cargo\.toml$)/,
+              /^\.github\/(workflows\/native-consumer\.yml|scripts\/(native-consumer\.py|test-native-consumer\.py|install-linux-ci-deps\.sh|apt-update-without-nodesource\.sh))$/,
+            ];
+            const approvalUnlocks = !coveredBy || truncated || files.some((file) =>
+              [file.filename, file.previous_filename].some((path) => path && !path.endsWith('.md') && veraPaths.some((vera) => vera.test(path)))
+              || (['Cargo.toml', 'Cargo.lock'].includes(file.filename) && (!file.patch || /vera/i.test(file.patch))));
+            core.setOutput('labels', JSON.stringify(coveredBy ? [] : wanted));
+            core.setOutput('has_labels', wanted.length && approvalUnlocks ? 'true' : 'false');
             core.setOutput('status', 'ok');
 
   # A pull request run that starts runner-billed jobs (a ci: label, a job a
@@ -286,8 +346,10 @@ jobs:
   # on GitHub's hosted runners, so it starts at once, as does a pull request in
   # the middle of a stack, which runs no suite whatever its labels (ci-scope's
   # `lower`). The bottom of a stack is based on main and honours its labels like
-  # an unstacked pull request, so it waits here too. Main and the queue never
-  # wait here.
+  # an unstacked pull request, so it waits here too. Below the top of an
+  # unregistered chain ci-scope gets no job from the paths, so a diff asks there
+  # only when native-consumer, which yields to this approval, would qualify it.
+  # Main and the queue never wait here.
   approval:
     name: Approve run
     needs: path-labels
@@ -476,7 +538,9 @@ jobs:
             // whichever push or label event started it. The bottom's base is main, so
             // its pull request run tests its head merged with main, the tree the queue
             // builds when it is queued alone; ci:full there runs the suite and stamps
-            // that tree for the queue to reuse.
+            // that tree for the queue to reuse. In a chain GitHub does not know as a
+            // stack, every pull request below the top keeps its labels, like that
+            // bottom: path-labels gives it none of its own.
             const stack = pr ? context.payload.pull_request.stack : null;
             const baseRef = pr ? context.payload.pull_request.base?.ref : null;
             const lower = !!stack && stack.position < stack.size && baseRef !== 'main';
@@ -765,7 +829,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version: 1.3.6
-      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/cargo-closure.test.ts ./.github/scripts/unit-test-crates.test.ts ./.github/scripts/rustc-threads.test.ts ./.github/scripts/next-solver.test.ts
+      - run: bun test ./.github/scripts/testo-ci.test.ts ./.github/scripts/merge-gate.test.ts ./.github/scripts/native-consumer.test.ts ./.github/scripts/queue-failure-labels.test.ts ./.github/scripts/start-waiting.test.ts ./.github/scripts/queue-fail-fast.test.ts ./.github/scripts/perf-pr.test.ts ./.github/scripts/cancel-pr-ci.test.ts ./.github/scripts/cargo-deps-prune.test.ts ./.github/scripts/path-labels.test.ts ./.github/scripts/chain-top.test.ts ./.github/scripts/cargo-closure.test.ts ./.github/scripts/unit-test-crates.test.ts ./.github/scripts/rustc-threads.test.ts ./.github/scripts/next-solver.test.ts
       - run: python3 .github/scripts/test-ci-timings.py
       - run: python3 .github/scripts/test-kache-promote.py
       - run: cargo fmt --all -- --check

@@ -777,7 +777,7 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   PR keeps `Native ACP consumer`, since its live cases run in no other workflow
   and the queue takes only `create_gate` from that binary.
 - **Path-derived jobs:** the `Label queue jobs from paths` job reads the diff
-  (the whole stack's, on the top of a stack) and runs the queue-only jobs whose
+  (the whole stack's or chain's, on its top) and runs the queue-only jobs whose
   code it touches, as if the PR carried their `ci:<job>` label for that run.
   It writes no label to the PR: the jobs show in its job summary, and a
   `ci:<job>` label you add yourself still persists. The path rules live in that
@@ -838,6 +838,16 @@ open PR ──▶ title, fmt ──▶ review ──▶ "Merge when ready" ─�
   queued alone; `ci:full` there runs the suite and stamps that tree for the
   queue to reuse. Put `ci:` labels on the top, or on the bottom when its base is
   main.
+- **In a chain of open PRs not registered as a stack, CI's path-derived jobs run
+  at its top.** A PR gets none of them when exactly one open PR of this
+  repository, drafts aside, is based on its branch and holds its latest head (a
+  merge of `main` back into the branch does not count); that PR picks them from
+  the whole chain's diff against main and its own. The `ci:` labels below the top
+  still run their jobs, `ci:full` the whole suite. Below the top `ci-approval` is
+  asked only for those labels, a batch, or a change the native consumer
+  qualifies. The native consumer, quick benchmark and macOS tests treat the chain
+  as separate PRs. Nothing reruns when the top closes or is retargeted; the next
+  push or label event on the PR below finds itself the top.
 - **Follow-ups ride on the open PR.** A small follow-up to a PR that is still
   open (a test, an edge case, a review fix; roughly under 50 lines) is a new
   commit on that PR, not a new stacked PR. A stacked PR is for a real next
