@@ -56,9 +56,9 @@ async fn build_blocks_from_document_erased(
             continue;
         }
 
-        let crdt = field_crdt_of(crdts, doc, field_name)?;
+        let (field, crdt) = field_crdt_of(crdts, doc, field_name)?;
         let Some(value_bytes) = crdt
-            .block_data(field_value.value(), None)
+            .block_data(field, field_value.value(), None)
             .map_err(|error| error.to_string())?
         else {
             continue;

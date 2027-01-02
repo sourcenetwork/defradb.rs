@@ -131,3 +131,30 @@ fn a_retyped_time_array_renders_its_shortest_fraction() {
         json!(["2024-01-01T00:00:00.1Z"])
     );
 }
+
+#[test]
+fn a_stored_signed_year_datetime_array_keeps_its_time_type() {
+    const SIGNED: &str = "-0001-12-31T23:00:00Z";
+    let instant = document::rfc3339::parse_rfc3339_or_signed_year_utc(SIGNED).unwrap();
+    let collection = time_collection();
+    let mut doc = Document::new(collection);
+    doc.load(
+        "at".to_string(),
+        NormalValue::StringArray(vec![SIGNED.to_string(), STAMP.to_string()]),
+    );
+    doc.load(
+        "maybe".to_string(),
+        NormalValue::NillableStringElementArray(vec![None, Some(SIGNED.to_string())]),
+    );
+    assert_eq!(
+        doc.get("at"),
+        Some(&NormalValue::TimeArray(vec![instant, stamp(STAMP)]))
+    );
+    assert_eq!(
+        doc.get("maybe"),
+        Some(&NormalValue::NillableTimeElementArray(vec![
+            None,
+            Some(instant)
+        ]))
+    );
+}

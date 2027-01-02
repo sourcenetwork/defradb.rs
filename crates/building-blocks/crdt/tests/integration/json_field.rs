@@ -270,7 +270,7 @@ fn a_delete_through_a_missing_path_leaves_a_later_set_in_the_write() {
     );
     let write = FieldOp::Paths(vec![delete.clone(), op(&["a"], JsonEdit::Set(json!({})))]);
     let data = json_crdt()
-        .block_data(&empty, Some(&write))
+        .block_data(&field(), &empty, Some(&write))
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -449,14 +449,14 @@ fn local_json_path_expansion_obeys_depth_limit() {
         edit: JsonEdit::Set(json!({"child": 1})),
     }]);
     assert!(typed
-        .block_data(&NormalValue::Null, Some(&expanded))
+        .block_data(&field, &NormalValue::Null, Some(&expanded))
         .is_err());
     let scalar = FieldOp::Paths(vec![JsonOp {
         path,
         edit: JsonEdit::Set(json!(1)),
     }]);
     let data = typed
-        .block_data(&NormalValue::Null, Some(&scalar))
+        .block_data(&field, &NormalValue::Null, Some(&scalar))
         .expect("a scalar at the limit is written")
         .expect("the write makes a block");
     assert!(typed.block_state(&field, 1, &data).is_ok());
@@ -752,7 +752,7 @@ fn native_json_crdt_values_are_bounded_before_copying_or_expanding() {
         edit: JsonEdit::Set(json!(2)),
     }]);
     let data = typed
-        .block_data(&NormalValue::Null, Some(&at_limit))
+        .block_data(&field, &NormalValue::Null, Some(&at_limit))
         .expect("a path at the limit is written")
         .expect("the write makes a block");
     let state = typed.block_state(&field, 1, &data).expect("it is a state");

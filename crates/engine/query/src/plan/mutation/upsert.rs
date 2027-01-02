@@ -22,9 +22,9 @@ use crate::fetcher::DocFetcher;
 use crate::mutator::DocMutator;
 use crate::planner::{Doc, PlanNode};
 
+use super::add::normal_value_for_create;
 use super::add::AddInput;
 use super::answer::answer_doc;
-use super::create_conversions::json_to_normal_value_for_field;
 use super::update::UpdateInput;
 
 /// Input for an upsert mutation - field values for create or update.
@@ -380,13 +380,12 @@ impl UpsertNode {
                 .ok_or_else(|| QueryError::execution("upsert has no collection definition"))?;
             let mut doc = Document::with_id(doc_id, collection.clone());
             for (field_name, value) in &input.fields {
-                let field_def = collection.fields.iter().find(|f| f.name == *field_name);
-                let normal_value = json_to_normal_value_for_field(
-                    value,
-                    &self.collection_name,
-                    field_def,
-                    Some(utc_now),
-                )?;
+                let field = collection
+                    .fields
+                    .iter()
+                    .find(|field| field.name == *field_name);
+                let normal_value =
+                    normal_value_for_create(&collection.name, field, value, Some(utc_now))?;
                 doc.set(field_name.clone(), normal_value).map_err(|e| {
                     QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
                 })?;

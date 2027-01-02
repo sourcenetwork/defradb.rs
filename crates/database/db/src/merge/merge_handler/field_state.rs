@@ -292,6 +292,7 @@ impl DbMergeHandler {
             parked: None,
             superseded: !applied && !repeated,
             active_result: false,
+            writes_set: false,
         })
     }
 }

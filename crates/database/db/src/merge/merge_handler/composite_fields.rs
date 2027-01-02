@@ -387,6 +387,7 @@ impl DbMergeHandler {
                 if result.active_result {
                     state.active_result = true;
                 }
+                state.writes_set |= result.writes_set;
                 if !result.superseded {
                     state.any_field_stands = true;
                 }

@@ -183,3 +183,18 @@ fn a_blob_write_map_naming_a_sealed_root_names_its_field() {
         "Blob map names no value it holds. Field: Recording.audio"
     );
 }
+
+#[test]
+fn float32_set_preserves_the_range_error_before_schema_free_conversion() {
+    let field = FieldDescription::new(
+        "2",
+        "values",
+        FieldKind::ScalarArray(ScalarArrayKind::Float32Array),
+        schema::CType::Set,
+    );
+    let error = json_to_normal_value_for_field(&json!([1.0, 1e40]), "Item", Some(&field), None)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("values cannot hold a non-finite number"));
+}

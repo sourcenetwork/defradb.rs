@@ -73,10 +73,11 @@ impl FieldCrdt for CustomJson {
 
     fn block_data(
         &self,
+        field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> Result<Option<Vec<u8>>, FieldCrdtError> {
-        JsonField.block_data(value, op)
+        JsonField.block_data(field, value, op)
     }
 
     fn encode(&self, data: &NormalValue) -> Result<Vec<u8>, FieldCrdtError> {

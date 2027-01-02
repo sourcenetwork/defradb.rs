@@ -100,6 +100,7 @@ mod update {
         mod counter_return;
         mod pcounter;
         mod pncounter;
+        mod set;
         mod restart;
     }
     mod embeddings {

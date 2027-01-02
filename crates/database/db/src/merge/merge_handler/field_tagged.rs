@@ -32,6 +32,7 @@ impl DbMergeHandler {
         tagged: &dyn TaggedCrdt,
         collection: &Collection,
         field: &FieldDescription,
+        exact_version_held: bool,
         delta: &FieldDelta<'_>,
         doc_short_id: u64,
         parents: Option<&[Cid]>,
@@ -41,6 +42,7 @@ impl DbMergeHandler {
         let failed = |error: crdt::FieldCrdtError| MergeError::MergeFailed(error.to_string());
         let target =
             super::field_ops::op_target(datastore, collection, doc_short_id, field).await?;
+        let writes_set = tagged.ctype() == schema::CType::Set;
         let state = collection
             .read_part_unvalidated(datastore, doc_short_id, &field.name)
             .await
@@ -89,18 +91,11 @@ impl DbMergeHandler {
                 parked: None,
                 superseded: false,
                 active_result: false,
+                writes_set,
             });
         }
-        // A block whose own operations are invalid is never retried: the same
-        // bytes fail identically on every replay.
-        let effect_failed = |error: crdt::FieldCrdtError| match error {
-            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. }) => {
-                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
-            }
-            error => MergeError::MergeFailed(error.to_string()),
-        };
         let part = state.as_ref().map(|state| state.part());
-        let operand = if parents == heads {
+        let operand = if parents == heads || !tagged.needs_past() {
             tagged.effect(field, part, delta.data, &id, delta.priority, &|_| true)
         } else {
             let past = self
@@ -110,7 +105,7 @@ impl DbMergeHandler {
                 past.contains(tag)
             })
         }
-        .map_err(effect_failed)?;
+        .map_err(|error| Self::tagged_effect_error(field, exact_version_held, error))?;
         let landed = land(tagged, state.as_ref(), operand.clone()).ok_or_else(|| {
             MergeError::MergeFailed(format!("invalid operand on '{}'", field.name))
         })?;
@@ -148,7 +143,36 @@ impl DbMergeHandler {
             parked: None,
             superseded: false,
             active_result: false,
+            writes_set,
         })
+    }
+
+    /// How a block's refused operand is answered. A block whose own operations
+    /// are invalid is never retried: the same bytes fail identically on every
+    /// replay. A declaration conflict is only intrinsic when the field's exact
+    /// schema version is held; a fallback declaration may differ until the
+    /// block's version arrives.
+    pub(super) fn tagged_effect_error(
+        field: &FieldDescription,
+        exact_version_held: bool,
+        error: crdt::FieldCrdtError,
+    ) -> MergeError {
+        match error {
+            crdt::FieldCrdtError::Core(defra_core::Error::JsonPathTooDeep { .. })
+            | crdt::FieldCrdtError::InvalidSetInput(_) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            crdt::FieldCrdtError::InvalidSetBlock { .. } => {
+                MergeError::BlockDecode(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) if !exact_version_held => {
+                MergeError::MergeFailed(error.to_string())
+            }
+            crdt::FieldCrdtError::InvalidSetDeclaration(_) => {
+                MergeError::BlockDecode(format!("field '{}': {error}", field.name))
+            }
+            error => MergeError::MergeFailed(error.to_string()),
+        }
     }
 
     /// The IDs, among `tags`, of the operations made below `parents`: the walk

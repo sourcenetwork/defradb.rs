@@ -1,7 +1,7 @@
 //! JSON-to-NormalValue conversion utilities for document mutations.
 
 use chrono::{DateTime, FixedOffset, Utc};
-use schema::{FieldKind, ScalarArrayKind, ScalarKind};
+use schema::{CType, FieldDescription, FieldKind, ScalarArrayKind, ScalarKind};
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, Result};
@@ -132,7 +132,7 @@ pub fn json_to_normal_value_with_kind(
 pub fn json_to_normal_value_for_field(
     value: &JsonValue,
     owner: &str,
-    field: Option<&schema::FieldDescription>,
+    field: Option<&FieldDescription>,
     request_time: Option<DateTime<FixedOffset>>,
 ) -> Result<document::NormalValue> {
     let Some(field) = field else {
@@ -147,12 +147,39 @@ pub fn json_to_normal_value_for_field(
                 .ok_or_else(|| blob_input_error(value, Some((owner, &field.name))));
         }
     }
-    json_to_normal_value_with_kind_and_time(
+    let set_field = field.crdt_type == CType::Set;
+    match json_to_normal_value_with_kind_and_time_inner(
         value,
         Some(&field.kind),
-        Some(&field.name),
+        Some(field.name.as_str()),
         request_time,
-    )
+        set_field,
+    ) {
+        Ok(value) => Ok(value),
+        Err(_)
+            if set_field
+                && matches!(
+                    field.kind,
+                    FieldKind::ScalarArray(
+                        ScalarArrayKind::Float32Array | ScalarArrayKind::NillableFloat32Array
+                    )
+                )
+                && value.as_array().is_some_and(|items| {
+                    items
+                        .iter()
+                        .filter_map(JsonValue::as_f64)
+                        .any(|number| !(number as f32).is_finite())
+                }) =>
+        {
+            Err(QueryError::execution(format!(
+                "{} cannot hold a non-finite number",
+                field.name
+            )))
+        }
+        Err(_) if set_field => document::encoding::json_to_normal_value(value.clone())
+            .map_err(|error| QueryError::execution(error.to_string())),
+        Err(error) => Err(error),
+    }
 }
 
 /// The value a Blob write names: the base64 of its bytes, or the
@@ -185,6 +212,22 @@ pub(super) fn json_to_normal_value_with_kind_and_time(
     field_kind: Option<&FieldKind>,
     field_name: Option<&str>,
     request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    json_to_normal_value_with_kind_and_time_inner(
+        value,
+        field_kind,
+        field_name,
+        request_time,
+        false,
+    )
+}
+
+fn json_to_normal_value_with_kind_and_time_inner(
+    value: &JsonValue,
+    field_kind: Option<&FieldKind>,
+    field_name: Option<&str>,
+    request_time: Option<DateTime<FixedOffset>>,
+    set_field: bool,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
 
@@ -261,9 +304,13 @@ pub(super) fn json_to_normal_value_with_kind_and_time(
             },
             // ScalarArray fields
             FieldKind::ScalarArray(array_kind) => match value {
-                JsonValue::Array(arr) => {
-                    json_array_to_normal_value_with_kind(arr, *array_kind, field_name, request_time)
-                }
+                JsonValue::Array(arr) => json_array_to_normal_value_with_kind(
+                    arr,
+                    *array_kind,
+                    field_name,
+                    request_time,
+                    set_field,
+                ),
                 _ => Err(QueryError::execution(format!(
                     "Expected array, got: {:?}",
                     value
@@ -285,20 +332,31 @@ fn utc_now(request_time: Option<DateTime<FixedOffset>>) -> DateTime<FixedOffset>
 }
 
 /// One `[DateTime]` element: `UTC_NOW` or RFC 3339. As in Go, the error names
-/// the value it could not parse.
+/// the value it could not parse. A set field admits a leap second so the set
+/// CRDT refuses it with the field's name.
 fn array_date_time(
     value: &str,
     request_time: Option<DateTime<FixedOffset>>,
+    allow_leap_second: bool,
 ) -> Result<DateTime<FixedOffset>> {
     if value == UTC_NOW {
         return Ok(utc_now(request_time));
     }
-    DateTime::parse_from_rfc3339(value).map_err(|_| {
-        QueryError::execution(format!(
-            "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
-            value
-        ))
-    })
+    if let Some(time) = document::rfc3339::parse_rfc3339_or_signed_year_utc(value) {
+        return Ok(time);
+    }
+    if allow_leap_second {
+        let leap = DateTime::parse_from_rfc3339(value)
+            .ok()
+            .filter(document::rfc3339::is_leap_second);
+        if let Some(time) = leap {
+            return Ok(time);
+        }
+    }
+    Err(QueryError::execution(format!(
+        "Invalid DateTime format '{}': expected RFC 3339 (e.g., '2024-01-15T10:30:00Z')",
+        value
+    )))
 }
 
 fn checked_float32(number: f64, field: Option<&str>, index: Option<usize>) -> Result<f32> {
@@ -325,6 +383,7 @@ fn json_array_to_normal_value_with_kind(
     array_kind: ScalarArrayKind,
     field_name: Option<&str>,
     request_time: Option<DateTime<FixedOffset>>,
+    set_field: bool,
 ) -> Result<document::NormalValue> {
     use document::NormalValue;
 
@@ -499,7 +558,7 @@ fn json_array_to_normal_value_with_kind(
                 .iter()
                 .enumerate()
                 .map(|(i, value)| match value {
-                    JsonValue::String(value) => array_date_time(value, request_time),
+                    JsonValue::String(value) => array_date_time(value, request_time, set_field),
                     _ => Err(QueryError::execution(format!(
                         "Array element at index {} is not a DateTime string (found {:?})",
                         i, value
@@ -513,7 +572,9 @@ fn json_array_to_normal_value_with_kind(
                 .iter()
                 .enumerate()
                 .map(|(i, value)| match value {
-                    JsonValue::String(value) => array_date_time(value, request_time).map(Some),
+                    JsonValue::String(value) => {
+                        array_date_time(value, request_time, set_field).map(Some)
+                    }
                     JsonValue::Null => Ok(None),
                     _ => Err(QueryError::execution(format!(
                         "Array element at index {} is not a DateTime string (found {:?})",
@@ -705,4 +766,16 @@ pub fn normal_value_to_json(value: &document::NormalValue) -> Result<JsonValue> 
             JsonValue::Null
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_time_array_accepts_the_signed_year_utc_spelling() {
+        let early = document::rfc3339::parse_rfc3339("0000-01-01T00:00:00+01:00").unwrap();
+        let text = document::encoding::format_time_rfc3339_nano(&early.to_utc().fixed_offset());
+        assert_eq!(array_date_time(&text, None, false).unwrap(), early);
+    }
 }

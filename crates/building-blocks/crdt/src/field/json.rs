@@ -390,6 +390,7 @@ impl FieldCrdt for JsonField {
     /// block.
     fn block_data(
         &self,
+        _field: &FieldDescription,
         value: &NormalValue,
         op: Option<&FieldOp>,
     ) -> crate::Result<Option<Vec<u8>>> {

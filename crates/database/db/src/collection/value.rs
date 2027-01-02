@@ -380,9 +380,22 @@ impl Collection {
                     })
             };
             if let Some(tagged) = crdt.tagged() {
-                let base = previous
-                    .as_ref()
-                    .and_then(|previous| previous.fields.get(id));
+                let base = previous.as_ref().and_then(|previous| {
+                    previous
+                        .fields
+                        .get(id)
+                        .filter(|part| part.name == field.name)
+                        .or_else(|| {
+                            previous.fields.values().find(|part| {
+                                part.name == field.name
+                                    && field.crdt_type == schema::CType::Set
+                                    && crdt::field::SetField::matches_element_kind(
+                                        field,
+                                        part.part(),
+                                    )
+                            })
+                        })
+                });
                 if let Some(part) = tagged_put(tagged, field, doc, priority_of(field), base)? {
                     stored.fields.insert(*id, part);
                 }
@@ -460,6 +473,16 @@ impl Collection {
         priorities: &Priorities,
     ) -> Result<bool> {
         if self.load_version(datastore, doc_short_id).await?.as_deref() != Some(self.version_id()) {
+            return Ok(false);
+        }
+        // An operation still on the document has not reached the stored value as
+        // an operand: only the put lands it.
+        if self
+            .def
+            .fields
+            .iter()
+            .any(|field| doc.pending_op(&field.name).is_some())
+        {
             return Ok(false);
         }
         let Some(ids) = self.part_ids(datastore).await? else {

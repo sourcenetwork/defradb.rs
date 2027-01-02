@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset};
 use defra_core::RequestContext;
 use document::Document;
-use schema::CollectionVersion;
+use schema::{CType, CollectionVersion, FieldDescription};
 use serde_json::Value as JsonValue;
 
 use crate::document::DocumentMapping;
@@ -20,6 +20,27 @@ use crate::planner::{Doc, PlanNode};
 
 use super::answer::answer_doc;
 use super::create_conversions::json_to_normal_value_for_field;
+
+pub(super) fn normal_value_for_create(
+    owner: &str,
+    field: Option<&FieldDescription>,
+    value: &JsonValue,
+    request_time: Option<DateTime<FixedOffset>>,
+) -> Result<document::NormalValue> {
+    let value = json_to_normal_value_for_field(value, owner, field, request_time)?;
+    let Some(field) = field.filter(|field| field.crdt_type == CType::Set) else {
+        return Ok(value);
+    };
+    let set = crdt::field::native(CType::Set).expect("the set CRDT is native");
+    let op = set
+        .op(value.clone(), true)
+        .map_err(|error| QueryError::execution(error.to_string()))?;
+    if value.is_nil() {
+        return Ok(value);
+    }
+    set.apply(field, None, &op)
+        .map_err(|error| QueryError::execution(error.to_string()))
+}
 
 /// Input for a create mutation - field values to set on the new document.
 #[derive(Debug, Clone)]
@@ -69,7 +90,7 @@ impl AddInput {
 
             // Convert JsonValue to appropriate NormalValue, using schema for type coercion
             let normal_value =
-                json_to_normal_value_for_field(value, &collection.name, field_def, request_time)?;
+                normal_value_for_create(&collection.name, field_def, value, request_time)?;
 
             doc.set(field_name.clone(), normal_value).map_err(|e| {
                 QueryError::execution(format!("Failed to set field '{}': {}", field_name, e))
@@ -92,11 +113,11 @@ impl AddInput {
             };
 
             // Convert the default value using schema-aware coercion.
-            // This handles UTC_NOW for DateTime fields via json_to_normal_value_for_field.
-            let normal_value = json_to_normal_value_for_field(
-                default_value,
+            // This handles UTC_NOW for DateTime fields.
+            let normal_value = normal_value_for_create(
                 &collection.name,
                 Some(field_def),
+                default_value,
                 request_time,
             )?;
 

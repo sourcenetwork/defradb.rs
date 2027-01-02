@@ -722,6 +722,7 @@ fn test_crdt_directive_variations() {
             pnCounter: Int @crdt(type: "PN_COUNTER")
             p: Int @crdt(type: "pcounter")
             pCounter: Int @crdt(type: "P_COUNTER")
+            tags: [String!] @crdt(type: "set")
         }
     "#;
 
@@ -751,6 +752,10 @@ fn test_crdt_directive_variations() {
     assert_eq!(
         counters.field_by_name("pCounter").unwrap().crdt_type,
         CType::PCounter
+    );
+    assert_eq!(
+        counters.field_by_name("tags").unwrap().crdt_type,
+        CType::Set
     );
 }
 
