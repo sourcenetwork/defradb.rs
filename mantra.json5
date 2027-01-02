@@ -75,6 +75,12 @@
             // The Blob streams of the embedded Rust API and the C API: no
             // testo client calls either.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/blob_*.rs" },
+            // A peer's or a client's piece settings that no testo client can send,
+            // and the filter checks of the query engine on its own.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/blob_pieces.rs" },
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/blob_pieces.rs" },
+            { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_validation.rs" },
+            { path: "crates/engine/query/tests/", source: "content", pattern: "*.rs" },
             { path: "crates/entry-points/ffi/", source: "content", pattern: "*.rs" },
             // The node's shutdown closes the event bus an embedder's
             // Node::subscribe holds; no testo client can hold a subscription
