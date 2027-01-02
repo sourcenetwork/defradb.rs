@@ -287,6 +287,79 @@ fn bm25_waits_for_the_rebuild_of_a_fulltext_only_collection() {
     .execute();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.index.owed_reindex.vector_metric")]
+fn a_rebuild_keeps_the_vector_metric_without_searching_the_index() {
+    let page = "{ Users(order: {_alias: {score: DESC}}, limit: 2) {
+        name score: SIMILARITY(embedding: {vector: [1, 0]})
+    } }";
+    let ranked = || Request {
+        request: page.into(),
+        expected_data: json!({"Users": [
+            {"name": "A", "score": 2.0}, {"name": "B", "score": 1.0}
+        ]}),
+        common: Common {
+            compare: Some(true),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(RUST_CLIENTS),
+        actions: [
+            stopped_rebuild_with(
+                Some(SWEEP_OUTSIDE_SCENARIO_MS),
+                "type Users {
+                    name: String age: Int plain: [Float32!]
+                    embedding: [Float32!] @index(vector: {dimensions: 2, flat: {metric: DOT}})
+                }",
+                vec![
+                    json!({"name": "A", "age": 20, "embedding": [2, 2], "plain": [2, 2]}),
+                    json!({"name": "B", "age": 25, "embedding": [1, 0], "plain": [1, 0]}),
+                ],
+            ),
+            vec![
+                Request {
+                    request: format!("query @explain(type: execute) {page}").into(),
+                    expected_data: m::explain_scan(json!({"indexFetches": 0})),
+                    ..Default::default()
+                }
+                .into(),
+                ranked().into(),
+                Request {
+                    request: "{
+                        named: Users(order: {_alias: {score: DESC}}, limit: 1) {
+                            name score: SIMILARITY(embedding: {vector: [1, 0], metric: COSINE})
+                        }
+                        plain: Users(order: {_alias: {score: DESC}}, limit: 1) {
+                            name score: SIMILARITY(plain: {vector: [1, 0]})
+                        }
+                    }"
+                    .into(),
+                    expected_data: json!({
+                        "named": [{"name": "B", "score": 1.0}],
+                        "plain": [{"name": "B", "score": 1.0}]
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                Restart::default().into(),
+                ranked().into(),
+                Request {
+                    request: format!("query @explain(type: execute) {page}").into(),
+                    expected_data: m::explain_scan(json!({"indexFetches": m::positive()})),
+                    ..Default::default()
+                }
+                .into(),
+            ],
+        ]
+        .concat(),
+        ..Default::default()
+    }
+    .execute();
+}
+
 /// A collection indexed on `age`, its users, the last one without an `age`,
 /// and a migration whose lens adds 5 to `age`, which the rebuild fails on at
 /// that last user, who is then purged.

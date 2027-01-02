@@ -330,32 +330,34 @@ fn every_algorithm_and_metric_routes() {
 fn the_scoring_metric_follows_the_field_index() {
     use query::planner::vector_routing::scoring_metric;
 
-    let indexes = [
+    let mut collection = schema::CollectionVersion::new("Note", "v", "notes", vec![]);
+    collection.indexes = vec![
         ordered_index(1, "title"),
         vector_index(9, "embedding", DIMENSIONS),
     ];
 
     assert_eq!(
-        scoring_metric(&indexes, "embedding", None),
+        scoring_metric(&collection, "embedding", None),
         DistanceMetric::Dot
     );
     assert_eq!(
-        scoring_metric(&indexes, "title", None),
+        scoring_metric(&collection, "title", None),
         DistanceMetric::Cosine,
         "an ordered index is not a vector index"
     );
     assert_eq!(
-        scoring_metric(&indexes, "unindexed", None),
+        scoring_metric(&collection, "unindexed", None),
         DistanceMetric::Cosine,
         "an unindexed field scores as cosine"
     );
+    collection.indexes.clear();
     assert_eq!(
-        scoring_metric(&[], "embedding", None),
+        scoring_metric(&collection, "embedding", None),
         DistanceMetric::Cosine,
         "a collection with no indexes at all scores as cosine"
     );
     assert_eq!(
-        scoring_metric(&[], "embedding", Some(DistanceMetric::Dot)),
+        scoring_metric(&collection, "embedding", Some(DistanceMetric::Dot)),
         DistanceMetric::Dot,
         "a named metric scores by what the query asked for, even on an \
          unindexed field"
