@@ -281,6 +281,12 @@ Local-link identity (`PincLocalLinkIdentity`): `roundtrip` and
 `accepted_kind_is_the_tag` use `[propext]`; `legacy_length_is_not_a_hybrid_proof`
 uses no axioms.
 
+Blocking work completion (`BlockingCompletion`): A cancellation request does not dispose of a running closure.
+See `crates/foundation/edge/src/platform/native.rs`.
+
+- `running`, `disposed`: *(no axioms)*
+- `terminal`: `[propext]`
+
 Disconnect isolation (`PincRevocationIsolation`): both `*_stays_barred`
 theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 

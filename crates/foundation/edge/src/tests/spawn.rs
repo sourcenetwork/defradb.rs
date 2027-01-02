@@ -1,9 +1,13 @@
 use std::cell::Cell;
 use std::marker::PhantomPinned;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::sync_channel;
+use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
-use super::{runtime, runtime_with};
+use super::{poll_once, runtime, runtime_with};
 use crate::{Drained, EdgeConfig, EdgeError, EdgeRuntime, Task};
 
 #[test]
@@ -25,6 +29,57 @@ fn blocking_work_hands_back_its_value() {
     let value = edge.block_on(edge.spawn_blocking(|| 6 * 7)).unwrap();
 
     assert_eq!(value, Ok(42));
+}
+
+#[test]
+#[mantra_macros::req_test("defra.node_options.blocking_finished")]
+fn abort_does_not_finish_a_running_blocking_job() {
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    struct Resource(Arc<AtomicUsize>);
+
+    impl Drop for Resource {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let runtime = runtime();
+    let edge = runtime.edge().clone();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let resource = Resource(Arc::clone(&drops));
+    let (entered, ready) = sync_channel(1);
+    let (release, wait) = sync_channel(1);
+    let mut task = edge.spawn_blocking(move || {
+        let _resource = resource;
+        entered.send(()).unwrap();
+        wait.recv_timeout(LIMIT)
+    });
+
+    ready.recv_timeout(LIMIT).expect("blocking job started");
+    task.abort();
+    assert!(!task.is_finished());
+    assert_eq!(
+        edge.block_on(async { poll_once(&mut task) }).unwrap(),
+        Poll::Pending
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    release.send(()).unwrap();
+    let outcome = edge.block_on(edge.timeout(LIMIT, &mut task)).unwrap();
+    assert_eq!(outcome, Ok(Err(EdgeError::Cancelled)));
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert!(task.is_finished());
+
+    let mut success = edge.spawn_blocking(|| 42);
+    let value = edge.block_on(edge.timeout(LIMIT, &mut success)).unwrap();
+    assert_eq!(value, Ok(Ok(42)));
+    assert!(success.is_finished());
+
+    assert!(runtime.shutdown().unwrap().is_complete());
+    let refused = edge.spawn_blocking(|| 42);
+    assert!(refused.is_finished());
+    assert_eq!(poll_once(refused), Poll::Ready(Err(EdgeError::Closed)));
 }
 
 thread_local! {

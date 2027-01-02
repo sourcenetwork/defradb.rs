@@ -3839,6 +3839,7 @@ dependencies = [
  "futures",
  "futures-lite",
  "futures-timer",
+ "mantra-macros",
  "n0-future",
  "nuclei",
  "regolith",

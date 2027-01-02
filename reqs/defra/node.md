@@ -209,6 +209,14 @@ When a node on disk shuts down from outside its workers, its worker pool stops o
 
 Returning a `DateTime` field does not keep a query from being compiled: a query that returns one, and does not filter, sort, group or aggregate on one, is answered by its compiled form whenever the same query without that field would be. The field comes back exactly as it does without compiled queries: the time that was written, with its own offset and with the trailing zeros of its fraction of a second left out (`.120Z` comes back as `.12Z`), or null. A query that filters, sorts, groups or aggregates on a `DateTime` field is answered without a compiled form, so a filter still matches by the moment a value names and not by its text: `2026-01-01T00:30:00+01:00` is before `2026-01-01T00:00:00Z`.
 
+# `defra.node_options.blocking_finished`: Cancelling a blocking task is not its completion
+
+- **Parents:** ["defra.node_options"]
+- **Scenarios:** ["tests::spawn::abort_does_not_finish_a_running_blocking_job"]
+- **Scope:** "Native test in crates/foundation/edge/src/tests/spawn.rs: Testo cannot hold a running blocking closure between entry and release."
+
+A cancellation request cannot make an executing blocking task report completion. Its join stays pending until the work ends, then reports cancellation. Successful and refused tasks retain their terminal behavior.
+
 # `defra.node_options.compiled_queries.repeated`: A node answers a repeated query from its text
 
 - **Parents:** ["defra.node_options.compiled_queries"]

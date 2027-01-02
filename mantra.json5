@@ -150,6 +150,8 @@
             // Browser client behaviour: no testo client runs the published
             // browser client, so its wasm tests prove these requirements.
             { path: "crates/surfaces/wasm/tests/", source: "content", pattern: "*.rs" },
+            // Only a host can set the native runtime thread name.
+            { path: "crates/foundation/edge/src/tests/", source: "content", pattern: "*/spawn.rs" },
             // A piece store's layout, and the value ceiling a profile sets on it:
             // no testo client constructs a piece store yet, and none configures
             // a store's value ceiling, so the tests drive the store directly.
