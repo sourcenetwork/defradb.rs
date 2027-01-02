@@ -502,6 +502,14 @@ For a `@crdt(type: pncounter)` or `pcounter` field of Int or Float kind, queryin
 
 On a `@branchable` collection, `Users(cid: "<collection commit CID>")` returns every document as of that collection commit (after create `Fred` → `Fred`; after update → `Freddddd`; after a second create → `John` and `Freddddd`); adding `docID` restricts the result to that document at that commit.
 
+# `defra.query.cid.ancestor_read`: A failed history read is not a missing field
+
+- **Parents:** ["go.query.simple.cid.doc-version"]
+- **Scenarios:** ["query::simple::history_read::a_broken_link_fails_the_read_instead_of_erasing_a_field", "history_read::a_failed_ancestor_read_is_not_a_pruned_or_missing_block"]
+- **Scope:** "Testo can read a corrupted link on an in-process node but cannot force an individual block read to fail independently of retention evidence. Native tests in crates/database/db/tests/read/history_read.rs cover that boundary."
+
+When a document is read at a commit, a failure to read or decode an ancestor fails the read. The same applies to a related document read at that position. Missing blocks still follow retention rules: a known pruned ancestor produces the history-pruned error.
+
 # `go.query.simple.cid.errors`: Invalid, unknown and foreign CIDs
 
 - **Parents:** ["go.query.simple.cid"]

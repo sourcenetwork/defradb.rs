@@ -219,6 +219,7 @@ mod one_to_two_many {
 }
 mod simple {
     mod count_filter_unknown;
+    mod history_read;
     mod simple;
     mod with_aggregate_nonnillable;
     mod with_average;

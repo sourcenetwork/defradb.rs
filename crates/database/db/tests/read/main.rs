@@ -8,6 +8,7 @@ mod commits_suite;
 mod counting;
 mod float32_reopen;
 mod historical_relation;
+mod history_read;
 mod index_composite_in_order;
 mod index_entries_outside;
 mod index_exact_match_partial;
