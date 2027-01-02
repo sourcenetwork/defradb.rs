@@ -206,7 +206,7 @@ pub fn catalog_shape(sql: &str) -> Option<CatalogPlan> {
 // quote style, and consumes two extra tokens for an unqualified name. Expand
 // the shorthand at statement, subquery, post-CTE and set operand starts for
 // routing only. A TABLE read must never become an executable SELECT plan.
-fn parse_catalog_sql(sql: &str) -> crate::Result<(Vec<Statement>, bool)> {
+pub(super) fn parse_catalog_sql(sql: &str) -> crate::Result<(Vec<Statement>, bool)> {
     let mut tokens = super::parser::tokenize(sql)?;
     let mut bodies = Vec::new();
     let mut body_start = true;

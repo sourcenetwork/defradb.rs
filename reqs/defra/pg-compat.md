@@ -7,7 +7,12 @@ When parsing succeeds but finds no statement, `Describe` returns `NoData` for bo
 
 In an aborted transaction, an empty simple query or portal execution still returns `EmptyQueryResponse`. It leaves the transaction aborted: the next ordinary statement fails with `25P02` until the transaction ends.
 
-Invalid SQL still reports a parse error. For `SELECT oid, typname FROM pg_catalog.pg_type WHERE (`, portal `Describe` reports SQLSTATE `42601`. If the client skips `Describe`, `Execute` reports the same SQLSTATE.
+# `defra.pg_compat.parse.syntax`: Syntax errors stop the group at Parse
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::prepared::syntax_errors_stop_the_group_before_parse_complete", "pg_compat::prepared::empty_describe_returns_no_data"]
+
+`Parse` accepts an empty query, a comment or one statement, including one with unbound parameters. Malformed SQL such as `SELECT (` or `SELECT oid, typname FROM pg_catalog.pg_type WHERE (` and multiple commands in a single `Parse` fail with SQLSTATE `42601`. The server sends no `ParseComplete`, stores no statement and ignores later messages in the group until `Sync`. After `ReadyForQuery` the client can reuse the skipped statement name.
 
 # `defra.pg_compat.jsonb_results`: JSONB result cells preserve JSON types
 
