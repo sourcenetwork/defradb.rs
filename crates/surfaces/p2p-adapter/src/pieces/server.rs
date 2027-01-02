@@ -16,13 +16,16 @@ use storage::stores::piece_range::ValueRange;
 
 use super::message::{PieceReply, PieceRequest, Want};
 
+/// The app's check once the peer has read whether one is installed.
+pub(crate) type LatePeerReads = Arc<OnceCell<Option<Arc<dyn PeerReadGate>>>>;
+
 pub(crate) struct PieceServer {
     db: Arc<db::DB>,
     classifier: Arc<dyn BlockClassifier>,
     serve: Arc<LateBoundServeAcp>,
     replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
     merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
-    peer_reads: Option<Arc<dyn PeerReadGate>>,
+    peer_reads: LatePeerReads,
 }
 
 impl PieceServer {
@@ -32,7 +35,7 @@ impl PieceServer {
         serve: Arc<LateBoundServeAcp>,
         replicators: Arc<OnceCell<Arc<ReplicatorRegistry>>>,
         merges: Arc<OnceCell<Arc<db::merge::DbMergeHandler>>>,
-        peer_reads: Option<Arc<dyn PeerReadGate>>,
+        peer_reads: LatePeerReads,
     ) -> Self {
         Self {
             db,
@@ -53,9 +56,12 @@ impl PieceServer {
             want,
         } = request;
         // The node is still starting and cannot decide access yet, so this is no refusal.
-        let (Some(merges), Some(_), Some(_)) =
-            (self.merges.get(), self.serve.get(), self.replicators.get())
-        else {
+        let (Some(merges), Some(_), Some(_), Some(_)) = (
+            self.merges.get(),
+            self.serve.get(),
+            self.replicators.get(),
+            self.peer_reads.get(),
+        ) else {
             return PieceReply::Missing;
         };
         let classifier = Arc::clone(&self.classifier);
@@ -165,14 +171,12 @@ impl PieceServer {
         meta: &BlockAcpMeta,
         budget: &ReplyBudget,
     ) -> bool {
-        let Some(gate) = self.peer_reads.as_ref() else {
-            return true;
+        let gate = match self.peer_reads.get() {
+            Some(Some(gate)) => gate,
+            Some(None) => return true,
+            None => return false,
         };
-        let Some(left) = budget.left() else {
-            budget.exhausted(peer.as_str());
-            return false;
-        };
-        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id), left)
+        gate.decide(peer.as_str(), &meta.collection_id, Some(doc_id), budget)
             .await
             != PeerReadVerdict::Refused
     }

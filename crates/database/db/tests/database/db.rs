@@ -78,6 +78,10 @@ fn a_peer_read_validator_is_installed_once_before_the_peer_starts() {
         error.contains("install the peer-read validator before the peer starts"),
         "{error}"
     );
+    assert!(
+        db.peer_read_validator().is_some(),
+        "a refused second install keeps the first"
+    );
 
     let late = DB::new(RegolithStore::in_memory().unwrap()).unwrap();
     late.mark_peer_started();
@@ -88,5 +92,9 @@ fn a_peer_read_validator_is_installed_once_before_the_peer_starts() {
     assert!(
         error.contains("install the peer-read validator before the peer starts"),
         "{error}"
+    );
+    assert!(
+        late.peer_read_validator().is_none(),
+        "a refused late install leaves nothing installed"
     );
 }

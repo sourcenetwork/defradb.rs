@@ -77,6 +77,8 @@ where
     let mut dispatched = false;
     let idle_timeout = std::time::Duration::from_secs(3);
     let start = web_time::Instant::now();
+    // The first attempt asks for everything at once; later ones ask in parts.
+    let mut requests: Vec<Vec<String>> = vec![doc_ids.clone()];
 
     for _attempt in 0..3 {
         // Completion first: asking for nothing is not a timeout.
@@ -96,35 +98,43 @@ where
             break;
         }
 
-        let mut request = p2p::message::DocSyncRequest::new(doc_ids.clone()).with_paging();
-        if let Err(error) = dispatch.sign_request(&mut request) {
-            event_bus.unsubscribe(sub.id());
-            return Err(error);
-        }
+        // Every request of this attempt goes out before the wait, so one
+        // attempt asks as much as the previous one failed to get.
+        let mut any_sent = false;
+        let mut unanswered = 0;
+        for part in &requests {
+            let mut request = p2p::message::DocSyncRequest::new(part.clone()).with_paging();
+            if let Err(error) = dispatch.sign_request(&mut request) {
+                event_bus.unsubscribe(sub.id());
+                return Err(error);
+            }
 
-        // No request reached any peer, so nothing can arrive. Unlike a merge
-        // shortfall — where a peer legitimately has nothing newer to send —
-        // this has no benign reading, so it is an error rather than a silent
-        // success. Go reports its equivalent (a failed topic publish) the same
-        // way.
-        let remaining = overall_timeout.saturating_sub(start.elapsed());
-        let outcome = send_requests(
-            &dispatch,
-            network,
-            &connected_peers,
-            request,
-            parallelism,
-            remaining,
-            &on_request,
-        )
-        .await;
-        if !outcome.any_sent {
+            // No request reached any peer, so nothing can arrive. Unlike a merge
+            // shortfall — where a peer legitimately has nothing newer to send —
+            // this has no benign reading, so it is an error rather than a silent
+            // success. Go reports its equivalent (a failed topic publish) the same
+            // way.
+            let remaining = overall_timeout.saturating_sub(start.elapsed());
+            let outcome = send_requests(
+                &dispatch,
+                network,
+                &connected_peers,
+                request,
+                parallelism,
+                remaining,
+                &on_request,
+            )
+            .await;
+            any_sent |= outcome.any_sent;
+            unanswered += outcome.unanswered;
+        }
+        if !any_sent {
             event_bus.unsubscribe(sub.id());
             return Err(P2PError::transport(
                 "no doc-sync request could be sent to any connected peer",
             ));
         }
-        last_unanswered = outcome.unanswered;
+        last_unanswered = unanswered;
         dispatched = true;
 
         // Idle completion: exit after `idle_timeout` with no MergeComplete
@@ -151,6 +161,15 @@ where
                 Err(_) => {}
             }
         }
+
+        // The next attempt asks again in smaller requests, each holding a
+        // document this one still misses.
+        let missing: RapidHashSet<String> = doc_ids
+            .iter()
+            .filter(|doc_id| !merged.contains(*doc_id))
+            .cloned()
+            .collect();
+        requests = next_requests(&requests, &missing);
     }
 
     event_bus.unsubscribe(sub.id());
@@ -161,6 +180,24 @@ where
         return Err(P2PError::transport("timeout while syncing doc"));
     }
     Ok(())
+}
+
+/// The requests of the next attempt: each request of `previous` split into at
+/// most four parts, keeping only the parts that hold a document in `missing`.
+/// A kept part goes with every document it holds, already merged ones too, so
+/// their followers arrive as well.
+fn next_requests(previous: &[Vec<String>], missing: &RapidHashSet<String>) -> Vec<Vec<String>> {
+    previous
+        .iter()
+        .flat_map(|request| split_into_four(request))
+        .filter(|part| part.iter().any(|doc_id| missing.contains(doc_id)))
+        .collect()
+}
+
+/// Splits `doc_ids` into at most four parts, none of them empty.
+fn split_into_four(doc_ids: &[String]) -> Vec<Vec<String>> {
+    let part_len = doc_ids.len().div_ceil(4).max(1);
+    doc_ids.chunks(part_len).map(<[String]>::to_vec).collect()
 }
 
 /// What one dispatch round achieved.
@@ -256,8 +293,10 @@ mod tests {
     use std::time::Duration;
 
     use crate::doc_sync::test_support::{
-        merge_report, FailingDispatch, MixedDispatch, ReportingDispatch, SlowDispatch,
+        merge_report, FailingDispatch, MixedDispatch, RecordingDispatch, ReportingDispatch,
+        SlowDispatch,
     };
+    use rapidhash::RapidHashSet;
 
     /// #1299: with peers present and every send failing, the sync must report
     /// an error rather than success. The attempt count is asserted first — it
@@ -477,5 +516,88 @@ mod tests {
         )
         .await
         .expect("dispatch succeeded and the peer had nothing to send");
+    }
+
+    fn ids(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// A request is split into at most four parts, never an empty one.
+    #[test]
+    fn a_request_splits_into_at_most_four_parts() {
+        assert!(super::split_into_four(&[]).is_empty());
+        assert_eq!(super::split_into_four(&ids(&["a"])), vec![ids(&["a"])]);
+        assert_eq!(
+            super::split_into_four(&ids(&["a", "b", "c"])),
+            vec![ids(&["a"]), ids(&["b"]), ids(&["c"])]
+        );
+        assert_eq!(
+            super::split_into_four(&ids(&["a", "b", "c", "d", "e", "f", "g", "h"])),
+            vec![
+                ids(&["a", "b"]),
+                ids(&["c", "d"]),
+                ids(&["e", "f"]),
+                ids(&["g", "h"])
+            ]
+        );
+        let parts = super::split_into_four(&ids(&["a", "b", "c", "d", "e"]));
+        assert_eq!(parts.len(), 3);
+        assert!(parts.iter().all(|part| !part.is_empty()));
+        assert_eq!(parts.concat(), ids(&["a", "b", "c", "d", "e"]));
+    }
+
+    /// Only the parts holding a document still missing are asked again, and a
+    /// part goes with every document it holds.
+    #[test]
+    fn the_next_attempt_keeps_only_parts_holding_a_missing_document() {
+        let missing: RapidHashSet<String> = ids(&["e"]).into_iter().collect();
+        let previous = vec![ids(&["a", "b", "c", "d", "e", "f", "g", "h"])];
+        assert_eq!(
+            super::next_requests(&previous, &missing),
+            vec![ids(&["e", "f"])],
+            "the part holding a missing document goes whole"
+        );
+    }
+
+    /// A request that still misses a document is asked again in parts on the
+    /// next attempt.
+    #[nuclei::test]
+    async fn a_retry_asks_in_parts_holding_the_missing_documents() {
+        use futures::future::{select, Either};
+
+        let bus = Arc::new(events::ChannelBus::default());
+        let docs = [
+            "bae-1", "bae-2", "bae-3", "bae-4", "bae-5", "bae-6", "bae-7", "bae-8",
+        ];
+        let dispatch = Arc::new(RecordingDispatch::new(
+            Arc::clone(&bus),
+            &["bae-1", "bae-2"],
+        ));
+        let network = p2p::network::Network::on(edge::testing::edge());
+        let mut sync = Box::pin(super::sync_documents(
+            Arc::clone(&dispatch),
+            bus.as_ref(),
+            &network,
+            ids(&docs),
+            Duration::from_secs(30),
+            1,
+        ));
+        // Past the sync's 3 s idle timeout, inside its second attempt.
+        let window = || Box::pin(edge::testing::edge().sleep(Duration::from_millis(5000)));
+        if let Either::Left(_) = select(sync.as_mut(), window()).await {
+            panic!("the sync finished while documents were missing");
+        }
+
+        let asked = dispatch.asked();
+        assert_eq!(
+            asked.first(),
+            Some(&ids(&docs)),
+            "the first attempt asks for everything at once: {asked:?}"
+        );
+        assert_eq!(
+            asked.get(1),
+            Some(&ids(&["bae-3", "bae-4"])),
+            "the retry splits the request and drops a part that misses nothing: {asked:?}"
+        );
     }
 }

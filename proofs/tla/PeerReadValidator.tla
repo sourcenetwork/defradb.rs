@@ -24,18 +24,22 @@
 \*
 \* What can happen: the peer asks any one of those things, leaves or joins a
 \* group, and asks again, and the validator gives no answer in time. A doc sync
-\* reply asks about its two documents in turn, and the validator never answers
-\* any of them.
+\* reply works through its items in turn: a document the peer may not receive,
+\* the same document again (one question per document and reply), a document
+\* the peer may receive, and a document of a collection the check does not
+\* govern. The validator either answers a question at once or never answers it,
+\* and a question it never answers spends one unit of the reply's budget.
 \*
 \* What must never happen:
 \*   - the peer is answered with a document or a block it may not receive, by
 \*     the groups it belongs to when the node answers;
 \*   - the peer is answered with nothing for a document or a block it may
-\*     receive, by the groups it belongs to when the node answers;
+\*     receive, by the groups it belongs to when the node answers, unless the
+\*     reply's budget was spent before that document is asked about;
 \*   - a block of a collection the check does not govern is refused: the check
 \*     only narrows what the node serves;
-\*   - a reply whose validator never answers spends more than the one budget a
-\*     reply has.
+\*   - a reply asks the validator after its budget is spent, asks it about one
+\*     document twice, or spends more than the one budget a reply has.
 \*
 \* Code it models (crates/database/p2p/src/sync/coordinator):
 \*   PeerReadHeads in event_handler/doc_sync.rs asks may_serve_doc for each
@@ -56,7 +60,11 @@
 \*   crates/surfaces/p2p-adapter/src/pieces/server.rs PieceServer::answer and
 \*   PieceServer::app_allows ask the check for every answer about a large
 \*   value's pieces, after the node's own check and within one ReplyBudget.
-EXTENDS Naturals, FiniteSets
+\*
+\* What this model leaves out: a document whose heads cannot be read is answered
+\* with nothing, whatever the check says, because the node has nothing it could
+\* send; the code logs it and answers the other documents.
+EXTENDS Naturals, FiniteSets, Sequences
 
 CONSTANTS
   DocSyncCheck,       \* "Checked": doc sync asks the check | "Skip": it answers every document asked for
@@ -70,9 +78,12 @@ CONSTANTS
   HistoryCheck,       \* "Checked": a collection history answer asks the check | "Skip": it answers with no check
   FollowerCheck,      \* "Checked": a follower document asks the check | "Skip": it is handed out with no check
   UnknownCollection,  \* "Refuse": a collection this node cannot name is refused | "Serve": it is served
-  ReplyBudget,        \* "Whole": one budget for the whole reply | "PerQuestion": every question waits on its own
   AskedId,            \* "Current": an old document ID is resolved before the check is asked | "AsSent": the check gets the ID the peer sent
-  GovernedServes      \* "Yes": a governed answer follows the check | "No": everything of a governed collection is refused
+  GovernedServes,     \* "Yes": a governed answer follows the check | "No": everything of a governed collection is refused
+  FollowerParent,     \* "Required": a follower goes out only when its parent document may be received too | "Ignored": the follower's own verdict decides
+  AnswerKept,         \* "PerReply": a document the reply already asked about is answered from the kept answer | "PerAsk": it is asked again
+  SpentBudget,        \* "Refuses": a spent budget refuses the rest of what the validator governs without asking | "Ignored": the reply asks on
+  SpentUngoverned     \* "Served": the reply serves a collection the check does not govern whatever is spent | "Refused": it is refused once the budget is spent
 
 \* The doc sync switch takes one of its two values.
 ASSUME DocSyncCheck \in {"Checked", "Skip"}
@@ -96,12 +107,18 @@ ASSUME HistoryCheck \in {"Checked", "Skip"}
 ASSUME FollowerCheck \in {"Checked", "Skip"}
 \* The unknown-collection switch takes one of its two values.
 ASSUME UnknownCollection \in {"Refuse", "Serve"}
-\* The reply-budget switch takes one of its two values.
-ASSUME ReplyBudget \in {"Whole", "PerQuestion"}
 \* The asked-ID switch takes one of its two values.
 ASSUME AskedId \in {"Current", "AsSent"}
 \* The governed-answer switch takes one of its two values.
 ASSUME GovernedServes \in {"Yes", "No"}
+\* The follower-parent switch takes one of its two values.
+ASSUME FollowerParent \in {"Required", "Ignored"}
+\* The kept-reply-answer switch takes one of its two values.
+ASSUME AnswerKept \in {"PerReply", "PerAsk"}
+\* The spent-budget switch takes one of its two values.
+ASSUME SpentBudget \in {"Refuses", "Ignored"}
+\* The spent-ungoverned switch takes one of its two values.
+ASSUME SpentUngoverned \in {"Served", "Refused"}
 
 \* The groups the collection's rows belong to.
 Groups == {"groupA", "groupB"}
@@ -131,9 +148,11 @@ Parent(chunk) == IF chunk = "chunk_a" THEN "doc_a" ELSE "doc_b"
 DocBOld == "doc_b_old"
 \* A collection id this node cannot name at all.
 UnnamedId == "ungoverned_elsewhere"
-\* The document a follower question is about, and the document that follows it.
+\* A document the peer may not receive, and a document that follows it, which
+\* the peer may receive: a follower question about the first hands out the
+\* second, so the reply hangs on both verdicts.
+FollowerParentDoc == "doc_b"
 FollowerDoc == "doc_a"
-FollowerOf == "doc_b"
 \* The current ID of a document asked for by `item`: the ID the node resolves
 \* an old ID to before the check is asked.
 Current(item) == IF item = DocBOld THEN "doc_b" ELSE item
@@ -145,8 +164,13 @@ CheckAllows(item, groups) ==
 \* collection, so it goes out only when the peer may receive some document of
 \* it.
 HistoryAllows(groups) == \E doc \in Docs : OwnerAllowed(doc, groups)
-\* The documents one doc sync reply asks the check about, in turn.
-ReplyDocs == {"doc_a", "doc_b"}
+\* The documents one doc sync reply works through, in turn: a document the peer
+\* may not receive, the same document again (the reply already knows its
+\* answer), a document the peer may receive, and a document of a collection the
+\* check does not govern.
+ReplyItems == <<"doc_b", "doc_b", "doc_a", "free">>
+\* The governed documents the reply keeps answers for.
+ReplyDocs == Docs
 \* The time one reply may spend on the check's questions, in units of one
 \* question that is never answered.
 ReplyLimit == 1
@@ -170,7 +194,7 @@ ChunkGrantAsks == { [path |-> "car_granted", collection |-> "chunk", item |-> ch
 \* Asking the governed collection's history by collection id.
 HistoryAsks == { [path |-> "history", collection |-> "governed", item |-> "collection_head"] }
 \* Asking which documents follow a document of the governed collection.
-FollowerAsks == { [path |-> "followers", collection |-> "governed", item |-> FollowerDoc] }
+FollowerAsks == { [path |-> "followers", collection |-> "governed", item |-> FollowerParentDoc] }
 \* Asking for a document of a collection this node cannot name.
 UnknownAsks == { [path |-> "doc_sync", collection |-> "unknown", item |-> "doc_u"] }
 \* Every question the peer can put to the node.
@@ -188,15 +212,17 @@ RepeatRequests ==
 \* peer may receive that document (an old ID by its current document), a
 \* governed block only when it may receive one of its owners, a chunk as its
 \* parent document, a collection's history only when it may receive some
-\* document of it, a follower only when it may receive the follower, a
-\* collection this node cannot name never, and anything of a collection the
-\* check does not govern always, because the check only narrows.
+\* document of it, a follower only when it may receive the document whose
+\* followers were asked about and each document that follows it, a collection
+\* this node cannot name never, and anything of a collection the check does not
+\* govern always, because the check only narrows.
 Allowed(r, groups) ==
   CASE r.collection = "ungoverned" -> TRUE
     [] r.collection = "unknown" -> FALSE
     [] r.collection = "chunk" -> OwnerAllowed(Parent(r.item), groups)
     [] r.path = "history" -> HistoryAllows(groups)
-    [] r.path = "followers" -> OwnerAllowed(FollowerOf, groups)
+    [] r.path = "followers" ->
+         OwnerAllowed(FollowerParentDoc, groups) /\ OwnerAllowed(FollowerDoc, groups)
     [] r.path = "doc_sync" -> OwnerAllowed(Current(r.item), groups)
     [] r.path = "piece" -> OwnerAllowed(r.item, groups)
     [] OTHER -> \E doc \in BlockOwners[r.item] : OwnerAllowed(doc, groups)
@@ -227,7 +253,8 @@ NodeServes(r, groups) ==
          ELSE HistoryAllows(groups)
     [] r.path = "followers" ->
          IF FollowerCheck = "Skip" THEN TRUE
-         ELSE OwnerAllowed(FollowerOf, groups)
+         ELSE (FollowerParent = "Required" => OwnerAllowed(FollowerParentDoc, groups))
+              /\ OwnerAllowed(FollowerDoc, groups)
     [] r.path = "doc_sync" ->
          IF DocSyncCheck = "Skip" THEN TRUE
          ELSE IF AskedId = "AsSent" THEN CheckAllows(r.item, groups)
@@ -242,12 +269,37 @@ NodeServes(r, groups) ==
 
 VARIABLES
   groups,  \* the groups the peer belongs to now
-  last,    \* the last answer the node gave: whether one was given yet, the request, whether it was served, and whether the peer might receive it then
+  last,    \* the last answer the node gave: whether one was given yet, the request, how it went, whether the peer might receive it then, and whether the reply's budget was spent before it was asked
   kept,    \* the verdict the node kept for each repeated request: "none", "serve" or "refuse"
-  reply    \* the doc sync reply if it is under way: whether it went out yet, how many of its documents were asked, and the time it spent on them
+  reply    \* the doc sync reply: how far it has got, the time it spent on the check's questions, the answer it remembers for each document, how many questions it asked about each, and whether it asked after its budget was spent
 
 \* Every variable, for UNCHANGED.
 vars == <<groups, last, kept, reply>>
+
+\* The item of the reply that comes next, "done" once every item is answered.
+NextItem ==
+  IF reply.at <= Len(ReplyItems) THEN ReplyItems[reply.at] ELSE "done"
+\* Whether the reply's spent budget leaves the item it is on refused without
+\* asking, whatever the kept answer says.
+RefusesWithoutAsking ==
+  SpentBudget = "Refuses" /\ reply.spent >= ReplyLimit
+
+\* Whether the reply remembers an answer for `d` and uses it instead of asking.
+KeptAnswer(d) == AnswerKept = "PerReply" /\ reply.answer[d] # "none"
+\* The outcome of an answer that served the document, refused it, or refused it
+\* because the reply's budget was spent before it was asked.
+OutcomeServed == "serve"
+OutcomeRefused == "refuse"
+OutcomeSpent == "spent"
+\* One item of a doc sync reply asking for a governed document's heads.
+ReplyAsk(d) == [path |-> "doc_sync", collection |-> "governed", item |-> d]
+\* The answer the node gave about one item `d` of the reply, for the invariants.
+ReplyLast(d, outcome, spentBefore) ==
+  [given |-> TRUE,
+   request |-> [path |-> "doc_sync", collection |-> "governed", item |-> d],
+   served |-> outcome,
+   allowedThen |-> Allowed(ReplyAsk(d), groups),
+   spentBefore |-> spentBefore]
 
 \* The start: the peer is in the first group, no answer has been given, the
 \* node keeps no verdict, and no reply is under way.
@@ -255,9 +307,13 @@ Init ==
   /\ groups = {"groupA"}
   /\ last = [given |-> FALSE,
              request |-> [path |-> "doc_sync", collection |-> "governed", item |-> "doc_a"],
-             served |-> FALSE, allowedThen |-> FALSE]
+             served |-> OutcomeRefused, allowedThen |-> FALSE, spentBefore |-> FALSE]
   /\ kept = [r \in RepeatRequests |-> "none"]
-  /\ reply = [given |-> FALSE, asked |-> 0, spent |-> 0]
+  /\ reply = [at |-> 1,
+              spent |-> 0,
+              answer |-> [d \in ReplyDocs |-> "none"],
+              asks |-> [d \in ReplyDocs |-> 0],
+              late |-> FALSE]
 
 \* The peer puts one request to the node and the node answers it, judged by
 \* the groups the peer is in now. With the Cached switch a repeated request is
@@ -265,10 +321,10 @@ Init ==
 Ask(r) ==
   LET cached == IF r \in RepeatRequests THEN kept[r] # "none" ELSE FALSE
       verdict == IF cached THEN kept[r] ELSE IF NodeServes(r, groups) THEN "serve" ELSE "refuse"
-      served == verdict = "serve"
+      outcome == IF verdict = "serve" THEN OutcomeServed ELSE OutcomeRefused
   IN
   /\ r \in Requests
-  /\ last' = [given |-> TRUE, request |-> r, served |-> served, allowedThen |-> Allowed(r, groups)]
+  /\ last' = [given |-> TRUE, request |-> r, served |-> outcome, allowedThen |-> Allowed(r, groups), spentBefore |-> FALSE]
   /\ kept' = IF VerdictKept = "Cached" /\ r \in RepeatRequests
             THEN [kept EXCEPT ![r] = verdict]
             ELSE kept
@@ -282,42 +338,90 @@ Ask(r) ==
 SlowAsk(r) ==
   /\ r \in Requests
   /\ ~Allowed(r, groups)
-  /\ last' = [given |-> TRUE, request |-> r, served |-> SlowAnswer = "Serve", allowedThen |-> FALSE]
+  /\ last' = [given |-> TRUE,
+               request |-> r,
+               served |-> IF SlowAnswer = "Serve" THEN OutcomeServed ELSE OutcomeRefused,
+               allowedThen |-> FALSE,
+               spentBefore |-> FALSE]
   /\ UNCHANGED <<groups, kept, reply>>
 
-\* The doc sync reply asks the check about the next of its two documents, and
-\* the check never answers. With ReplyBudget "Whole" a question is asked only
-\* while the reply has time left, so the second document is refused without
-\* asking and the reply goes out after one unit; with "PerQuestion" every
-\* question waits on its own, so the reply spends two units before it goes out.
-\* Nothing is served either way.
-AskNext ==
-  LET next == reply.asked + 1
-      canAsk == next <= Cardinality(ReplyDocs)
-                /\ (ReplyBudget = "PerQuestion" \/ reply.spent < ReplyLimit)
+\* The reply answers its next item, a document of the governed collection.
+\* The question the reply asked about this document before is not asked again:
+\* its answer is used and costs nothing. A question is asked only while the
+\* reply has time left, and a document whose question a spent budget refuses is
+\* refused without asking. A question the check answers at once costs nothing
+\* and serves the document when the node serves it; a question the check never
+\* answers refuses the document and spends one unit of the reply's budget.
+ReplyDoc(d) ==
+  LET ask == ReplyAsk(d)
+      serves == NodeServes(ask, groups)
   IN
-  /\ ~reply.given
-  /\ IF canAsk
-     THEN reply' = [given |-> FALSE, asked |-> next, spent |-> reply.spent + 1]
-     ELSE reply' = [given |-> TRUE, asked |-> reply.asked, spent |-> reply.spent]
-  /\ UNCHANGED <<groups, last, kept>>
+  /\ reply.at <= Len(ReplyItems)
+  /\ NextItem = d
+  /\ \/ \* the answer this reply already has for the document is used
+        KeptAnswer(d)
+        /\ reply' = [reply EXCEPT !.at = @ + 1]
+        /\ last' = ReplyLast(d, IF reply.answer[d] = "yes" THEN OutcomeServed ELSE OutcomeRefused, FALSE)
+     \/ \* the budget is spent: the document is refused without asking
+        ~KeptAnswer(d) /\ RefusesWithoutAsking
+        /\ reply' = [reply EXCEPT !.at = @ + 1]
+        /\ last' = ReplyLast(d, OutcomeSpent, TRUE)
+     \/ \* the check answers at once: the document goes out when the node serves it
+        ~KeptAnswer(d) /\ ~RefusesWithoutAsking
+        /\ reply' = [reply EXCEPT !.at = @ + 1,
+                               !.answer[d] = IF serves THEN "yes" ELSE "no",
+                               !.asks[d] = @ + 1,
+                               !.late = @ \/ reply.spent >= ReplyLimit]
+        /\ last' = ReplyLast(d, IF serves THEN OutcomeServed ELSE OutcomeRefused, FALSE)
+     \/ \* the check never answers: the document is refused and one unit is spent;
+        \* modelled for a document the rule refuses, as SlowAsk is
+        ~KeptAnswer(d) /\ ~RefusesWithoutAsking /\ ~Allowed(ask, groups)
+        /\ reply' = [reply EXCEPT !.at = @ + 1,
+                               !.answer[d] = "no",
+                               !.asks[d] = @ + 1,
+                               !.spent = @ + 1,
+                               !.late = @ \/ reply.spent >= ReplyLimit]
+        /\ last' = ReplyLast(d, OutcomeRefused, FALSE)
+  /\ UNCHANGED <<groups, kept>>
+
+\* The reply answers its next item, a document of a collection the check does
+\* not govern. It goes out whatever the reply has spent on the check's
+\* questions, and asks nothing.
+ReplyFree ==
+  LET refused == SpentUngoverned = "Refused" /\ reply.spent >= ReplyLimit
+      outcome == IF refused THEN OutcomeRefused ELSE OutcomeServed
+  IN
+  /\ reply.at <= Len(ReplyItems)
+  /\ NextItem = "free"
+  /\ reply' = [reply EXCEPT !.at = @ + 1]
+  /\ last' = [given |-> TRUE,
+              request |-> [path |-> "doc_sync", collection |-> "ungoverned", item |-> "doc_free"],
+              served |-> outcome,
+              allowedThen |-> TRUE,
+              spentBefore |-> refused]
+  /\ UNCHANGED <<groups, kept>>
 
 \* The peer leaves one of its groups, and the node answers nothing meanwhile.
+\* The peer changes groups only before the reply answers its first item, so
+\* the answers the reply keeps are all kept under the groups it started with.
 Leave ==
+  /\ reply.at = 1
   /\ \E g \in groups : groups' = groups \ {g}
   /\ UNCHANGED <<last, kept, reply>>
 
 \* The peer joins a group it was not in, and the node answers nothing meanwhile.
 Join ==
+  /\ reply.at = 1
   /\ \E g \in Groups \ groups : groups' = groups \cup {g}
   /\ UNCHANGED <<last, kept, reply>>
 
-\* The node answers any one request of the peer, works through a doc sync
-\* reply, or the peer changes groups.
+\* The node answers any one request of the peer, answers the next item of a doc
+\* sync reply, or the peer changes groups.
 Next ==
   \/ \E r \in Requests : Ask(r)
   \/ \E r \in Requests : SlowAsk(r)
-  \/ AskNext
+  \/ \E d \in ReplyDocs : ReplyDoc(d)
+  \/ ReplyFree
   \/ Leave
   \/ Join
 
@@ -327,19 +431,28 @@ Spec == Init /\ [][Next]_vars
 \* Invariant: no answer serves a document or a block the peer may not receive,
 \* by the groups it belonged to when the node answered.
 INV_NoRefusedDocumentServed ==
-  last.given => (last.served => last.allowedThen)
+  last.given => (last.served = OutcomeServed => last.allowedThen)
 
 \* Invariant: every answer serves a document or a block the peer may receive,
-\* by the groups it belonged to when the node answered.
+\* by the groups it belonged to when the node answered, unless the reply's
+\* budget was spent before that document was asked about.
 INV_AllowedStillServed ==
-  last.given => (last.allowedThen => last.served)
+  last.given => (last.allowedThen /\ ~last.spentBefore => last.served = OutcomeServed)
 
-\* Invariant: a block of a collection the check does not govern is served.
+\* Invariant: a block of a collection the check does not govern is served,
+\* whatever the reply spent on another collection.
 INV_UngovernedBlockServed ==
-  last.given => (last.request.collection = "ungoverned" => last.served)
+  last.given => (last.request.collection = "ungoverned" => last.served = OutcomeServed)
 
-\* Invariant: a doc sync reply whose validator never answers spends no more
-\* than the one budget a reply has.
+\* Invariant: a doc sync reply spends no more than the one budget a reply has.
 INV_ReplyInTime ==
-  reply.given => reply.spent <= ReplyLimit
+  reply.spent <= ReplyLimit
+
+\* Invariant: a doc sync reply never asks the check after its budget is spent.
+INV_NoAskAfterSpent ==
+  ~reply.late
+
+\* Invariant: a doc sync reply asks the check about one document at most once.
+INV_OneAskPerReply ==
+  \A d \in ReplyDocs : reply.asks[d] <= 1
 ====

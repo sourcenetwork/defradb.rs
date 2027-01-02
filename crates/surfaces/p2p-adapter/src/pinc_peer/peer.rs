@@ -79,7 +79,6 @@ impl PincPeer {
         event_bus: Arc<dyn events::Bus>,
         config: PincPeerConfig,
     ) -> crate::Result<Self> {
-        database.mark_peer_started();
         let PincPeerConfig {
             mut endpoint,
             edge,
@@ -107,14 +106,14 @@ impl PincPeer {
         let classifier = DbBlockClassifier::new_arc(Arc::clone(&database));
         let piece_replicators = Arc::new(regolith::sync::OnceCell::new());
         let piece_merges = Arc::new(regolith::sync::OnceCell::new());
-        let peer_reads = DbPeerReadGate::new_arc(Arc::clone(&database));
+        let piece_peer_reads = Arc::new(regolith::sync::OnceCell::new());
         let piece_server = pieces::PieceServer::new(
             Arc::clone(&database),
             Arc::clone(&classifier),
             Arc::clone(&serve_acp),
             Arc::clone(&piece_replicators),
             Arc::clone(&piece_merges),
-            peer_reads.clone(),
+            Arc::clone(&piece_peer_reads),
         );
         endpoint
             .stream_protocols
@@ -160,6 +159,10 @@ impl PincPeer {
                 .with_max_txn_retries(database.options().max_txn_retries())
                 .placed_on(database.pool()),
         );
+        // Before the gate reads the validator, and after the checks a caller can correct and retry.
+        database.mark_peer_started();
+        let peer_reads = DbPeerReadGate::new_arc(Arc::clone(&database));
+        let _ = piece_peer_reads.set(peer_reads.clone());
         let (mut coordinator, sync_events) = match p2p::sync::SyncCoordinator::with_peer_read_gate(
             dyn_transport.clone(),
             Arc::clone(&blockstore),

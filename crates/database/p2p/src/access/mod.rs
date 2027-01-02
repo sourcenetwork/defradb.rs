@@ -12,7 +12,7 @@ mod read_gate;
 mod registry;
 
 pub use mode::AccessMode;
-pub use peer_read::{PeerReadGate, PeerReadVerdict, ReplyBudget};
+pub use peer_read::{Asked, PeerReadGate, PeerReadVerdict, ReplyBudget};
 pub use read_gate::{
     AllowAllBlockReadGate, BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate,
     DefaultBlockClassifier, LateBoundServeAcp, ServeAcp,

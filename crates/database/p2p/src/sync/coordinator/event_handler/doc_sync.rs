@@ -72,20 +72,30 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
         if self.coordinator.peer_read.is_none() {
             return self.inner.following_doc_ids(doc_id).await;
         }
-        let heads = self.inner.get_document_heads(doc_id).await?;
+        let heads = match self.inner.get_document_heads(doc_id).await {
+            Ok(heads) => heads,
+            Err(error) => {
+                tracing::debug!(
+                    peer_id = %self.peer_id,
+                    %doc_id,
+                    %error,
+                    "DocSync: listing no followers of a document whose heads could not be read"
+                );
+                return Ok(Vec::new());
+            }
+        };
         if !self
             .coordinator
             .may_serve_doc(&self.peer_id, doc_id, &heads, &self.budget)
             .await
         {
+            // A parent that is not served lists no followers, so nothing is cut short.
             return Ok(Vec::new());
         }
         let followers = self.inner.following_doc_ids(doc_id).await?;
         let mut served = Vec::with_capacity(followers.len());
+        let mut refused = false;
         for follower in followers {
-            if self.budget.spent(&self.peer_id) {
-                break;
-            }
             let heads = match self.inner.get_document_heads(&follower).await {
                 Ok(heads) => heads,
                 Err(error) => {
@@ -105,6 +115,7 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
             {
                 served.push(follower);
             } else {
+                refused = true;
                 tracing::debug!(
                     peer_id = %self.peer_id,
                     doc_id = %follower,
@@ -112,8 +123,17 @@ impl DocumentHeadProvider for PeerReadHeads<'_> {
                 );
             }
         }
+        if refused && self.budget.is_spent() {
+            return Err(spent_followers());
+        }
         Ok(served)
     }
+}
+
+/// A reply whose time to judge followers ran out cannot list them, so it fails
+/// rather than send a partial list.
+fn spent_followers() -> Error {
+    Error::Transport("the reply's time to judge followers is used up".into())
 }
 
 impl SyncCoordinator {

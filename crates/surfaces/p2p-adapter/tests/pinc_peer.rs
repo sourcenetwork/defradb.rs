@@ -422,8 +422,13 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
     let mut config = PincPeerConfig::new(endpoint, document_acp, edge::testing::edge());
     config.governance_sweep_interval = Duration::ZERO;
 
-    let refused =
-        PincPeer::start(store, database, Arc::new(events::ChannelBus::new()), config).await;
+    let refused = PincPeer::start(
+        store,
+        Arc::clone(&database),
+        Arc::new(events::ChannelBus::new()),
+        config,
+    )
+    .await;
     let Err(error) = refused else {
         panic!("a zero sweep interval must be refused");
     };
@@ -432,6 +437,12 @@ async fn a_zero_governance_sweep_interval_is_refused_before_the_peer_starts() {
         "{error:?}"
     );
     assert!(!error.to_string().is_empty());
+    assert!(
+        database
+            .set_peer_read_validator(Arc::new(AllowsDocs(Vec::new())))
+            .is_ok(),
+        "a refused start leaves the validator installable"
+    );
 }
 
 /// A task that outlives shutdown keeps the store open, so the same path
@@ -1046,4 +1057,39 @@ async fn a_refused_documents_head_block_is_missing_from_a_car_reply() {
     provider.shutdown.shutdown().await;
     requester.shutdown().await.expect("shut down the requester");
     task.await.expect("endpoint task");
+}
+
+/// A validator installed after the peer started is refused and nothing is
+/// installed.
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.install")]
+async fn installing_a_validator_after_the_peer_started_fails() {
+    let store = Arc::new(RegolithStore::in_memory().unwrap());
+    let database = Arc::new(
+        db::DB::open_from_arc(Arc::clone(&store))
+            .await
+            .expect("open database"),
+    );
+    let peer = start_peer_with_database(
+        store,
+        Arc::clone(&database),
+        false,
+        Arc::new(events::ChannelBus::new()),
+    )
+    .await;
+
+    let error = database
+        .set_peer_read_validator(Arc::new(AllowsDocs(Vec::new())))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("install the peer-read validator before the peer starts"),
+        "{error}"
+    );
+    assert!(
+        database.peer_read_validator().is_none(),
+        "a refused late install leaves nothing installed"
+    );
+
+    peer.shutdown.shutdown().await;
 }

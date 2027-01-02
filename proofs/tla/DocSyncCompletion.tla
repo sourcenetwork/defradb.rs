@@ -63,8 +63,13 @@
 \* is not promised).
 \*
 \* The sync sends its requests in up to three rounds; a round that ends on
-\* its idle timeout sends them again. Here the rounds are one wait: sending
-\* again only lets more reports arrive, which the model allows at any time.
+\* its idle timeout sends them again. The first round asks for every document
+\* in one request. A later round takes the previous round's requests that
+\* still miss a document, splits each into at most four parts, and sends every
+\* part that holds a missing document - with all the documents it holds, so a
+\* document already merged is asked for again and its followers arrive too.
+\* Here the rounds are one wait: sending again only lets more reports arrive,
+\* which the model allows at any time.
 \*
 \* What the sync does not promise, shown by a witness configuration: when two
 \* peers hold different heads of one document, the sync may complete after the

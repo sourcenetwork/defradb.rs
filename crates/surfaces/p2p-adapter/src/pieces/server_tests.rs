@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use acp::Identity;
 use async_trait::async_trait;
@@ -10,7 +9,7 @@ use defra_core::{BlobValue, CrdtDelta, ListRoot, RequestContext};
 use document::{Document, NormalValue};
 use p2p::access::{
     BlockAcpMeta, BlockClass, BlockClassifier, BlockReadGate, LateBoundServeAcp, PeerReadGate,
-    PeerReadVerdict, ReplicatorRegistry, ServeAcp,
+    PeerReadVerdict, ReplicatorRegistry, ReplyBudget, ServeAcp,
 };
 use p2p::peer_identity::PeerIdentityResolver;
 use p2p::transport::PeerId;
@@ -22,6 +21,7 @@ use storage::stores::piece_layout::CAP;
 use storage::stores::sealed_range::{sealed_len, BLOCK};
 use storage::RegolithStore;
 
+use super::server::LatePeerReads;
 use super::{PieceReply, PieceRequest, PieceServer, Want};
 use crate::read_gate::DbBlockClassifier;
 
@@ -187,7 +187,7 @@ impl AppGate {
 
 #[async_trait]
 impl PeerReadGate for AppGate {
-    async fn governs(&self, _collection_id: &str, _limit: Duration) -> bool {
+    async fn governs(&self, _collection_id: &str) -> bool {
         true
     }
 
@@ -196,7 +196,7 @@ impl PeerReadGate for AppGate {
         peer_id: &str,
         collection_id: &str,
         doc_id: Option<&str>,
-        _limit: Duration,
+        _budget: &ReplyBudget,
     ) -> PeerReadVerdict {
         self.asked.lock().await.push((
             peer_id.to_string(),
@@ -267,6 +267,17 @@ async fn harness_asking(
     resolver: Option<&str>,
     replicator: Option<ReplicatorInfo>,
     peer_reads: Option<Arc<dyn PeerReadGate>>,
+) -> Harness {
+    let late = Arc::new(OnceCell::new());
+    assert!(late.set(peer_reads).is_ok());
+    harness_late(sdl, resolver, replicator, late).await
+}
+
+async fn harness_late(
+    sdl: &str,
+    resolver: Option<&str>,
+    replicator: Option<ReplicatorInfo>,
+    peer_reads: LatePeerReads,
 ) -> Harness {
     let (db, blocks) = node(sdl).await;
     let blocks_read = Arc::new(AtomicUsize::new(0));
@@ -586,7 +597,7 @@ async fn a_node_that_is_still_starting_does_not_refuse() {
         Arc::new(LateBoundServeAcp::new()),
         Arc::new(OnceCell::new()),
         Arc::new(OnceCell::new()),
-        None,
+        Arc::new(OnceCell::new()),
     );
 
     let reply = server
@@ -596,6 +607,29 @@ async fn a_node_that_is_still_starting_does_not_refuse() {
         )
         .await;
     assert_eq!(reply, PieceReply::Missing);
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.peer_read_validator.piece")]
+async fn nothing_is_served_before_the_node_knows_the_apps_check() {
+    let check: LatePeerReads = Arc::new(OnceCell::new());
+    let h = harness_late(SDL, Some(OWNER), None, Arc::clone(&check)).await;
+    let created = create_recording(&h.db, "talk", &bytes(LARGE)).await;
+    let doc_id = created.doc_id.as_str();
+    h.gate.allow(doc_id).await;
+
+    let early = h
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert_eq!(early, PieceReply::Missing);
+
+    assert!(check.set(None).is_ok());
+    let served = h
+        .server
+        .answer(&peer(), request(doc_id, &created, Want::List))
+        .await;
+    assert!(matches!(served, PieceReply::Bytes(_)), "got {served:?}");
 }
 
 #[nuclei::test]

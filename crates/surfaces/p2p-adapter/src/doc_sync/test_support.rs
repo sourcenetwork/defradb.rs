@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cid::Cid;
+use regolith::sync::Atom;
 
 use crate::P2PResult;
 use async_trait::async_trait;
@@ -180,6 +181,62 @@ impl DocSyncDispatch for ReportingDispatch {
         use events::Bus as _;
         for doc_id in &self.reports {
             self.bus.publish(merge_report(doc_id));
+        }
+        Ok(())
+    }
+}
+
+/// One connected peer that records the document IDs of every request it is
+/// sent and reports a merge for each document it holds, so a retry's requests
+/// can be read back without a live transport.
+pub(crate) struct RecordingDispatch {
+    bus: Arc<events::ChannelBus>,
+    holds: Vec<String>,
+    asked: Atom<Vec<Vec<String>>>,
+}
+
+impl RecordingDispatch {
+    pub(crate) fn new(bus: Arc<events::ChannelBus>, holds: &[&str]) -> Self {
+        Self {
+            bus,
+            holds: holds.iter().map(|doc_id| doc_id.to_string()).collect(),
+            asked: Atom::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Vec<String>> {
+        self.asked.load_clone()
+    }
+}
+
+#[async_trait]
+impl DocSyncDispatch for RecordingDispatch {
+    type Peer = String;
+
+    async fn connected_peers(&self) -> P2PResult<Vec<Self::Peer>> {
+        Ok(vec!["peer-0".to_string()])
+    }
+
+    fn sign_request(&self, _request: &mut DocSyncRequest) -> P2PResult<()> {
+        Ok(())
+    }
+
+    async fn send_doc_sync_request(
+        &self,
+        _peer: &Self::Peer,
+        request: DocSyncRequest,
+    ) -> P2PResult<()> {
+        use events::Bus as _;
+        let doc_ids = request.doc_ids.clone();
+        self.asked.rcu(|asked| {
+            let mut asked = asked.clone();
+            asked.push(doc_ids.clone());
+            asked
+        });
+        for doc_id in &request.doc_ids {
+            if self.holds.contains(doc_id) {
+                self.bus.publish(merge_report(doc_id));
+            }
         }
         Ok(())
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::access::{PeerReadGate, PeerReadVerdict};
+use crate::access::{Asked, PeerReadGate, PeerReadVerdict, ReplyBudget};
 use defra_core::{Block, CrdtDelta, LwwDeltaPayload};
 use std::time::Duration;
 
@@ -44,7 +44,7 @@ impl TestGate {
 
 #[async_trait]
 impl PeerReadGate for TestGate {
-    async fn governs(&self, collection_id: &str, _limit: Duration) -> bool {
+    async fn governs(&self, collection_id: &str) -> bool {
         self.governed.is_empty() || self.governed.iter().any(|id| id == collection_id)
     }
 
@@ -53,14 +53,14 @@ impl PeerReadGate for TestGate {
         _peer_id: &str,
         collection_id: &str,
         doc_id: Option<&str>,
-        _limit: Duration,
+        _budget: &ReplyBudget,
     ) -> PeerReadVerdict {
         self.asked.rcu(|asked| {
             let mut asked = asked.clone();
             asked.push((collection_id.to_string(), doc_id.map(str::to_string)));
             asked
         });
-        if !self.governs(collection_id, Duration::MAX).await {
+        if !self.governs(collection_id).await {
             return PeerReadVerdict::Ungoverned;
         }
         if doc_id.is_some_and(|id| self.refused_docs.iter().any(|refused| refused == id)) {
@@ -273,6 +273,51 @@ impl CarAsk {
             limit: None,
         }
     }
+}
+
+/// The oversized notices of the reply to a selective CAR request for `cid`.
+async fn car_notices(
+    gate: Arc<dyn PeerReadGate>,
+    classifier: Arc<dyn BlockClassifier>,
+    blockstore: Arc<DefraBlockstore>,
+    cid: Cid,
+) -> Vec<(Cid, usize)> {
+    let transport = NoopTransport::new();
+    let coordinator = coordinator_with_classifier(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(Vec::new())),
+        gate,
+        classifier,
+    )
+    .await;
+    let peer = random_peer_id();
+    coordinator
+        .handle_transport_event(selective_car_fetch_event(peer, cid, vec![cid]))
+        .await
+        .unwrap();
+    let response = transport.car_responses().last().cloned().unwrap();
+    let notices = crate::sync::car::decode_car_oversized(&response).unwrap();
+    coordinator.shutdown().await;
+    notices
+}
+
+/// A block of `collection_version_id` whose value is too large for a CAR reply.
+fn oversized_block(collection_version_id: &str) -> (Cid, usize, Vec<u8>) {
+    let block = Block::new(
+        CrdtDelta::Lww(LwwDeltaPayload {
+            field_name: "body".into(),
+            collection_version_id: collection_version_id.into(),
+            priority: 1,
+            data: vec![0; crate::sync::car::CAR_MAX_REPLY_BYTES + 1],
+        }),
+        vec![],
+        vec![],
+    );
+    let data = block.to_dag_cbor().unwrap();
+    let size = data.len();
+    (block.generate_cid().unwrap(), size, data)
 }
 
 /// The CIDs of the blocks a selective CAR request was answered with.
@@ -591,6 +636,53 @@ async fn a_trusted_peer_is_served_a_block_of_an_ungoverned_collection() {
 }
 
 #[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.ungoverned")]
+async fn a_trusted_peer_still_gets_an_oversized_notice_of_an_ungoverned_collection() {
+    let blockstore = empty_blockstore();
+    let (cid, size, data) = oversized_block("free-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+
+    let notices = car_notices(
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Refused),
+        Arc::new(PayloadOnlyClassifier {
+            collection_id: "users-v1".into(),
+        }),
+        blockstore,
+        cid,
+    )
+    .await;
+
+    assert_eq!(
+        notices,
+        vec![(cid, size)],
+        "a block of a collection the check does not govern still gets its notice"
+    );
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.car")]
+async fn a_trusted_peer_gets_no_oversized_notice_of_a_governed_collection() {
+    let blockstore = empty_blockstore();
+    let (cid, _, data) = oversized_block("users-v1");
+    blockstore.put(&cid, &data).await.unwrap();
+
+    let notices = car_notices(
+        TestGate::governing(&["users-v1"], PeerReadVerdict::Allowed),
+        Arc::new(PayloadOnlyClassifier {
+            collection_id: "users-v1".into(),
+        }),
+        blockstore,
+        cid,
+    )
+    .await;
+
+    assert!(
+        notices.is_empty(),
+        "a block of a collection the check governs is not advertised once a validator is installed: {notices:?}"
+    );
+}
+
+#[nuclei::test(threads = 0)]
 #[mantra_macros::req_test("defra.peer_read_validator.car")]
 async fn a_rooted_grant_drops_a_refused_documents_block_and_keeps_an_allowed_one() {
     let blockstore = empty_blockstore();
@@ -678,37 +770,140 @@ async fn a_block_two_documents_share_is_served_while_one_may_receive_it() {
     );
 }
 
-/// A gate whose questions never come back, counting how many it was asked.
+/// A gate that never answers within the reply's budget, counting how many of
+/// its questions it was really asked.
 struct SilentGate {
-    decides: AtomicUsize,
-    governs: AtomicUsize,
+    questions: AtomicUsize,
 }
 
 impl SilentGate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            decides: AtomicUsize::new(0),
-            governs: AtomicUsize::new(0),
+            questions: AtomicUsize::new(0),
         })
     }
 }
 
 #[async_trait]
 impl PeerReadGate for SilentGate {
-    async fn governs(&self, _collection_id: &str, _limit: Duration) -> bool {
-        self.governs.fetch_add(1, Ordering::AcqRel);
-        std::future::pending().await
+    async fn governs(&self, _collection_id: &str) -> bool {
+        true
     }
 
     async fn decide(
         &self,
-        _peer_id: &str,
-        _collection_id: &str,
-        _doc_id: Option<&str>,
-        _limit: Duration,
+        peer_id: &str,
+        collection_id: &str,
+        doc_id: Option<&str>,
+        budget: &ReplyBudget,
     ) -> PeerReadVerdict {
-        self.decides.fetch_add(1, Ordering::AcqRel);
-        std::future::pending().await
+        match budget.ask(peer_id, collection_id, doc_id) {
+            Asked::Answered(_) => PeerReadVerdict::Refused,
+            Asked::Within(left) => {
+                self.questions.fetch_add(1, Ordering::AcqRel);
+                let began = crate::rt::time::Instant::now();
+                crate::rt::time::sleep(left).await;
+                budget.answered(collection_id, doc_id, began.elapsed(), false);
+                PeerReadVerdict::Refused
+            }
+        }
+    }
+}
+
+/// A gate that governs one collection, takes `takes` per question and allows
+/// every document, counting the questions it was really asked.
+struct CountingGate {
+    takes: Duration,
+    governed: &'static str,
+    questions: AtomicUsize,
+}
+
+impl CountingGate {
+    fn new(takes: Duration, governed: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            takes,
+            governed,
+            questions: AtomicUsize::new(0),
+        })
+    }
+
+    fn questions(&self) -> usize {
+        self.questions.load(Ordering::Acquire)
+    }
+}
+
+#[async_trait]
+impl PeerReadGate for CountingGate {
+    async fn governs(&self, collection_id: &str) -> bool {
+        collection_id == self.governed
+    }
+
+    async fn decide(
+        &self,
+        peer_id: &str,
+        collection_id: &str,
+        doc_id: Option<&str>,
+        budget: &ReplyBudget,
+    ) -> PeerReadVerdict {
+        if collection_id != self.governed {
+            return PeerReadVerdict::Ungoverned;
+        }
+        match budget.ask(peer_id, collection_id, doc_id) {
+            Asked::Answered(allowed) => match allowed {
+                true => PeerReadVerdict::Allowed,
+                false => PeerReadVerdict::Refused,
+            },
+            Asked::Within(_left) => {
+                self.questions.fetch_add(1, Ordering::AcqRel);
+                let began = crate::rt::time::Instant::now();
+                crate::rt::time::sleep(self.takes).await;
+                budget.answered(collection_id, doc_id, began.elapsed(), true);
+                PeerReadVerdict::Allowed
+            }
+        }
+    }
+}
+
+/// A gate that allows the parent at once and refuses every other document
+/// only once its question has outlasted the reply's budget.
+struct SlowFollowers {
+    questions: AtomicUsize,
+}
+
+impl SlowFollowers {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            questions: AtomicUsize::new(0),
+        })
+    }
+}
+
+#[async_trait]
+impl PeerReadGate for SlowFollowers {
+    async fn governs(&self, _collection_id: &str) -> bool {
+        true
+    }
+
+    async fn decide(
+        &self,
+        peer_id: &str,
+        collection_id: &str,
+        doc_id: Option<&str>,
+        budget: &ReplyBudget,
+    ) -> PeerReadVerdict {
+        if doc_id == Some("parent") {
+            return PeerReadVerdict::Allowed;
+        }
+        match budget.ask(peer_id, collection_id, doc_id) {
+            Asked::Answered(_) => PeerReadVerdict::Refused,
+            Asked::Within(left) => {
+                self.questions.fetch_add(1, Ordering::AcqRel);
+                let began = crate::rt::time::Instant::now();
+                crate::rt::time::sleep(left + Duration::from_millis(1)).await;
+                budget.answered(collection_id, doc_id, began.elapsed(), false);
+                PeerReadVerdict::Refused
+            }
+        }
     }
 }
 
@@ -761,12 +956,166 @@ async fn one_reply_budget_refuses_every_document_a_silent_gate_is_asked_about() 
             "the reply ended within the budget, not once per document: {elapsed:?}"
         );
         assert_eq!(
-            gate.decides.load(Ordering::Acquire),
+            gate.questions.load(Ordering::Acquire),
             1,
             "the spent budget ends the questions for the rest of the reply"
         );
         coordinator.shutdown().await;
     }
+}
+
+/// Each document of one reply is asked about once, and all of them are served
+/// while the total of their questions fits in the reply's budget.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.reply_budget")]
+async fn each_document_of_a_reply_is_asked_about_once() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (head, data) = lww_block("users-v1");
+    blockstore.put(&head, &data).await.unwrap();
+    let docs: Vec<(String, Vec<Cid>)> = (0..120)
+        .map(|index| (format!("doc-{index}"), vec![head]))
+        .collect();
+    let gate = CountingGate::new(Duration::from_millis(1), "users-v1");
+    let mut coordinator = coordinator_with(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(docs.clone())),
+        gate.clone(),
+    )
+    .await;
+    coordinator.peer_read_reply_limit = Some(Duration::from_secs(5));
+
+    coordinator
+        .handle_transport_event(doc_sync_event_with_ids(
+            random_peer_id(),
+            docs.iter().map(|(id, _)| id.clone()).collect(),
+        ))
+        .await
+        .unwrap();
+
+    let reply = transport
+        .doc_sync_replies()
+        .last()
+        .cloned()
+        .expect("a DocSync reply was sent");
+    assert_eq!(
+        served_docs(&reply).len(),
+        120,
+        "every allowed document is served while the budget lasts"
+    );
+    assert_eq!(
+        gate.questions(),
+        120,
+        "each document is asked about once in one reply"
+    );
+    coordinator.shutdown().await;
+}
+
+/// A collection the gate does not govern is served even after the reply's
+/// budget was spent on a governed document.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.reply_budget")]
+async fn an_ungoverned_collection_is_served_after_the_budget_is_spent() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (governed_head, governed_data) = lww_block("users-v1");
+    blockstore
+        .put(&governed_head, &governed_data)
+        .await
+        .unwrap();
+    let mut free = Vec::new();
+    for index in 0..2_usize {
+        let (head, data) = field_block("other-v1", &format!("body{index}"));
+        blockstore.put(&head, &data).await.unwrap();
+        free.push((format!("free-{index}"), vec![head]));
+    }
+    let mut docs = vec![("governed".to_string(), vec![governed_head])];
+    docs.extend(free);
+    let gate = CountingGate::new(Duration::from_millis(5), "users-v1");
+    let mut coordinator = coordinator_with(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::new(DocHeads(docs.clone())),
+        gate.clone(),
+    )
+    .await;
+    coordinator.peer_read_reply_limit = Some(Duration::from_millis(1));
+
+    coordinator
+        .handle_transport_event(doc_sync_event_with_ids(
+            random_peer_id(),
+            docs.iter().map(|(id, _)| id.clone()).collect(),
+        ))
+        .await
+        .unwrap();
+
+    let reply = transport
+        .doc_sync_replies()
+        .last()
+        .cloned()
+        .expect("a DocSync reply was sent");
+    assert!(
+        served_docs(&reply).contains(&"free-0") && served_docs(&reply).contains(&"free-1"),
+        "a collection the gate does not govern is served whatever was spent: {:?}",
+        served_docs(&reply)
+    );
+    assert_eq!(gate.questions(), 1, "only the governed document was asked");
+    coordinator.shutdown().await;
+}
+
+/// A reply whose budget is spent while it judges which documents follow a
+/// parent fails as a whole rather than send a short list.
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.reply_budget")]
+async fn a_budget_spent_on_followers_fails_the_reply() {
+    let transport = NoopTransport::new();
+    let blockstore = empty_blockstore();
+    let (head, data) = lww_block("users-v1");
+    blockstore.put(&head, &data).await.unwrap();
+    let provider = Arc::new(ParentWithFollowers {
+        head,
+        followers: vec!["follower-0", "follower-1", "follower-2"],
+        unreadable: Vec::new(),
+        reads: Atom::new(Vec::new()),
+    });
+    let gate = SlowFollowers::new();
+    let mut coordinator = coordinator_with(
+        blockstore,
+        transport.clone(),
+        AccessMode::Open,
+        Arc::clone(&provider) as Arc<dyn DocumentHeadProvider>,
+        gate.clone(),
+    )
+    .await;
+    coordinator.peer_read_reply_limit = Some(Duration::from_millis(20));
+
+    let _ = coordinator
+        .handle_transport_event(doc_sync_event_with_ids(
+            random_peer_id(),
+            vec!["parent".into()],
+        ))
+        .await;
+
+    let reply = transport
+        .doc_sync_replies()
+        .last()
+        .cloned()
+        .expect("a DocSync reply was sent");
+    assert_eq!(
+        reply.err_message.as_deref(),
+        Some(crate::error::DOC_SYNC_FAILED_MESSAGE),
+        "a reply out of time while judging followers fails instead of listing a few"
+    );
+    assert!(
+        reply.results.is_empty(),
+        "no document list goes with the failure: {:?}",
+        served_docs(&reply)
+    );
+    assert_eq!(gate.questions.load(Ordering::Acquire), 1);
+    coordinator.shutdown().await;
 }
 
 /// The same budget covers a CAR reply: every block of a silent gate is
@@ -812,7 +1161,7 @@ async fn one_reply_budget_refuses_every_car_block_a_silent_gate_is_asked_about()
         "the reply ended within the budget, not once per block: {elapsed:?}"
     );
     assert_eq!(
-        gate.decides.load(Ordering::Acquire),
+        gate.questions.load(Ordering::Acquire),
         1,
         "the spent budget ends the questions for the rest of the reply"
     );
@@ -890,11 +1239,12 @@ impl DocumentHeadProvider for ParentWithFollowers {
     }
 }
 
-/// The reply to a DocSync request for `parent`, and the head reads it took.
-async fn doc_sync_reply_over(
+/// The reply to a DocSync request for `doc_ids`, and the head reads it took.
+async fn doc_sync_reply_over_ids(
     gate: Option<Arc<dyn PeerReadGate>>,
     followers: Vec<&'static str>,
     unreadable: Vec<&'static str>,
+    doc_ids: Vec<&'static str>,
 ) -> (crate::message::DocSyncReply, Vec<String>) {
     let transport = NoopTransport::new();
     let blockstore = empty_blockstore();
@@ -918,7 +1268,7 @@ async fn doc_sync_reply_over(
     let _ = coordinator
         .handle_transport_event(doc_sync_event_with_ids(
             random_peer_id(),
-            vec!["parent".into()],
+            doc_ids.into_iter().map(ToString::to_string).collect(),
         ))
         .await;
     let reply = transport
@@ -928,6 +1278,15 @@ async fn doc_sync_reply_over(
         .expect("a DocSync reply was sent");
     coordinator.shutdown().await;
     (reply, provider.reads.load_clone())
+}
+
+/// The reply to a DocSync request for `parent`, and the head reads it took.
+async fn doc_sync_reply_over(
+    gate: Option<Arc<dyn PeerReadGate>>,
+    followers: Vec<&'static str>,
+    unreadable: Vec<&'static str>,
+) -> (crate::message::DocSyncReply, Vec<String>) {
+    doc_sync_reply_over_ids(gate, followers, unreadable, vec!["parent"]).await
 }
 
 /// The DocSync reply for `doc1` over `heads`, and the gate, under a shortened
@@ -985,6 +1344,16 @@ async fn an_unreadable_follower_leaves_the_parent_answered_with_a_validator() {
         doc_sync_reply_over(Some(gate), vec!["good-follower"], vec!["bad-follower"]).await;
     assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
     assert_eq!(served_docs(&reply), vec!["parent", "good-follower"]);
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.peer_read_validator.doc_sync")]
+async fn an_unreadable_document_leaves_the_others_answered_with_a_validator() {
+    let gate = TestGate::governing(&[], PeerReadVerdict::Allowed);
+    let (reply, _) =
+        doc_sync_reply_over_ids(Some(gate), vec!["good"], vec!["bad"], vec!["good", "bad"]).await;
+    assert!(reply.err_message.is_none(), "{:?}", reply.err_message);
+    assert_eq!(served_docs(&reply), vec!["good"]);
 }
 
 #[nuclei::test(threads = 0)]
