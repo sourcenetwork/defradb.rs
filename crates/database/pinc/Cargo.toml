@@ -43,6 +43,9 @@ web-time = { workspace = true }
 # The identity algorithm of the hybrid pinc identity and of a local link's
 # proven peer.
 pinc-crypto = { workspace = true }
+# The addresses a peer's signed record names, and the test that exercises the
+# upstream signed-record encoder at its actual maximum size.
+pinc-connect = "0.1.0"
 tracing = { workspace = true }
 thiserror = { workspace = true }
 zeroize = "1"
@@ -79,8 +82,6 @@ if-addrs = "0.15"
 [dev-dependencies]
 # `req_test` tags the requirements the core's tests check on either target.
 mantra-macros = "0.9"
-# Exercise the upstream signed-record encoder at its actual maximum size.
-pinc-connect = "0.1.0"
 sha2 = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

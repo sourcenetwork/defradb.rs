@@ -105,6 +105,20 @@ pub enum Command {
         peer_id: PeerId,
         reply: Reply<Option<Vec<u8>>>,
     },
+    /// Make the next dials to `peer_id` leave from the spare socket, as two
+    /// unanswered dials do, without waiting for the timeouts. Test-only.
+    #[cfg(test)]
+    ForceSpare {
+        peer_id: PeerId,
+        addr: std::net::SocketAddr,
+        reply: Reply<()>,
+    },
+    /// The addresses this node kept for `peer_id`. Test-only.
+    #[cfg(test)]
+    Remotes {
+        peer_id: PeerId,
+        reply: Reply<Vec<std::net::SocketAddr>>,
+    },
     /// Resolves once `peer_id` holds a connection; dropped when the reply's
     /// receiver goes.
     WaitConnected {
