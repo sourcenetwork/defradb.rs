@@ -4,8 +4,8 @@ Equality keeps the group only when those values are the same. Inequality
 keeps it when they differ. The proof is about the decision after evaluation,
 not about how `AVG` rounds a result or how bits encode it.
 
-Rust: `crates/database/pg-compat/src/handler/query_aggregate.rs`,
-`evaluate_single_having`.
+Rust: `crates/database/pg-compat/src/handler/having/value.rs`,
+`compare`.
 -/
 
 import FloatEquality

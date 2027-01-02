@@ -555,7 +555,6 @@ fn join_refuses_shapes_that_would_change_the_answer() {
     let from = "FROM Accounts a JOIN Entries e ON a.id = e.owner";
     for sql in [
         format!("SELECT COUNT(*) AS n {from} GROUP BY a.id ORDER BY n DESC LIMIT 1"),
-        format!("SELECT COUNT(*) {from} GROUP BY a.id HAVING COUNT(*) > 1"),
         format!("SELECT DISTINCT COUNT(*) {from} GROUP BY a.id"),
         format!("SELECT a.id, COUNT(*) {from} GROUP BY ALL"),
         format!("SELECT SUM(e.amount) FILTER (WHERE e.amount > 15) {from} GROUP BY a.id"),

@@ -30,7 +30,7 @@ A `CREATE TABLE` with an `AS` query is unsupported. Both inferred columns and an
 - **Parents:** ["defra"]
 - **Scenarios:** ["pg_compat::grouped_join::single_table_filters_reject_escape", "pg_compat::grouped_join::joins_report_sqlstates_and_messages"]
 
-In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
+In an `UPDATE`, `DELETE` or any `SELECT` without HAVING, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
 
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
@@ -52,26 +52,18 @@ In `SELECT` and `UPDATE` predicates on integer columns, a bare integer must fit 
 # `defra.pg_compat.having.exact_equality`: HAVING compares computed numbers without a tolerance
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::having_tiny_average_is_not_zero", "handler::query_aggregate::tests::having_tiny_average_is_not_zero"]
+- **Scenarios:** ["pg_compat::having_tiny_average_is_not_zero", "pg_compat::having::implicit_groups_keep_expression_identity"]
 
-For a supported grouped `HAVING` comparison, `=` keeps exactly the groups whose computed aggregate and numeric literal are equal after conversion to double precision; `!=` and `<>` keep the other groups. There is no tolerance: `HAVING AVG(discount) = 0` distinguishes an average of `1e-17` from zero. This does not specify null aggregate behavior or exact integer comparison beyond double precision.
+Floating equality uses no tolerance: an average of 1e-17 is not zero. Integral operands remain exact instead of rounding through double precision, including adjacent values above 2^53. Null comparisons are unknown and do not pass HAVING.
 
-# `defra.pg_compat.having.aggregate_binding`: HAVING compares an unambiguous projected aggregate
+# `defra.pg_compat.having.aggregate_binding`: HAVING identifies complete aggregate expressions
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::having_binds_and_refuses_aggregates_over_pg", "handler::query_aggregate::tests::having_binds_parenthesized_aggregate_and_column", "handler::query_aggregate::tests::having_refuses_unbound_ambiguous_and_reversed_comparisons", "handler::query_aggregate::tests::having_refuses_modifiers_on_either_function", "handler::query_aggregate::tests::having_refuses_ambiguous_arguments_on_either_function"]
+- **Scenarios:** ["pg_compat::having_binds_and_refuses_aggregates_over_pg", "pg_compat::having::implicit_groups_keep_expression_identity"]
 
-In a query over a single `FROM` table with an explicit `GROUP BY` list, a `HAVING` comparison has `COUNT`, `SUM`, `AVG`, `MIN`, or `MAX` on the left and a finite numeric literal (optionally signed) on the right. The selected function must be unique among the projected aggregates and use the same column name or `COUNT(*)` argument, regardless of select-list order or alias. Parentheses around the function or its column argument do not change the binding.
+HAVING identifies COUNT, SUM, AVG, MIN and MAX by their complete arguments and modifiers, independently of SELECT labels. Duplicate labels, multiple functions of the same kind, unprojected aggregates, reversed comparisons, FILTER, DISTINCT, ALL and supported expression arguments are evaluated rather than treated as another aggregate. Parentheses do not change the argument's meaning. COUNT(*) differs from COUNT(column), COUNT(NULL), COUNT(expression), and COUNT(DISTINCT expression).
 
-Rejections use SQLSTATE `42601` and these messages:
-
-| Case | Message |
-| --- | --- |
-| Reversed operands or another left operand that is not a supported aggregate function | `unsupported SQL: HAVING requires an aggregate on the left` |
-| Nonnumeric, nonliteral, or nonfinite right operand | `unsupported SQL: HAVING requires a finite numeric literal on the right` |
-| Function not projected, projected with a different argument, or projected more than once | `unsupported SQL: HAVING aggregate must match a uniquely projected function: <aggregate>` (where `<aggregate>` is the left SQL operand) |
-| Modifier on a projected aggregate or on the left operand, including `DISTINCT`, `ALL`, `FILTER`, `OVER`, null treatment, ordering, or other function clauses | `unsupported SQL: HAVING aggregates do not support function modifiers` |
-| Unsupported argument form, including zero or multiple arguments, named arguments, a literal or expression instead of a column name, or `*` outside `COUNT(*)` | `unsupported SQL: HAVING aggregates require one column argument or COUNT(*)` |
+Window aggregates fail with SQLSTATE 42601 and `unsupported SQL: aggregate window functions are not supported in HAVING queries`. Invalid aggregate arity fails with SQLSTATE 42601 and `unsupported SQL: aggregate functions require exactly one argument`. A non-finite literal fails with SQLSTATE 22003 and `numeric value out of range: <literal>`. A number and a nonnumeric text value fail with SQLSTATE 42804 and `values cannot be compared`. A quoted literal takes the type it is compared with, so `COUNT(*) = '3'` and, on a Boolean column, `active = 'TRUE'` hold. In `WHERE`, `FILTER` and aggregate arguments, quoted text that is no number fails as it does in a plain `WHERE` (see `defra.pg_compat.signed_literals`).
 
 # `defra.pg_compat.predicate_depth`: SQL predicates have bounded nesting
 
@@ -85,11 +77,15 @@ Going over either limit fails before execution with SQLSTATE `42601` and `SQL pa
 # `defra.pg_compat.having.compound_predicates`: HAVING respects Boolean precedence
 
 - **Parents:** ["defra"]
-- **Scenarios:** ["pg_compat::having_preserves_boolean_precedence_over_pg", "handler::query_aggregate::tests::having_preserves_compound_operator_precedence"]
+- **Scenarios:** ["pg_compat::having_preserves_boolean_precedence_over_pg", "pg_compat::having::grouped_values_are_filtered_before_pagination"]
 
-Grouped `HAVING` predicates combine supported comparisons with `AND` and `OR`. `AND` binds more tightly than `OR`, and parentheses override that precedence. Comparisons support `=`, `!=`, `<>`, `<`, `<=`, `>`, and `>=`. An unsupported binary operator fails with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING operator: <operator>`. Other predicate forms fail with SQLSTATE `42601` and `unsupported SQL: unsupported HAVING expression: <expression>`.
+HAVING preserves AND, OR, NOT, parentheses and SQL null truth. IN and BETWEEN, negated or not, follow the comparisons they stand for: a NULL in the list never matches and keeps NOT IN from holding. AND binds more tightly than OR. Comparisons support =, !=, <>, <, <=, > and >=. A non-Boolean predicate fails with SQLSTATE 42804 and `argument of HAVING must be type boolean`. An unsupported binary operator fails with SQLSTATE 42601 and `unsupported SQL: unsupported HAVING operator: <operator>`.
 
-These requirements cover only an explicit `GROUP BY` list over a single `FROM` table. `GROUP BY ALL` does not reach the grouped binder. The ungrouped single-table aggregate path ignores `HAVING`. Joins with `HAVING` and comma-separated `FROM` lists are rejected.
+LIKE and ILIKE return NULL for a NULL pattern without checking ESCAPE. For any other pattern, ESCAPE defaults to a backslash, and an empty ESCAPE turns quoting off. An ESCAPE longer than one character fails with SQLSTATE 22025 and `invalid escape string`, even when the value is NULL. Otherwise a NULL value returns NULL without matching. NOT keeps both NULL results. While matching, `%` stands for any sequence and `_` for one character. A pattern ending in its escape character fails with SQLSTATE 22025 and `LIKE pattern must not end with escape character`.
+
+An outer ORDER BY orders the groups. Within each page OFFSET skips and then LIMIT counts. An outer OFFSET skips within the inner LIMIT. A clause given both inside and outside fails with SQLSTATE 42601 and `multiple ORDER BY clauses not allowed`, `multiple OFFSET clauses not allowed` or `multiple LIMIT clauses not allowed`. LIMIT 0 returns the columns without reading rows or evaluating the projection. FETCH and a locking clause fail with SQLSTATE 42601 and `unsupported SQL: FETCH is not supported in HAVING queries` or `unsupported SQL: FOR is not supported in HAVING queries`.
+
+These requirements also cover joins (`defra.postgres.group.join.having`).
 
 # `defra.pg_compat.aggregate_parentheses`: Parenthesized aggregate arguments resolve columns
 
@@ -102,7 +98,7 @@ Aggregate-only projections are required in an ungrouped aggregate query. `SELECT
 
 `COUNT` accepts a constant literal argument as well as a column. A non-NULL constant counts every row like `COUNT(*)`: with the three-row table above, `SELECT COUNT(1) AS total FROM Teams`, `SELECT COUNT('x') AS total FROM Teams` and `SELECT (COUNT(1)) AS total FROM Teams` each return 3, and `SELECT bucket, COUNT(1) AS total FROM Teams GROUP BY bucket` returns `north` 2 and `south` 1 (likewise for `COUNT('x')` and `(COUNT(1))`). In an ungrouped query, `COUNT(DISTINCT <non-NULL constant>)` returns 1 when the input has at least one row and 0 otherwise, and `COUNT(NULL)` returns 0. Parentheses around the constant or the aggregate call do not change these results.
 
-Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT` constant literal, including `SELECT (COUNT(DISTINCT points+1)) FROM Teams`, zero or multiple arguments, named arguments, or `*` outside `COUNT(*)`, fails with SQLSTATE `42601` and `unsupported SQL: aggregates require one column argument or COUNT(*)`. A constant literal argument to `SUM`, `MIN`, `MAX` or `AVG`, such as `SELECT (SUM(1)) FROM Teams`, fails with SQLSTATE `42601` and `unsupported SQL: only COUNT accepts a constant argument; other aggregates require a column`. Aggregate function modifiers other than `DISTINCT` on a column, including `FILTER`, `OVER`, ordering, null treatment, and `WITHIN GROUP`, fail with SQLSTATE `42601` and `unsupported SQL: aggregates do not support function modifiers`; for example, `SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams`. `DISTINCT` is rejected outside an ungrouped `COUNT` aggregate: `SELECT (SUM(DISTINCT points)) FROM Teams`, grouped `SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket`, and grouped `SELECT bucket, COUNT(DISTINCT 1) FROM Teams GROUP BY bucket` fail with SQLSTATE `42601` and `unsupported SQL: DISTINCT is only supported for ungrouped COUNT aggregates`.
+Without HAVING, any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT` constant literal, including `SELECT (COUNT(DISTINCT points+1)) FROM Teams`, zero or multiple arguments, named arguments, or `*` outside `COUNT(*)`, fails with SQLSTATE `42601` and `unsupported SQL: aggregates require one column argument or COUNT(*)`. A constant literal argument to `SUM`, `MIN`, `MAX` or `AVG`, such as `SELECT (SUM(1)) FROM Teams`, fails with SQLSTATE `42601` and `unsupported SQL: only COUNT accepts a constant argument; other aggregates require a column`. Aggregate function modifiers other than `DISTINCT` on a column, including `FILTER`, `OVER`, ordering, null treatment, and `WITHIN GROUP`, fail with SQLSTATE `42601` and `unsupported SQL: aggregates do not support function modifiers`; for example, `SELECT (COUNT(*) FILTER (WHERE points > 1)) FROM Teams`. `DISTINCT` is rejected outside an ungrouped `COUNT` aggregate: `SELECT (SUM(DISTINCT points)) FROM Teams`, grouped `SELECT bucket, COUNT(DISTINCT points) FROM Teams GROUP BY bucket`, and grouped `SELECT bucket, COUNT(DISTINCT 1) FROM Teams GROUP BY bucket` fail with SQLSTATE `42601` and `unsupported SQL: DISTINCT is only supported for ungrouped COUNT aggregates`.
 
 # `defra.pg_compat.catalog`: Metadata discovery over the Postgres wire protocol
 

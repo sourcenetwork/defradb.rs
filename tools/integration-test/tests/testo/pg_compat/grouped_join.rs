@@ -539,8 +539,6 @@ fn refusals(state: &mut State) {
          "42601", "unsupported SQL: JOIN ON requires equality between keys of the new and a prior input"),
         ("SELECT COUNT(*) AS n FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY t.team ORDER BY n DESC LIMIT 1",
          "42601", "unsupported SQL: ORDER BY with JOIN"),
-        ("SELECT COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY t.team HAVING COUNT(*) > 1",
-         "42601", "unsupported SQL: HAVING with JOIN"),
         ("SELECT DISTINCT t.team FROM Teams t JOIN Scores s ON t.team = s.team",
          "42601", "unsupported SQL: DISTINCT on a JOIN is not supported"),
         ("SELECT t.team, COUNT(*) FROM Teams t JOIN Scores s ON t.team = s.team GROUP BY ALL",

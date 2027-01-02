@@ -310,7 +310,7 @@ fn window_operand(expr: &Expr) -> Option<&Value> {
 
 /// An outer None rejects an invalid bound; an inner None omits SQL NULL
 /// or an unbound parameter when describing a catalog query.
-pub(in crate::bridge) fn window_value(expr: &Expr, shape_only: bool) -> Option<Option<usize>> {
+pub(crate) fn window_value(expr: &Expr, shape_only: bool) -> Option<Option<usize>> {
     match window_operand(expr)? {
         Value::Null => Some(None),
         Value::Placeholder(_) if shape_only => Some(None),

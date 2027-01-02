@@ -12,6 +12,8 @@ use super::FieldTypeMap;
 
 use super::SqlStatement;
 
+type IntegerColumn<'a> = dyn Fn(&str) -> bool + 'a;
+
 pub(crate) fn peel_nested(mut expr: &Expr) -> &Expr {
     while let Expr::Nested(inner) = expr {
         expr = inner;
@@ -103,6 +105,35 @@ impl Filter<'_> {
                 pair[1].write(out)?;
                 out.write_all(b"}]")
             }
+        }
+    }
+
+    /// Whether the read compares every number as SQL does. It compares an
+    /// integer with a decimal or exponent through a double, which rounds, and
+    /// cannot parse a literal beyond a double or a whole number beyond an i64.
+    pub(crate) fn compares_exactly(&self, integer: &IntegerColumn<'_>) -> bool {
+        fn exact(value: &Filter<'_>, integer: bool) -> bool {
+            match value {
+                Filter::Numeric {
+                    digits,
+                    sign,
+                    quoted: false,
+                } => {
+                    if is_integer_token(digits) {
+                        format!("{sign}{digits}").parse::<i64>().is_ok()
+                    } else {
+                        !integer && digits.parse::<f64>().is_ok_and(f64::is_finite)
+                    }
+                }
+                Filter::Text(_) => false,
+                Filter::List(values) => values.iter().all(|value| exact(value, integer)),
+                _ => true,
+            }
+        }
+        match self {
+            Self::Compare(field, _, value) => exact(value, integer(field)),
+            Self::Combine(_, pair) => pair.iter().all(|filter| filter.compares_exactly(integer)),
+            _ => true,
         }
     }
 

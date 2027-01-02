@@ -238,6 +238,11 @@ impl DefraQueryHandler {
                 let caller = super::auth::session_caller(client);
                 return self.describe_join(plan, txn_id, caller.as_ref()).await;
             }
+            DescribeTarget::Having(query) => {
+                let txn_id = client.metadata().get(super::TXN_ID_KEY).map(String::as_str);
+                let caller = super::auth::session_caller(client);
+                return self.describe_having(&query, txn_id, caller.as_ref()).await;
+            }
         };
 
         let collection = match self.collections.get_collection(&table_name).await {
