@@ -6,13 +6,23 @@ use std::sync::Arc;
 
 use crate::diskann_streaming::{fresh, merge_due, trained_store, value};
 use db::index::vector::engine::diskann::{
-    codec, CodeCaches, Copy, PendingCache, Segment, Tag, ENTRY_OVERHEAD, MAX_PENDING_CACHE_BYTES,
+    codec, CodeCaches, Copy, PendingCache, Segment, Tag, Version, ENTRY_OVERHEAD,
+    MAX_PENDING_CACHE_BYTES,
 };
 use db::index::vector::index::VectorIndex;
 use db::index::vector::store::NodeId;
 use storage::corekv::Store;
 use storage::index::CollectionIndex;
 use storage::RegolithStore;
+
+/// `generation` of the one build these copies stand for.
+fn version(generation: u64) -> Version {
+    Version {
+        epoch: 0,
+        training: None,
+        generation,
+    }
+}
 
 const COLLECTION: u32 = 31;
 const INDEX_ID: u32 = 3;
@@ -54,7 +64,7 @@ fn later_inserts_catch_the_copy_up_without_a_reload() {
         let second = insert(&store, &index, 60_002, 0x62).await;
         assert_eq!(nearest(&store, &index, &second).await, 60_002);
         let caught_up = tag(&caches).unwrap();
-        assert_eq!(caught_up.generation, loaded.generation);
+        assert_eq!(caught_up.version, loaded.version);
         assert_eq!(caught_up.position, loaded.position + 1);
         assert_eq!(nearest(&store, &index, &first).await, 60_001);
     })
@@ -150,7 +160,7 @@ fn a_merge_starts_a_new_copy() {
         assert_eq!(nearest(&store, &index, &pending).await, 64_002);
         assert_eq!(nearest(&store, &index, &merged).await, 64_001);
         let after = tag(&caches).unwrap();
-        assert_eq!(after.generation, before.generation + 1);
+        assert_eq!(after.version.generation, before.version.generation + 1);
         assert!(
             after.position > before.position,
             "reloaded at the new generation"
@@ -196,7 +206,7 @@ fn a_newer_copy_wins_and_an_oversized_one_leaves_a_marker() {
             segment.push(position, NodeId(*id), &[0]);
         }
         let tag = Tag {
-            generation,
+            version: version(generation),
             position,
         };
         Arc::new(Copy::loaded(tag, segment))
@@ -210,12 +220,12 @@ fn a_newer_copy_wins_and_an_oversized_one_leaves_a_marker() {
     );
     cache.publish(copy(0, 9, &[3]));
     assert_eq!(
-        cache.load().tag().unwrap().generation,
+        cache.load().tag().unwrap().version.generation,
         1,
         "an older generation loses"
     );
     cache.publish(copy(2, 1, &[4]));
-    assert_eq!(cache.load().tag().unwrap().generation, 2);
+    assert_eq!(cache.load().tag().unwrap().version.generation, 2);
 
     let mut held = Vec::new();
     cache
@@ -226,16 +236,39 @@ fn a_newer_copy_wins_and_an_oversized_one_leaves_a_marker() {
     let mut big = Segment::default();
     big.push(1, NodeId(5), &vec![0; MAX_PENDING_CACHE_BYTES]);
     let tag = Tag {
-        generation: 3,
+        version: version(3),
         position: 0,
     };
     cache.publish(Arc::new(Copy::loaded(tag, big)));
     let marker = cache.load();
     assert!(marker.is_oversized(), "past the cap only a marker is kept");
-    assert_eq!(marker.tag().unwrap().generation, 3);
+    assert_eq!(marker.tag().unwrap().version.generation, 3);
     let mut held = 0;
     marker.for_each_latest_through(1, 1, |_, _| held += 1);
     assert_eq!(held, 0, "the marker holds nothing");
+}
+
+/// A truncate's later epoch is newer than any generation of the one before: a
+/// search still on the old epoch never publishes over the new epoch's copy.
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_shared_codes")]
+#[test]
+fn a_copy_of_an_earlier_epoch_never_replaces_a_later_ones() {
+    let cache = PendingCache::default();
+    let copy = |epoch, generation, position| {
+        let tag = Tag {
+            version: Version {
+                epoch,
+                ..version(generation)
+            },
+            position,
+        };
+        Arc::new(Copy::loaded(tag, Segment::default()))
+    };
+    cache.publish(copy(0, 5, 9));
+    cache.publish(copy(1, 0, 1));
+    assert_eq!(cache.load().tag().unwrap().version.epoch, 1);
+    cache.publish(copy(0, 7, 12));
+    assert_eq!(cache.load().tag().unwrap().version.epoch, 1);
 }
 
 #[test]
@@ -258,7 +291,7 @@ fn a_catch_up_past_the_cap_is_refused() {
     let mut segment = Segment::default();
     segment.push(1, NodeId(1), &[0; 8]);
     let tag = Tag {
-        generation: 0,
+        version: version(0),
         position: 1,
     };
     let copy = Copy::loaded(tag, segment);
@@ -412,7 +445,7 @@ fn segment(entries: &[(u64, u64, u8)]) -> Segment {
 #[test]
 fn a_superseded_marker_respects_the_readers_head() {
     let tag = Tag {
-        generation: 0,
+        version: version(0),
         position: 3,
     };
     let loaded = Copy::loaded(tag, segment(&[(1, 7, 10), (2, 8, 20), (3, 7, 11)]));
@@ -434,7 +467,7 @@ fn a_superseded_marker_respects_the_readers_head() {
 #[test]
 fn racing_catch_ups_agree_on_markers() {
     let tag = Tag {
-        generation: 0,
+        version: version(0),
         position: 1,
     };
     let loaded = Copy::loaded(tag, segment(&[(1, 7, 10)]));
@@ -450,7 +483,7 @@ fn racing_catch_ups_agree_on_markers() {
 #[test]
 fn a_folded_copy_keeps_one_entry_per_vector() {
     let tag = Tag {
-        generation: 0,
+        version: version(0),
         position: 1,
     };
     let mut copy = Copy::loaded(tag, segment(&[(1, 7, 0)]));

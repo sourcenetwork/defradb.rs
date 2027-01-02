@@ -346,9 +346,6 @@
           "IsEmbeddedOnly": {
             "type": "boolean"
           },
-          "IsMaterialized": {
-            "type": "boolean"
-          },
           "IsPlaceholder": {
             "type": "boolean"
           },
@@ -388,6 +385,34 @@
             "type": "array"
           },
           "VersionID": {
+            "type": "string"
+          },
+          "ViewHeadMerge": {
+            "default": "Off",
+            "description": "Whether this node merges competing versions of a view's output by running the view again; `Off` on a collection that is not a view. It has no effect yet: the value is stored and returned, and `ReExecute` behaves as `Off`, which serves one of the competing versions, the same on every node.",
+            "enum": [
+              "Off",
+              "ReExecute"
+            ],
+            "type": "string"
+          },
+          "ViewSourceRetention": {
+            "default": "NoHistory",
+            "description": "Which versions of its source documents this node keeps for a view; `NoHistory` on a collection that is not a view. It has no effect yet: the value is stored and returned, and `PreserveHistory` behaves as `NoHistory`, which keeps nothing extra.",
+            "enum": [
+              "PreserveHistory",
+              "NoHistory"
+            ],
+            "type": "string"
+          },
+          "ViewStorage": {
+            "default": "Materialized",
+            "description": "How this node holds a view's output; `Materialized` on a collection that is not a view. `Dagless`, a new view's default, stores the output as plain rows and `Materialized` as view blocks, which take many times the space and are what syncs with peers; queries read either. `OnDemand`, the default of a view received from a peer, stores nothing: each query runs the view live. Selecting `Materialized` leaves every source document with an encrypted field, even one the view does not read, out of a view that can sync, even when this node holds the keys: its output is sent to peers unencrypted, so a decrypted value would reach peers without the key, and nodes with different keys would compute different output. `Dagless` and `OnDemand` views never leave the node, so they include every document it can decrypt. Patching a view between `Dagless` and `Materialized` builds its output again; until that build completes, queries read the output stored before and the view does not sync with peers.",
+            "enum": [
+              "Dagless",
+              "OnDemand",
+              "Materialized"
+            ],
             "type": "string"
           }
         },

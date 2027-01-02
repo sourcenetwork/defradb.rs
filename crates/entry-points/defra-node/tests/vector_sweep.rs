@@ -112,3 +112,102 @@ async fn merges_pending_inserts(diskann: &str) -> Result<()> {
     node.shutdown().await.unwrap();
     Ok(())
 }
+
+/// A node whose own sweep is off, holding a trained resident-codes index with
+/// the inserts past the training threshold still pending, so the test runs
+/// the sweep itself and nothing has searched the index yet.
+async fn backlogged(dir: &std::path::Path, memory: Option<u64>) -> Node {
+    let corpus = TRAIN_THRESHOLD + 76;
+    let mut builder = NodeBuilder::default()
+        .data_path(dir)
+        .with_vector_index_sweep(Duration::ZERO);
+    if let Some(bytes) = memory {
+        builder = builder.with_vector_memory_budget(bytes);
+    }
+    let node = builder.build().await.unwrap();
+    node.add_collection(
+        "type Note { title: String embedding: [Float32!] @index(vector: {dimensions: 4, diskann: {R: 8, m: 2, residentCodes: true}}) }",
+    )
+    .await
+    .unwrap();
+    let input = (0..corpus)
+        .map(|i| format!("{{title: \"n{i}\", embedding: {}}}", spread(i)))
+        .collect::<Vec<_>>()
+        .join(",");
+    let created = node
+        .execute(&format!(
+            "mutation {{ add_Note(input: [{input}]) {{ _docID }} }}"
+        ))
+        .await;
+    assert!(created.errors.is_empty(), "{:?}", created.errors);
+    assert_eq!(pending(&node).await, corpus - TRAIN_THRESHOLD);
+    node
+}
+
+async fn last_insert_is_found(node: &Node) {
+    let last = TRAIN_THRESHOLD + 75;
+    let found = node
+        .execute(&format!(
+            "{{ Note(limit: 1, order: {{_alias: {{sim: DESC}}}}) {{ title sim: SIMILARITY(embedding: {{vector: {}}}) }} }}",
+            spread(last)
+        ))
+        .await;
+    assert!(found.errors.is_empty(), "{:?}", found.errors);
+    assert_eq!(
+        found
+            .data
+            .as_ref()
+            .and_then(|data| data.pointer("/Note/0/title")),
+        Some(&serde_json::json!(format!("n{last}")))
+    );
+}
+
+/// The codes a sweep's merge ranks by are of the graph it replaces. With no
+/// search ever run on the index, the node holds none of them once the sweep has
+/// merged, and the first search of the merged index loads its own.
+#[test]
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_shared_codes")]
+fn a_sweep_merge_keeps_no_codes_of_the_graph_it_replaced() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let node = backlogged(dir.path(), None).await;
+        let budget = node.database().vector_memory_budget().clone();
+        assert_eq!(budget.used(), 0, "nothing has loaded the codes yet");
+
+        node.database().rebuild_due_vector_indexes().await.unwrap();
+
+        assert_eq!(pending(&node).await, 0, "the sweep merged the backlog");
+        assert_eq!(budget.used(), 0, "no search can use what the merge read");
+        last_insert_is_found(&node).await;
+        assert!(budget.used() > 0, "the search loaded no codes");
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}
+
+/// A budget too small for the codes leaves the rest to the merge's
+/// transaction: the merge still lands the backlog, the answer is the same, and
+/// the node never holds more than its budget.
+#[test]
+#[mantra_macros::req_test("defra.node.vector_memory_budget")]
+fn a_sweep_merge_stays_inside_the_vector_memory_budget() {
+    workers::block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let limit = 8 * 1024;
+        let node = backlogged(dir.path(), Some(limit)).await;
+        let budget = node.database().vector_memory_budget().clone();
+        assert_eq!(budget.limit(), limit);
+
+        node.database().rebuild_due_vector_indexes().await.unwrap();
+
+        assert_eq!(pending(&node).await, 0, "the sweep merged the backlog");
+        // Nothing has searched the index, so what was refused is the merge's
+        // load, and what it did load went when the merge committed.
+        assert!(budget.refusals() > 0, "the budget refused none of them");
+        assert_eq!(budget.used(), 0);
+        last_insert_is_found(&node).await;
+        assert!(budget.used() <= limit, "{} held", budget.used());
+        node.shutdown().await.unwrap();
+    })
+    .unwrap()
+}

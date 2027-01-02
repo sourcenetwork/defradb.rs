@@ -1,14 +1,13 @@
 //! FetcherWrapper for converting references to owned DocFetcher.
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use document::Document;
 use rapidhash::RapidHashMap;
 use std::marker::PhantomData;
 
 use crate::doc_stream::DocStream;
 use crate::error::{QueryError, Result};
-use crate::fetcher::{CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocStream};
+use crate::fetcher::{BlobSource, CommitsQueryOptions, DocFetcher, FetchByIdsResult, RawDocStream};
 use crate::planner::index_selection::IndexScanParams;
 
 /// Wrapper to convert a `&dyn DocFetcher` reference into an owned `DocFetcher`.
@@ -110,6 +109,10 @@ fn planner_read_error(context: String, error: QueryError) -> QueryError {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for FetcherWrapper {
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.get_fetcher().blob_bytes(source, offset, len).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.get_fetcher()
             .get_all(collection_name)
@@ -449,18 +452,8 @@ impl DocFetcher for FetcherWrapper {
             })
     }
 
-    async fn get_view_cache_items(&self, collection_id: u32) -> Result<Vec<Bytes>> {
-        self.get_fetcher()
-            .get_view_cache_items(collection_id)
-            .await
-            .map_err(|e| {
-                planner_read_error(
-                    format!(
-                        "fetcher error during view cache retrieval for collection {collection_id}"
-                    ),
-                    e,
-                )
-            })
+    async fn view_runs_live(&self, collection_id: u32) -> Result<bool> {
+        self.get_fetcher().view_runs_live(collection_id).await
     }
 
     async fn open_view_cache_stream(

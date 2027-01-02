@@ -189,14 +189,15 @@ fn registering_in_one_call_or_one_at_a_time_gives_the_same_ids() {
     assert_eq!(distinct.len(), 12);
 }
 
-/// Fills a cache directory with compiled plans the way a node's first run would, with native
-/// code compiled at the first run so the test does not depend on the interpreter's timings.
-fn warm_cache(
+/// A runtime over the cache directory `dir` that has answered [`QUERIES`] and run none of the jobs
+/// they queued. Native code compiles at the first run, so a test does not depend on the
+/// interpreter's timings.
+fn runtime_with_jobs(
     db: &Arc<DB>,
     versions: &[CollectionVersion],
     dir: &Path,
     at_rest_key: Option<[u8; 32]>,
-) -> u64 {
+) -> Arc<SagaxRuntime> {
     let derive = |info: &[u8]| at_rest_key.map(|key| crypto::derive_subkey(&key, info).unwrap());
     let runtime = Arc::new(
         SagaxRuntime::new(SagaxConfig {
@@ -224,6 +225,17 @@ fn warm_cache(
         }
     })
     .unwrap();
+    runtime
+}
+
+/// Fills a cache directory with compiled plans the way a node's first run would.
+fn warm_cache(
+    db: &Arc<DB>,
+    versions: &[CollectionVersion],
+    dir: &Path,
+    at_rest_key: Option<[u8; 32]>,
+) -> u64 {
+    let runtime = runtime_with_jobs(db, versions, dir, at_rest_key);
     runtime.drain_all_jobs();
     assert!(
         runtime.stats().compiled >= 1,
@@ -232,6 +244,61 @@ fn warm_cache(
         runtime.metrics().jobs
     );
     runtime.stats().compiled
+}
+
+/// Whether a job has begun to write compiled queries under `dir`.
+fn has_segment(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .any(|entry| entry.unwrap().path().extension() == Some("sgax".as_ref()))
+}
+
+/// A close that meets a job holding the cache is refused, because the directory is still locked. A
+/// close that succeeds leaves it free at once.
+#[test]
+#[mantra_macros::req_test("defra.node.close.releases_compiled_query_cache")]
+fn a_close_succeeds_only_once_the_cache_directory_is_free() {
+    let (db, versions) = workers::block_on(seeded(20)).unwrap();
+    let reopen = |dir: &Path| {
+        SagaxRuntime::new(SagaxConfig {
+            cache_dir: Some(dir.to_path_buf()),
+            ..SagaxConfig::default()
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(Instant::now() < deadline, "no close met a running job");
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = runtime_with_jobs(&db, &versions, dir.path(), None);
+        let jobs = std::thread::spawn({
+            let runtime = Arc::clone(&runtime);
+            move || runtime.drain_all_jobs()
+        });
+        // The job that writes creates the segment file, then syncs it while it holds the cache.
+        while !has_segment(dir.path()) && !jobs.is_finished() {
+            std::thread::yield_now();
+        }
+        let refused = match runtime.close() {
+            Ok(()) => {
+                reopen(dir.path()).expect("a close that succeeded left the directory locked");
+                false
+            }
+            Err(error) => {
+                assert_eq!(
+                    error.to_string(),
+                    "compiled queries could not close: a background job still \
+                     holds the cache"
+                );
+                true
+            }
+        };
+        jobs.join().unwrap();
+        reopen(dir.path()).expect("the job that held the cache left the directory locked");
+        runtime.close().unwrap();
+        if refused {
+            return;
+        }
+    }
 }
 
 #[test]

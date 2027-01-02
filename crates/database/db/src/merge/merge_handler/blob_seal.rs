@@ -1,0 +1,53 @@
+//! Keeps the keys of synced sealed `Blob` values, and finds a field's pieces root.
+
+use super::*;
+use defra_core::{BlobValue, ListRoot};
+use storage::stores::piece_keys::seal_key;
+
+/// Stores the key a sealed value carries, when its block gives one.
+pub(super) async fn record_seal(
+    datastore: &mut NamespaceView,
+    data: &[u8],
+) -> std::result::Result<(), MergeError> {
+    // A value that does not decode is left to the field merge, which reports it.
+    let Ok(value) = BlobValue::from_cbor(data) else {
+        return Ok(());
+    };
+    let (Some(seal), Some(key)) = (value.seal(), value.sealed_key()) else {
+        return Ok(());
+    };
+    let key_ref = seal_key(&seal.root.to_cid().to_bytes(), seal.key.as_bytes());
+    datastore
+        .root()
+        .set(&key_ref, key.as_bytes())
+        .await
+        .map_err(|error| MergeError::Storage(error.to_string()))
+}
+
+impl DbMergeHandler {
+    /// The pieces root the stored field block names for `field`.
+    pub async fn blob_pieces_root(&self, block: &[u8], field: &str) -> Option<ListRoot> {
+        let block = match Block::from_dag_cbor(block) {
+            Ok(block) => block,
+            Err(error) => return root_failure(error),
+        };
+        let data = match &block.delta {
+            CrdtDelta::Lww(delta) if delta.field_name == field => match self
+                .decrypt_block_data_locally(&delta.data, block.encryption.as_ref())
+                .await
+            {
+                Ok(data) => data,
+                Err(error) => return root_failure(error),
+            },
+            CrdtDelta::Immutable(delta) => delta.fields.get(field)?.to_vec(),
+            _ => return None,
+        };
+        // The peer picks the field, and a decode error can quote its decrypted value.
+        BlobValue::from_cbor(&data).ok()?.pieces_root()
+    }
+}
+
+fn root_failure(error: impl std::fmt::Display) -> Option<ListRoot> {
+    tracing::debug!(%error, "pieces root read failed");
+    None
+}

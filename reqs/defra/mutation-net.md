@@ -17,7 +17,7 @@ A created document (single or a JSON array of several) is returned by a later `U
 - **Parents:** ["go.mutation.add"]
 - **Scenarios:** ["mutation.add.with-default-jsonbool-value-should-be-set", "mutation.add.with-default-jsondeep-object-value-should-be-set", "mutation.add.with-default-jsonfloat-value-should-be-set", "mutation.add.with-default-jsonint-value-should-be-set", "mutation.add.with-default-jsonnull-value-return-error", "mutation.add.with-default-jsonobject-values-should-be-set", "mutation.add.with-default-value-no-value-provided-added-twice-unique-index-returns-error", "mutation.add.with-default-values-nil-values-provided-sets-nil-value", "mutation.add.with-default-values-no-values-provided-sets-default-value", "mutation.add.with-default-values-values-provided-sets-value"]
 
-Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
+Omitted fields take their `@default(value: ...)` for Boolean, DateTime, String, Int, Float, Float32, Float64, JSON and Blob; explicit nulls store null and provided values win. A Blob default is the base64 of its bytes (`defra.blob.write`), and it is applied to every document that omits the field; a Blob default that names bytes the node does not hold fails collection creation with `default field value is invalid. Collection: <name>, Inner: Field '<field>' default holds no bytes`. JSON defaults may be int, float, bool, an object or a nested object (returned as canonical sorted-key JSON text); `@default(value: null)` on a JSON field fails schema creation with `default value is invalid`. A defaulted value still counts for a unique index: a second doc defaulting to the same `name` fails with `can not index a doc's field(s) that violates unique index`.
 
 # `go.mutation.duplicate`: Identical content yields the same docID and is rejected
 
@@ -54,6 +54,16 @@ For `numbers: [Int!] @constraints(size: 2)`, creating or updating with a two-ele
 - **Scenarios:** ["mutation.add.field_kinds.test-mutation-add-with-date-time-sets-two-equal-utcnow-values", "mutation.add.field_kinds.with-date-time-with-utcnow", "mutation.add.mutation-add-with-default-values-no-values-provided-sets-utcnow-default-value", "mutation.add.with-default-values-no-values-provided-sets-two-equal-utcnow-default-value", "mutation.update.field_kinds.with-date-time-field-with-utcnow", "mutation.update.field_kinds.with-date-time-field-with-utcnow-should-be-equal", "mutation.upsert.mutation-upsert-with-date-time-field-with-utcnow-should-be-equal"]
 
 `UTC_NOW` as an add, update or upsert input value, or as `@default(value: UTC_NOW)`, stores the current UTC timestamp. Every `UTC_NOW` within one request resolves to the same timestamp, so two aliased mutations in one request return equal `created` values.
+
+# `defra.mutation.counter_result`: An update returns the new counter total
+
+- **Parents:** ["go.mutation.crdt", "go.mutation.update"]
+- **Scenarios:** ["mutation::update::crdt::counter_return::a_filtered_counter_update_returns_the_new_total"]
+
+When a filtered update adds to or subtracts from an integer PN counter, the
+returned row has the matching document's ID and its new total, not the amount
+added or subtracted. A separate read gives the same total and shows that the
+other documents kept their values.
 
 # `go.mutation.field_kinds.other_scalars`: Boolean, String, Blob and DateTime scalars round-trip
 
@@ -110,7 +120,7 @@ The collection's update-with-filter accepts a filter as GraphQL text, a map, or 
 - **Parents:** ["go.mutation.update"]
 - **Scenarios:** ["mutation::update::field_kinds::date_time_required::rejected_null_update_preserves_required_timestamp_and_prior_edit"]
 
-An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid name. The document keeps its ID, timestamp and prior edit.
+An update can omit a `DateTime!` field and change another field. Setting the required timestamp to null fails with `null value provided for non-nillable field. Name: <field>`. The rejected update changes no fields, even when it also supplies a valid value for another field. The document keeps its ID, timestamp and prior edit.
 
 # `go.mutation.update.set_null`: Setting a scalar to null
 
@@ -147,6 +157,17 @@ A query by document ID returns `null`, `[]` or `[null]` according to which value
 - **Scenarios:** ["mutation.upsert.mutation-upsert-simple-with-filter-match-and-version-updates-doc", "mutation.upsert.mutation-upsert-simple-with-filter-match-on-same-field-updates-doc", "mutation.upsert.mutation-upsert-simple-with-filter-match-updates-doc", "mutation.upsert.mutation-upsert-simple-with-no-filter-match-adds-new-doc"]
 
 With no document matching `filter`, `upsert_Users` creates one from `add` and returns it; with exactly one match it applies `update` to that document (including changing the filtered field, `name` "Bob" to "John") and returns the updated document.
+
+# `defra.mutation.upsert.deleted`: A filtered upsert ignores a deleted match
+
+- **Parents:** ["go.mutation.upsert"]
+- **Scenarios:** ["mutation::upsert::after_soft_delete::a_filtered_upsert_creates_beside_a_tombstone_then_updates_only_the_live_row"]
+
+A deleted row does not count as a live match. If `add` would recreate its
+identity, the upsert refuses with `a document with the given ID has been
+deleted` and names that ID. No live row appears. Different content creates
+a new row under a different ID. A later upsert updates that live row and
+leaves the original tombstone and its values unchanged.
 
 # `go.mutation.upsert.errors`: Upsert rejects ambiguous or missing arguments
 
@@ -228,6 +249,16 @@ and the deleted document still has only the create and delete commits.
 - **Scenarios:** ["mutation.delete.without-sub-selection", "mutation.delete.without-sub-selection-fields", "mutation.special.test-mutation-invalid-mutation"]
 
 An unknown mutation field fails with `Cannot query field "dostuff_User" on type "Mutation".`; `delete_User` without a selection set fails with `Field "delete_User" of type "[User]" must have a sub selection.`; an empty selection set fails with a `Syntax Error GraphQL` error.
+
+# `defra.mutation.relation.update_alias`: A malformed author ID leaves the book linked to its author
+
+- **Parents:** ["go.mutation.relation"]
+- **Scenarios:** ["mutation::update::field_kinds::one_to_many::graphql_alias::an_invalid_graphql_author_update_preserves_the_existing_relation"]
+
+A GraphQL `update_Book` that supplies a malformed document ID in `input.author`
+returns the invalid-ID error. Both `_authorID` and `author` still point to the
+original author. Supplying a valid ID through the same field changes both on
+the same book.
 
 # `go.mutation.relation.one_to_many_link`: Linking a one-to-many from the many side
 
@@ -369,7 +400,7 @@ After two disconnected writers set the same `DateTime` to `2024-01-15T10:30:00.5
 - **Parents:** ["defra.crdt.lww_projection"]
 - **Scenarios:** ["mutation::update::field_kinds::register_values::blob_array_ties_match_local_bytes"]
 
-At equal priority, Blob `02` wins over Blob `01` whichever writer receives the other value as an array of bytes.
+At equal priority two writers keep the same Blob, whichever of them receives the other's value as an array of bytes: of Blob `01` and Blob `02` both keep `02`. The order is that of the hashes and says nothing about the bytes.
 
 # `defra.crdt.lww_projection.index`: Unique indexes compare stored Float32 values
 
@@ -475,6 +506,15 @@ Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a dif
 
 Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
+# `defra.crdt.edit_after_restart`: Text and JSON edits survive a restart and can continue
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::update::crdt::restart::text_and_json_remain_editable_after_restart"]
+
+After a node restarts, the same document keeps its edited text and JSON.
+Deleting part of that text and changing a different JSON member preserves
+the remaining text and the first member’s value, even after another restart.
+
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
 - **Parents:** ["defra"]
@@ -505,12 +545,12 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 
 When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
-# `defra.net.sync.view_is_non_materialized`: A synced view arrives non-materialized
+# `defra.net.sync.view_storage`: A synced view is stored as the receiving node stores it
 
 - **Parents:** ["go.net.sync.collection_version_view"]
-- **Scenarios:** ["net::sync::collection_version::view_materialization::a_synced_materialized_view_is_non_materialized", "net::sync::collection_version::view_materialization::a_synced_patched_materialized_view_is_non_materialized"]
+- **Scenarios:** ["net::sync::collection_version::view_materialization::a_views_first_synced_version_is_on_demand", "net::sync::collection_version::view_materialization::a_synced_patched_view_keeps_the_active_versions_storage"]
 
-A collection definition block carries a view's query, not whether the view was materialized on its origin node. As in Go, every view version received over P2P, a patch included, is inactive and non-materialized even when the source node materialized it. Once activated, the view reads its source live, so a source document committed afterwards appears without `RefreshViews`; refreshing the view is a successful no-op until a local patch materializes it.
+A collection definition block carries a view's query, not how its origin node stores the view. Every view version received over P2P, a patch included, arrives inactive, with this node's own settings (`defra.view.settings.local`): those of the version active here, or, for a view's first version, `ViewStorage` `OnDemand`, so activating it runs its queries live and stores nothing. Patching it to `Dagless` or `Materialized` stores it. Activating a stored version builds its output from the sources this node holds, and a node that lacks any of their collections takes the output of a `Materialized` one from its peers (`defra.view.sync.view_only`). As in Go, a view's first received version is not materialized, and refreshing it is a no-op until a local patch stores it.
 
 # `defra.net.migrated_counter_merge`: An old-version counter update merges through a lens once
 
@@ -588,11 +628,11 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
 - **Parents:** ["go.net.sync.documents"]
-- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
+- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged", "net::sync::documents_complete::a_partial_document_sync_reports_the_missing_ids", "net::sync::documents_complete::a_rate_limited_sync_reports_the_requested_document_missing"]
 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
-The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+The wait is per document, not per head. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync can return after the first head of each requested document merges. At timeout, `DocSyncOutcome::missing` lists each requested ID without a merge report once, in request order, including when a peer refused the request. Reports queued when the subscription closes count. If the subscription dropped reports and any requested ID remains unconfirmed, the sync fails with `merge reports dropped while syncing documents` rather than guessing which IDs are missing. The HTTP, CLI and C APIs keep their existing reply shapes.
 
 # `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
 
@@ -993,6 +1033,13 @@ Two nodes that each list the other as a replicator for a collection continue to 
 - **Scenarios:** ["mutation::add::simple::a_create_mutation_answers_under_its_own_name"]
 
 `create_Users(input: {name: "John"}) { name }` returns `{"create_Users": [{"name": "John"}]}`, while the same mutation written `add_Users` answers under `add_Users`, and an alias answers under the alias.
+
+# `defra.mutation.field_kinds.float32_range`: Float32 inputs must stay finite
+
+- **Parents:** ["go.mutation.field_kinds.numeric"]
+- **Scenarios:** ["mutation::float32_overflow::overflowing_float32_inputs_leave_no_writes"]
+
+Adding or updating a `Float32`, `[Float32!]` or `[Float32]` with `1e39` or `-1e39` fails before writing any field. For `score: 1e39` the error is `In field "score": Expected type "Float32", found 1e39.` A list also names the zero-based element: `required: [1, 1e39]` gives `In field "required": In element #1: Expected type "Float32", found 1e39.` and `optional: [null, -1e39]` gives `In field "optional": In element #1: Expected type "Float32", found -1e39.` A real null in a nullable list remains null. Both finite `Float32` extrema and either sign of `1e39` in `Float64` are accepted.
 
 # `defra.mutation.field_kinds.float32_stored_narrow`: A generated embedding is stored as float32
 

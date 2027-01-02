@@ -1,5 +1,6 @@
 use std::ptr;
 
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::*;
@@ -47,6 +48,56 @@ fn get_answers_with_the_documents_fields_and_id() {
     assert_eq!(doc["_docID"], Value::from(id.as_str()));
     assert_eq!(doc["name"], "A");
     assert_eq!(doc["age"], 1);
+    close(node);
+}
+
+/// A collection that holds a field not named by a GraphQL name is not read
+/// with: its name would be written into the query.
+#[test]
+fn get_refuses_a_collection_that_holds_a_field_not_named_by_a_graphql_name() {
+    use storage::corekv::Key as _;
+
+    let (node, users) = users();
+    let id = add(node, &users, r#"{"name": "A", "age": 1}"#).remove(0);
+    let doc_id = cstr(&id);
+    let get = || unsafe { defra_document_get(node, doc_id.as_ptr(), 0, users.options(), 0) };
+    assert_eq!(ok_json(get())["name"], "A");
+
+    let database = crate::state::NODES
+        .get(node, |state| state.database.clone())
+        .expect("the node");
+    workers::block_on(async {
+        let mut version = database
+            .get_collection("User")
+            .unwrap()
+            .unwrap()
+            .schema()
+            .clone();
+        version.fields.push(schema::FieldDescription::new(
+            "99",
+            "nick } other { _docID",
+            schema::FieldKind::string(),
+            schema::CType::LwwRegister,
+        ));
+        let txn = database.new_txn(false).await.unwrap();
+        txn.systemstore()
+            .unwrap()
+            .set(
+                &storage::keys::systemstore::CollectionKey::new(&version.version_id).bytes(),
+                &serde_json::to_vec(&version).unwrap(),
+            )
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+        database.reload_cache().await.unwrap();
+    })
+    .unwrap();
+
+    let error = err(get());
+    assert!(
+        error.contains(&schema::name_refusal("nick } other { _docID")),
+        "{error}"
+    );
     close(node);
 }
 
@@ -154,5 +205,52 @@ fn an_unknown_collection_fails() {
         defra_document_add(node, json.as_ptr(), 0, ptr::null(), missing.options(), 0)
     });
     assert_eq!(error, "collection not found");
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn get_answers_a_blob_as_its_hash_size_and_bytes() {
+    let node = node();
+    add_collection(node, "type Recording { title: String audio: Blob }");
+    let recordings = Named::new("Recording");
+    let id = add(
+        node,
+        &recordings,
+        r#"{"title": "talk", "audio": "aGVsbG8="}"#,
+    )
+    .remove(0);
+
+    let doc_id = cstr(&id);
+    let doc =
+        ok_json(unsafe { defra_document_get(node, doc_id.as_ptr(), 0, recordings.options(), 0) });
+
+    assert_eq!(doc["title"], "talk");
+    assert_eq!(doc["audio"]["size"], 5);
+    assert_eq!(doc["audio"]["bytes"], "aGVsbG8=");
+    close(node);
+}
+
+#[test]
+#[mantra_macros::req_test("defra.blob.read")]
+fn get_leaves_out_bytes_over_the_cap() {
+    let node = node();
+    add_collection(node, "type Recording { title: String audio: Blob }");
+    let recordings = Named::new("Recording");
+    let over = base64::engine::general_purpose::STANDARD.encode(vec![7u8; 1_048_577]);
+    let id = add(
+        node,
+        &recordings,
+        &format!(r#"{{"title": "big", "audio": "{over}"}}"#),
+    )
+    .remove(0);
+
+    let doc_id = cstr(&id);
+    let doc =
+        ok_json(unsafe { defra_document_get(node, doc_id.as_ptr(), 0, recordings.options(), 0) });
+
+    assert!(doc["audio"]["hash"].is_string());
+    assert_eq!(doc["audio"]["size"], 1_048_577);
+    assert!(doc["audio"].get("bytes").is_none());
     close(node);
 }

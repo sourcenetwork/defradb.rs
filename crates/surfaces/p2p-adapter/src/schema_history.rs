@@ -9,11 +9,14 @@ use rapidhash::{HashSetExt, RapidHashSet};
 use crate::{P2PError, P2PResult};
 
 /// Apply fetched definition ancestors before their patches. Fetching a block
-/// alone does not register the collection version it describes.
+/// alone does not register the collection version it describes. With
+/// `embedded`, the history is a type a view's output embeds, held embedded
+/// only (`defra.view.sync.view_only.embedded_types`).
 pub(crate) async fn merge_schema_history<M>(
     root: Cid,
     blockstore: &dyn Blockstore,
     handler: &M,
+    embedded: bool,
 ) -> P2PResult<()>
 where
     M: MergeHandler,
@@ -55,8 +58,13 @@ where
             );
             continue;
         }
+        let metadata = if embedded {
+            BlockMetadata::embedded_type_sync()
+        } else {
+            BlockMetadata::schema_sync()
+        };
         let outcome = handler
-            .handle_block(&cid, &data, BlockMetadata::schema_sync())
+            .handle_block(&cid, &data, metadata)
             .await
             .map_err(|error| P2PError::internal(format!("merge schema block {cid}: {error}")))?;
         if !matches!(outcome, MergeOutcome::Merged) {
