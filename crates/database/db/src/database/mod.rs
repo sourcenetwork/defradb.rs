@@ -42,8 +42,14 @@ pub(crate) mod stored_crdts;
 
 pub use storage::corekv::DEFAULT_MAX_TXN_RETRIES;
 
-/// How long a close waits for the DiskANN merge threads it told to stop. One
-/// stops at its next insert or patch, or once a commit it is in ends.
+/// How long a close, or a drop of the database, waits for the DiskANN merge
+/// threads it told to stop. One stops at its next insert, patch or
+/// consolidated node, or once a read or commit it is in ends. A thread still
+/// running after this is left behind. A close then goes on to the store's
+/// own close, which waits for the merge's transaction up to its own timeout
+/// and fails while it is open; that close can be run again. The store's
+/// directory stays locked until the thread has let the store go, so opening
+/// it again before then is refused.
 #[cfg(not(target_arch = "wasm32"))]
 const MERGE_THREADS_STOP: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -1716,8 +1722,9 @@ impl DB {
 mod close_tests;
 
 /// A merge thread whose sweep was dropped still holds the store. A database
-/// dropped without a close waits for it, so the store opens again once the
-/// drop returns, as it does after a merge on the sweep's worker. A drop on a
+/// dropped without a close waits for it, as long as a close waits at most, so
+/// the store opens again once the drop returns, as it does after a merge on
+/// the sweep's worker. A drop on a
 /// pool worker may not wait: its store opens once the thread has stopped.
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for DB {

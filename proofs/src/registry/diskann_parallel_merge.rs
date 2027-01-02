@@ -24,7 +24,7 @@ pub(super) const PROPERTIES: &[Property] = &[
     },
     Property {
         family: "DiskANN merge threads",
-        name: "INV_ClosedHoldsNothing and INV_DroppedHoldsNothing — a close closes the store, and a drop of the database returns, only once no merge thread holds anything of it; ClosesEnd, DropsEnd and DroppedMergeStops — each ends a merge however long it would have run, as a dropped sweep task does",
+        name: "INV_ClosedHoldsNothing and INV_DroppedHoldsNothing — a close closes the store, and a drop of the database returns, only once no merge thread holds anything of it, unless it gave up after its bound; INV_ClosedHasNoTransaction and INV_FailsOnlyAfterGivingUp — after giving up, the store still never closes over the merge's transaction, and a close fails only then; ClosesEnd, DropsEnd and DroppedMergeStops — each ends a merge however long it would have run, as a dropped sweep task does",
         axis: Tla,
         anchor: "crates/database/db/src/index/vector/rebuild_task/threads.rs merge_on_threads, apply; crates/database/db/src/index/vector/merge_workers.rs MergeThreads, StopOnDrop; crates/database/db/src/database/mod.rs run_close",
         model_ref: "MC_DiskAnnMergeThreads_Green.cfg (GREEN) / MC_DiskAnnMergeThreads_Red_NoWait.cfg, MC_DiskAnnMergeThreads_Red_CountAfterOpen.cfg, MC_DiskAnnMergeThreads_Red_UncountedEarly.cfg, MC_DiskAnnMergeThreads_Red_IgnoresClose.cfg, MC_DiskAnnMergeThreads_Red_IgnoresDrop.cfg, MC_DiskAnnMergeThreads_Red_NoDropWait.cfg (RED)",
