@@ -132,41 +132,37 @@ impl RestOperationsImpl {
         answered_data(response)
     }
 
-    fn extract_doc_ids(&self, result: &JsonValue, collection: &str) -> RestResult<Vec<String>> {
-        let docs = result.get(collection).ok_or_else(|| {
+    fn extract_doc_ids(mut result: JsonValue, collection: &str) -> RestResult<Vec<String>> {
+        let Some(docs) = result.get_mut(collection) else {
             tracing::warn!(
                 collection = %collection,
                 result = ?result,
                 "Query result missing collection key"
             );
-            RestError::internal(format!("query result missing key '{}'", collection))
-        })?;
+            return Err(RestError::internal(format!(
+                "query result missing key '{collection}'"
+            )));
+        };
 
-        let arr = docs.as_array().ok_or_else(|| {
-            tracing::warn!(
-                collection = %collection,
-                result = ?result,
-                "Query result collection is not an array"
-            );
-            RestError::internal(format!(
-                "expected array for collection '{}', got {}",
-                collection,
-                match docs {
-                    JsonValue::Null => "null",
-                    JsonValue::Bool(_) => "boolean",
-                    JsonValue::Number(_) => "number",
-                    JsonValue::String(_) => "string",
-                    JsonValue::Object(_) => "object",
-                    JsonValue::Array(_) => "array",
-                }
-            ))
-        })?;
-
-        Ok(arr
-            .iter()
-            .filter_map(|doc| doc.get("_docID").and_then(|id| id.as_str()))
-            .map(String::from)
-            .collect())
+        let kind = match docs {
+            JsonValue::Array(rows) => {
+                return crate::documents::take_row_ids(rows, collection)
+                    .map_err(|error| RestError::internal(error.to_string()));
+            }
+            JsonValue::Null => "null",
+            JsonValue::Bool(_) => "boolean",
+            JsonValue::Number(_) => "number",
+            JsonValue::String(_) => "string",
+            JsonValue::Object(_) => "object",
+        };
+        tracing::warn!(
+            collection = %collection,
+            result = ?result,
+            "Query result collection is not an array"
+        );
+        Err(RestError::internal(format!(
+            "expected array for collection '{collection}', got {kind}"
+        )))
     }
 
     fn extract_doc_id_total(&self, result: &JsonValue, collection: &str) -> RestResult<usize> {
@@ -321,7 +317,7 @@ impl RestOperationsImpl {
 
         let query = gql::build_list_ids_query(collection, None)?;
         let result = self.execute(&query, identity).await?;
-        self.extract_doc_ids(&result, collection)
+        Self::extract_doc_ids(result, collection)
     }
 
     async fn get_collection_doc_ids_page_rest(
@@ -355,7 +351,7 @@ impl RestOperationsImpl {
 
         let query = gql::build_list_ids_query(collection, Some(pagination))?;
         let result = self.execute(&query, identity).await?;
-        let doc_ids = self.extract_doc_ids(&result, collection)?;
+        let doc_ids = Self::extract_doc_ids(result, collection)?;
 
         Ok(CollectionDocIdsPage {
             doc_ids,
@@ -419,6 +415,30 @@ fn response_error(error: &QueryResponseError) -> RestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[mantra_macros::req_test("defra.document.id.result_rows")]
+    fn rest_ids_require_every_row() {
+        use serde_json::json;
+
+        let page = |rows| RestOperationsImpl::extract_doc_ids(json!({"User": rows}), "User");
+        for bad in [
+            json!({}),
+            json!({"_docID":null}),
+            json!({"_docID":7}),
+            json!(false),
+        ] {
+            let result = page(json!([{"_docID":"b"},bad,{"_docID":"a"}]));
+            assert!(
+                matches!(result, Err(RestError::Internal(message)) if message == "User row 2 has no string _docID")
+            );
+        }
+        assert_eq!(
+            page(json!([{"_docID":"b"},{"_docID":"a"},{"_docID":"b"}])).unwrap(),
+            ["b", "a", "b"]
+        );
+        assert!(page(json!([])).unwrap().is_empty());
+    }
 
     /// Only a refusal is a permission error: a check that failed to decide
     /// is not reported as the caller lacking the permission.

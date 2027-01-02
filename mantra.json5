@@ -88,6 +88,9 @@
             { path: "crates/engine/query/src/planner/index_selection/", source: "content", pattern: "*/tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/scoped_fetcher_install_tests.rs" },
             { path: "crates/engine/query/src/runner/", source: "content", pattern: "*/plan_tests.rs" },
+            // A Testo database cannot supply malformed ID rows to the two decoders.
+            { path: "crates/engine/query/src/documents/", source: "content", pattern: "*/tests.rs" },
+            { path: "crates/engine/query/src/rest/", source: "content", pattern: "*/operations.rs" },
             // Testo can resume a page but cannot inspect its storage seek bytes.
             { path: "crates/engine/query/src/planner/builder/cursor/", source: "content", pattern: "*/round_trip.rs" },
             // The transaction test pins an inactive writer during definition deletion.

@@ -5,6 +5,50 @@ use crate::executor::{QueryResponse, QueryResponseError};
 use serde_json::json;
 
 #[test]
+#[mantra_macros::req_test("defra.document.id.result_rows")]
+fn mutation_ids_require_every_row() {
+    let decode = |rows| {
+        super::response::doc_ids(
+            QueryResponse::success(json!({"add_User":rows})),
+            "add",
+            "User",
+        )
+    };
+    for bad in [
+        json!({}),
+        json!({"_docID":null}),
+        json!({"_docID":7}),
+        json!(false),
+    ] {
+        let rows = json!([{"_docID":"b"},bad,{"_docID":"a"}]);
+        assert_eq!(
+            decode(rows),
+            Err(Error::Request("add_User row 2 has no string _docID".into()))
+        );
+    }
+    assert_eq!(
+        decode(json!([{"_docID":"b"},{"_docID":"a"},{"_docID":"b"}])).unwrap(),
+        ["b", "a", "b"]
+    );
+    assert!(decode(json!([])).unwrap().is_empty());
+
+    let one = |response| super::response::one(response, "update", "User");
+    assert_eq!(
+        one(QueryResponse::success(json!({"update_User":[]}))),
+        Err(Error::DocumentNotFound)
+    );
+    assert_eq!(
+        one(QueryResponse::success(json!({"update_User":[{}]}))),
+        Err(Error::Request(
+            "update_User row 1 has no string _docID".into()
+        ))
+    );
+    let mut refused = QueryResponse::error("write refused");
+    refused.data = Some(json!({"update_User":[{}]}));
+    assert_eq!(one(refused), Err(Error::Backend("write refused".into())));
+}
+
+#[test]
 fn a_write_a_unique_index_refused_comes_back_as_a_unique_violation() {
     let message = "can not index a doc's field(s) that violates unique index. DocID: bae-1";
     let response = QueryResponse::error(QueryResponseError::from_query_error(

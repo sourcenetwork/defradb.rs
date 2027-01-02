@@ -6,6 +6,14 @@ A document's ID is `bae-` and a UUIDv5 of the CID of its genesis composite block
 
 An offline Regolith checkpoint (`defra.backup.checkpoint`) preserves the original stored IDs and genesis blocks when moving a current-format Rust datastore.
 
+# `defra.document.id.result_rows`: Document ID replies are all or nothing
+
+- **Parents:** ["defra.document.id"]
+- **Scenarios:** ["documents::tests::mutation_ids_require_every_row", "rest::operations::tests::rest_ids_require_every_row"]
+- **Scope:** "The decoder cases in `crates/engine/query/src/documents/tests.rs` and `crates/engine/query/src/rest/operations.rs` pass malformed response values directly to each adapter. A Testo request cannot inject malformed rows into a successful executor response."
+
+Document mutations and REST ID listings require a string `_docID` on each result row. A missing, null or non-string ID or a non-object row fails the entire result with `<key> row <number> has no string _docID` (one-based); a malformed row is not a missing document. An explicit query refusal takes precedence. Valid rows keep their order and duplicates. An empty list is valid; a single-document operation can still report not found for an empty list.
+
 # `defra.document.id.node_signed`: A node-signed create commits the ID it returned
 
 - **Parents:** ["defra.document.id"]
