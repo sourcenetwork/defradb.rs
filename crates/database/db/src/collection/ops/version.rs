@@ -196,11 +196,13 @@ impl crate::database::DB {
     }
 
     /// An import's activation of a stored version (`defra.backup.car.import`):
-    /// as an activation, except that a generated chunk collection is restored
-    /// with its parent, as the collection that made it serves it. A user
-    /// activates no chunk collection of its own, and is refused as
+    /// as an activation, with two exceptions. A generated chunk collection is
+    /// restored with its parent, as the collection that made it serves it: a
+    /// user activates no chunk collection of its own, and is refused as
     /// `ensure_admin_changeable` refuses, but an import restores the node the
-    /// backup was taken from, chunk collections and all.
+    /// backup was taken from, chunk collections and all. And no name is refused
+    /// as reserved (`defra.collection_version.define.builtin_type_names`): an
+    /// import activates what its backup records as active.
     #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn stage_restored_collection_version(
         &self,
@@ -397,6 +399,9 @@ impl crate::database::DB {
             // holder first so an unauthorized caller cannot probe its existence
             // or hijack its name binding.
             let name_key = CollectionNameKey::new(&name);
+            // The definition name of the concrete version `name` serves for
+            // this collection now, if it serves one.
+            let mut served_definition = None;
             if let Some(holder_bytes) = systemstore.get(&name_key.bytes()).await? {
                 // A binding holds either a version ID or, from before the
                 // binding pointed at one, the holder's serialized schema: read
@@ -431,6 +436,32 @@ impl crate::database::DB {
                         .await?;
                         return Err(Error::CollectionAlreadyExists(name));
                     }
+                    if holder_schema.is_active && !holder_schema.is_placeholder {
+                        served_definition = Some(holder_schema.name);
+                    }
+                }
+            }
+
+            // A synced version reaches here without the checks a new
+            // collection passes. It is served under two names, which a
+            // placeholder rename leaves different: `name` for lookups and its
+            // definition's for its types. Neither may put it in place of a
+            // built-in type, but a concrete collection already served under
+            // one from before this check may switch between its own versions.
+            // A restore takes no name: it gives back what the backup records.
+            if !restoring && !target_schema.is_active {
+                let newly_reserved = [name.as_str(), target_schema.name.as_str()]
+                    .into_iter()
+                    .find(|served| {
+                        schema::definition_validation::is_reserved_collection_name(served)
+                            && !served_definition
+                                .as_deref()
+                                .is_some_and(|held| *served == name || *served == held)
+                    });
+                if let Some(reserved) = newly_reserved {
+                    return Err(Error::SchemaValidation(
+                        schema::definition_validation::reserved_name_error(reserved).into(),
+                    ));
                 }
             }
 
