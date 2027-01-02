@@ -634,10 +634,29 @@ impl QueryRunner {
         let collection = self.get_collection(&mutation.collection_name).await?;
         // The checks and the targets below name a document by its canonical
         // DocID, however the request named it.
-        let mutation = self
+        let canonical = self
             .naming_canonical_doc_ids(mutation, &collection, fetcher)
             .await?;
-        let mutation = mutation.as_ref();
+        // The DocIDs a write validator's error is read back in: each canonical
+        // one beside the alias the caller gave for it.
+        let aliases: Vec<(String, String)> = match &canonical {
+            Cow::Owned(canonical) if self.write_validator.is_some() => canonical
+                .doc_ids
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .zip(mutation.doc_ids.as_deref().unwrap_or_default())
+                .filter(|(canonical, given)| canonical != given)
+                .map(|(canonical, given)| (canonical.clone(), given.clone()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Some(inputs) = prepared_inputs {
+            for (canonical, given) in &aliases {
+                inputs.keep_named_alias(canonical, given);
+            }
+        }
+        let mutation = canonical.as_ref();
 
         // Validate encryptFields if present
         // Match Go's validation order: check existence first, then builtin prefix.
@@ -740,7 +759,15 @@ impl QueryRunner {
                     return Err(QueryError::NeedsInput(prepared_request));
                 }
             } else {
-                validator.validate_write(&request).await?;
+                validator.validate_write(&request).await.map_err(|error| {
+                    // An attempt's mutation may name its documents canonically
+                    // already; the memo holds what the request named them by.
+                    let kept = prepared_inputs.map(|inputs| inputs.named_aliases(&validation_ids));
+                    crate::access_hooks::write::naming_aliases(
+                        error,
+                        kept.as_deref().unwrap_or(&aliases),
+                    )
+                })?;
                 // The attempts look the approval up under this exact request.
                 if let Some(inputs) = prepared_inputs {
                     inputs.insert(prepared_request()?, Arc::<[u8]>::from(b"ok".as_slice()));

@@ -5,6 +5,7 @@ use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::error::QueryError;
 use crate::mapper::{InputOp, MutationType};
 
 /// A mutation a client of this node asks to run, before any block is built.

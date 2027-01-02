@@ -1,5 +1,5 @@
 //! A caller that names a document by an old DocID is not told its new one by
-//! the error of a failed access check.
+//! the error of a failed access check, or of a write a validator refuses.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -11,6 +11,8 @@ use identity::Did;
 use schema::{CType, CollectionVersion, FieldDescription, FieldKind, PolicyDescription};
 
 use super::context_tests::ContextMutator;
+use crate::access_hooks::{WriteRequest, WriteValidator};
+use crate::error::QueryError;
 use crate::executor::{QueryExecutor, QueryRequest, QueryResponse};
 use crate::runner::QueryRunner;
 use crate::test_utils::{doc_from_json, MockFetcher};
@@ -248,6 +250,50 @@ fn a_failed_check_of_a_related_read_at_a_commit_names_the_old_doc_id_stored() {
             )))
             .await;
         assert_names_only_the_old_doc_id(&response, "read", &doc_id);
+    })
+    .unwrap()
+}
+
+/// A write validator that refuses every write, naming the DocIDs it was asked
+/// about.
+struct Refusing;
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
+#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
+impl WriteValidator for Refusing {
+    async fn validate_write(&self, request: &WriteRequest<'_>) -> crate::Result<()> {
+        Err(QueryError::execution(format!(
+            "no write to {}",
+            request.doc_ids.join(", ")
+        )))
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_alias.write")]
+fn a_refused_write_names_the_old_doc_id_the_caller_gave() {
+    workers::block_on(async {
+        let update = format!(
+            r#"mutation {{ update_User(docID: "{OLD}", input: {{name: "after"}}) {{ _docID }} }}"#
+        );
+        let delete = format!(r#"mutation {{ delete_User(docID: "{OLD}") {{ _docID }} }}"#);
+        let refusal = format!("no write to {OLD}");
+        for mutation in [&update, &delete] {
+            let (runner, _) = runner(
+                Provider {
+                    failing: DocumentPermission::Read,
+                    down: Arc::new(AtomicBool::new(false)),
+                    transactional: false,
+                },
+                true,
+            );
+            let response = runner
+                .with_write_validator(Arc::new(Refusing))
+                .execute(QueryRequest::new(mutation.as_str()))
+                .await;
+            let errors: Vec<_> = response.errors.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(errors, [refusal.as_str()]);
+        }
     })
     .unwrap()
 }

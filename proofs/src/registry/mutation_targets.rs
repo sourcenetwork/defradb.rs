@@ -1,7 +1,7 @@
 use super::{Axis::*, Property, Tier::*};
 
 /// The crates this family's models cover.
-pub(super) const CRATES: &str = "query, acp, defra-core";
+pub(super) const CRATES: &str = "query, acp, defra-core, db";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {

@@ -380,34 +380,49 @@ fn an_old_doc_id_is_observed_as_its_document() {
         }
         grant(&node, &owner, &doc_id, "reader", &granted).await;
         let txn = node.new_txn(false).await.unwrap();
-        let mode = || DocumentAccessMode::Document {
-            permission: acp::DocumentPermission::Read,
-            node_permission: acp::nac::NodePermission::DocumentRead,
-        };
-        let observe = |who: Did, id: String| {
-            let txn = &txn;
-            async move {
-                let ids = [id];
-                let access = txn
-                    .observe_document_access("Note", &ids, who.clone(), mode())
-                    .await
-                    .map_err(|error| error.to_string());
-                json!(format!("{access:?}"))
+        let node_permission = acp::nac::NodePermission::DocumentRead;
+        let permission = acp::DocumentPermission::Read;
+        let modes = [
+            DocumentAccessMode::Named {
+                permission: "read".to_owned(),
+                node_permission,
+            },
+            DocumentAccessMode::Document {
+                permission,
+                node_permission,
+            },
+            DocumentAccessMode::AuthoritativeDocument {
+                permission,
+                node_permission,
+            },
+        ];
+        for mode in modes {
+            let observe = |who: Did, id: String| {
+                let (txn, mode) = (&txn, mode.clone());
+                async move {
+                    let ids = [id];
+                    let access = txn
+                        .observe_document_access("Note", &ids, who, mode)
+                        .await
+                        .map_err(|error| error.to_string());
+                    json!(format!("{access:?}"))
+                }
+            };
+            let mut seen = Vec::new();
+            let mut expected = Vec::new();
+            for who in [&stranger, &owner, &granted] {
+                seen.push(observe(who.clone(), OLD.to_owned()).await);
+                expected.push(observe(who.clone(), doc_id.clone()).await);
             }
-        };
-        let mut seen = Vec::new();
-        let mut expected = Vec::new();
-        for who in [&stranger, &owner, &granted] {
-            seen.push(observe(who.clone(), OLD.to_owned()).await);
-            expected.push(observe(who.clone(), doc_id.clone()).await);
+
+            for reader in [&expected[1], &expected[2]] {
+                let reader = reader.as_str().unwrap();
+                assert!(reader.contains("Visible"), "{mode:?}: {expected:?}");
+            }
+            assert_ne!(expected[0], expected[1], "{mode:?}");
+            check(&seen, &expected);
         }
         txn.discard().await.unwrap();
-
-        for reader in [&expected[1], &expected[2]] {
-            assert!(reader.as_str().unwrap().contains("Visible"), "{expected:?}");
-        }
-        assert_ne!(expected[0], expected[1]);
-        check(&seen, &expected);
         node.shutdown().await.unwrap();
     })
     .unwrap()
@@ -516,7 +531,7 @@ mod write_validator {
     use std::sync::Arc;
 
     /// A write validator that keeps the DocIDs each write asked it about, and
-    /// refuses the writes of `refused`.
+    /// refuses the writes of `refused`, naming them.
     #[derive(Default)]
     struct Asked {
         about: SegQueue<Vec<String>>,
@@ -530,7 +545,10 @@ mod write_validator {
                 self.about.push(request.doc_ids.to_vec());
             }
             if self.refused.is_some() && request.identity == self.refused.as_ref() {
-                return Err(query::error::QueryError::execution("not a writer"));
+                return Err(query::error::QueryError::execution(format!(
+                    "no write to {}",
+                    request.doc_ids.join(", ")
+                )));
             }
             Ok(())
         }
@@ -572,9 +590,21 @@ mod write_validator {
             r#"mutation {{ update_Note(docID: "{OLD}", input: {{text: "new"}}) {{ _docID }} }}"#
         );
         let delete = format!(r#"mutation {{ delete_Note(docID: "{OLD}") {{ _docID }} }}"#);
+        // The refusal names the DocID the caller gave, not the one asked about.
+        let refusal = json!({ "errors": [format!("no write to {OLD}")] });
         for write in [&update, &delete] {
-            let refused = answer(&node, &stranger, write).await;
-            assert!(refused.to_string().contains("not a writer"), "{refused}");
+            assert_eq!(answer(&node, &stranger, write).await, refusal);
+            assert_eq!(asked.about.pop(), Some(vec![doc_id.clone()]));
+
+            let txn = node.new_txn(false).await.unwrap();
+            let response = txn
+                .execute_request(
+                    query::QueryRequest::new(write.as_str()).with_identity(Some(stranger.clone())),
+                )
+                .await;
+            let errors: Vec<_> = response.errors.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(errors, [format!("no write to {OLD}")]);
+            txn.discard().await.unwrap();
             assert_eq!(asked.about.pop(), Some(vec![doc_id.clone()]));
         }
         assert_eq!(
