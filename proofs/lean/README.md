@@ -239,6 +239,11 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Table names used for document queries (`PgTableRoute`): Reject introspection roots before a table declaration reaches the schema manager.
+See `crates/database/pg-compat/src/bridge/ddl.rs`.
+
+- `readable`, `intact`: *(no axioms)*
+
 Table creation from a query (`PgCreateTableSource`): Reject a source query before column checks or table creation.
 See `crates/database/pg-compat/src/bridge/ddl.rs`.
 
