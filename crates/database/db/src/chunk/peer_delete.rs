@@ -44,7 +44,15 @@ pub(crate) async fn delete_verdict(
         .get_with_datastore(datastore, chunk_short_id, chunk_id)
         .await?
     else {
-        return Ok(DeleteVerdict::Drop("the chunk is not stored here"));
+        return unstored_verdict(
+            db,
+            datastore,
+            systemstore,
+            chunks_col,
+            chunk_short_id,
+            chunk_id,
+        )
+        .await;
     };
     // A chunk stored under an older, superseded embedding generation may be
     // deleted even while its parent is live, because the active generation owns
@@ -92,6 +100,97 @@ pub(crate) async fn delete_verdict(
     )
 }
 
+/// What a chunk's delete does here when the chunk is not stored: nothing to
+/// delete, unless the chunk's data is left here under a deletion marker and its
+/// parent is deleted, so nothing of it is left to store.
+async fn unstored_verdict(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    chunk_short_id: u64,
+    chunk_id: &DocID,
+) -> Result<DeleteVerdict> {
+    let preserved = chunks_col
+        .get_with_datastore_include_deleted(datastore, chunk_short_id, chunk_id, true)
+        .await?
+        .map(|(chunk, _)| chunk);
+    let Some(NormalValue::String(parent_id)) = preserved
+        .as_ref()
+        .and_then(|chunk| chunk.get(CHUNK_SOURCE_ID_FIELD))
+    else {
+        return Ok(DeleteVerdict::Drop("the chunk is not stored here"));
+    };
+    if parent_presence(db, datastore, systemstore, chunks_col, parent_id).await?
+        == ParentPresence::Deleted
+    {
+        return Ok(DeleteVerdict::Drop(
+            defra_core::merge::MergeOutcome::CHUNK_PARENT_IS_DELETED,
+        ));
+    }
+    Ok(DeleteVerdict::Drop("the chunk is not stored here"))
+}
+
+/// Whether a chunk's parent exists here and is deleted, without reading its body.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ParentPresence {
+    /// The chunk collection's parent collection is not known here.
+    UnknownCollection,
+    /// The parent has not arrived, or is mapped but not stored yet.
+    NotArrived,
+    Deleted,
+    Live,
+}
+
+/// What `parent_id`, the parent of a chunk of `chunks_col`, resolves to here.
+enum ResolvedParent {
+    UnknownCollection,
+    NotArrived,
+    Deleted,
+    Live(Collection, storage::keys::doc_id_index::DocRef),
+}
+
+async fn resolve_parent(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    parent_id: &str,
+) -> Result<ResolvedParent> {
+    let Some(parent_col) = super::access::parent_collection(db, chunks_col.schema())? else {
+        return Ok(ResolvedParent::UnknownCollection);
+    };
+    let Some(parent_ref) = crate::docid::map::get_doc_ref(systemstore, parent_id).await? else {
+        return Ok(ResolvedParent::NotArrived);
+    };
+    if parent_col
+        .is_deleted(datastore, parent_ref.doc_short_id)
+        .await?
+    {
+        return Ok(ResolvedParent::Deleted);
+    }
+    Ok(ResolvedParent::Live(parent_col, parent_ref))
+}
+
+/// Whether the parent `parent_id` of a chunk of `chunks_col` is live, deleted or
+/// not known here. It reads no body, so importing a chunk does not cut its parent.
+pub(crate) async fn parent_presence(
+    db: &DB,
+    datastore: &NamespaceView,
+    systemstore: &NamespaceView,
+    chunks_col: &Collection,
+    parent_id: &str,
+) -> Result<ParentPresence> {
+    Ok(
+        match resolve_parent(db, datastore, systemstore, chunks_col, parent_id).await? {
+            ResolvedParent::UnknownCollection => ParentPresence::UnknownCollection,
+            ResolvedParent::NotArrived => ParentPresence::NotArrived,
+            ResolvedParent::Deleted => ParentPresence::Deleted,
+            ResolvedParent::Live(_, _) => ParentPresence::Live,
+        },
+    )
+}
+
 /// The state of the parent `parent_id` of a chunk of `chunks_col` with `hash`.
 /// It reads only the chunked field, so an edit of another field does not conflict.
 pub(crate) async fn parent_state(
@@ -102,18 +201,13 @@ pub(crate) async fn parent_state(
     parent_id: &str,
     hash: &str,
 ) -> Result<ParentState> {
-    let Some(parent_col) = super::access::parent_collection(db, chunks_col.schema())? else {
-        return Ok(ParentState::UnknownCollection);
-    };
-    let Some(parent_ref) = crate::docid::map::get_doc_ref(systemstore, parent_id).await? else {
-        return Ok(ParentState::NotArrived);
-    };
-    if parent_col
-        .is_deleted(datastore, parent_ref.doc_short_id)
-        .await?
-    {
-        return Ok(ParentState::Deleted);
-    }
+    let (parent_col, parent_ref) =
+        match resolve_parent(db, datastore, systemstore, chunks_col, parent_id).await? {
+            ResolvedParent::UnknownCollection => return Ok(ParentState::UnknownCollection),
+            ResolvedParent::NotArrived => return Ok(ParentState::NotArrived),
+            ResolvedParent::Deleted => return Ok(ParentState::Deleted),
+            ResolvedParent::Live(parent_col, parent_ref) => (parent_col, parent_ref),
+        };
     let Some(chunked) = chunks_col
         .schema()
         .chunk_of

@@ -1005,12 +1005,12 @@ fn an_export_dropped_mid_purged_history_walk_stops() {
 
 const CHUNKED: &str = r#"type Article { body: String @chunk(maxChars: 64) }"#;
 
-/// A chunk document's delete comes after every document, with no record of
-/// its own before it: inspect counts it toward its chunk collection, not the
-/// document written last.
+/// Deleting the parent writes no chunk delete block, so inspect counts the
+/// article's delete toward `Article` alone and the chunk collections gain no
+/// block (`defra.backup.car.inspect`).
 #[test]
 #[mantra_macros::req_test("defra.backup.car.inspect")]
-fn inspect_counts_a_chunk_delete_toward_its_chunk_collection() {
+fn inspect_counts_no_chunk_delete_after_a_parent_delete() {
     workers::block_on(async {
         let (database, runner) = node(CHUNKED).await;
         let body = (0..4)
@@ -1051,9 +1051,8 @@ fn inspect_counts_a_chunk_delete_toward_its_chunk_collection() {
             "the article's delete counts toward Article"
         );
         assert_eq!(
-            chunk_after - chunk_before,
-            chunk_docs,
-            "each chunk's delete counts toward its chunk collection"
+            chunk_after, chunk_before,
+            "the parent's delete adds no chunk delete block"
         );
     })
     .unwrap();

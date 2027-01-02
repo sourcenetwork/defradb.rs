@@ -182,6 +182,14 @@ Imported into an empty node, a backup gives every document the `_docID` it had. 
 
 A collection that is a downsample source restores its documents too, although the node refuses that collection's documents from peers.
 
+# `defra.backup.car.import.chunk_deleted`: A backup of a deleted chunked article restores
+
+- **Parents:** ["defra.backup.car.import"]
+- **Scenarios:** ["db::chunk::backup_deleted::an_encrypted_article_edited_and_deleted_restores_past_its_chunks", "db::chunk::backup_deleted::a_backup_with_a_delete_block_for_each_chunk_restores", "db::chunk::backup_deleted::a_chunk_delete_of_a_live_articles_missing_chunk_still_stops_the_import"]
+- **Scope:** "the three checks are `db`'s crate tests, not testo: one builds the chunk delete blocks an older node wrote and the other restores an encrypted article's file, neither of which a testo client makes"
+
+A chunk whose parent is deleted has nothing left to restore, so the import goes on past it: a backup of an article that was deleted, of an encrypted article that was edited and then deleted, and a backup an older node made with a delete block for each of its chunks, all import with no `Article` and no chunks. A chunk skipped for any other reason still stops the import with `backup block <cid> was not merged: <reason>`, such as `the chunk is not stored here` for a delete block of a chunk the file does not hold.
+
 # `defra.backup.car.import.views`: A restored view is held as it was
 
 - **Parents:** ["defra.backup.car.import"]

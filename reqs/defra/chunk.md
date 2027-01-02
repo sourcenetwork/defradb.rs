@@ -340,19 +340,33 @@ A peer gets the same chunk documents as the node that wrote them.
 
 With `Article` and `Article__body_chunk` replicated from one node to another, an article created on the first shows the same chunk hashes on the second. After an update to a shorter text, the second node shows exactly the new chunks.
 
-# `defra.chunk.replicate.delete`: A parent delete replicates with its chunks
+# `defra.chunk.replicate.delete`: A parent delete removes its chunks on every node
 
 - **Parents:** ["defra.chunk.replicate"]
-- **Scenarios:** ["chunk::replicate_delete::a_parent_delete_replicates_with_its_chunks", "chunk::replicate_delete::a_merged_delete_removes_the_chunks_a_peer_made_itself"]
+- **Scenarios:** ["chunk::replicate_delete::a_parent_delete_replicates_with_its_chunks", "chunk::replicate_delete::a_merged_delete_removes_the_chunks_a_peer_made_itself", "chunk::replicate_delete::a_peer_that_gets_the_parents_delete_first_ends_with_none"]
 
-After an article and its chunks reach the second node, deleting the article on the first leaves the second with no `Article` and an empty `Article__body_chunk`. When two unconnected nodes add the same article and the first deletes it, the second, once connected, syncs the article and is left with no chunk documents, though no chunk delete reached it. A peer drops a chunk create that arrives after its article's delete, so no chunk outlives its article there.
+The parent's delete is the only delete a node ships and merges for a deleted parent's chunks; no chunk delete block is written or sent. A chunk is alive only while its parent is alive. In the same transaction that applies a parent delete, whether it is a local delete or the merge of a peer's parent delete, the node marks that parent's chunk documents deleted, so they leave every read, and removes their secondary, full-text and vector index entries and their owed embeddings. Their values stay in the store, as those of any deleted document do. It writes no chunk blocks for this. After an article and its chunks reach the second node, deleting the article on the first leaves the second with no `Article` and an empty `Article__body_chunk`. When two unconnected nodes add the same article and the first deletes it, the second, once connected, syncs the article and is left with no chunk documents, though no chunk delete reached it. A peer that already had the chunks and one that gets the parent's delete before any chunk block end with none.
 
-# `defra.chunk.replicate.saturated`: A parent delete reaches a peer whose pending map is full
+# `defra.chunk.replicate.delete.parent_only`: A parent delete ships only the parent's delete block
 
-- **Parents:** ["defra.chunk.replicate"]
+- **Parents:** ["defra.chunk.replicate.delete"]
+- **Scenarios:** ["chunk::replicate_delete::a_parent_delete_ships_only_the_parents_delete_block"]
+
+Deleting a parent with many chunks adds exactly one delete block, the parent's own, to the node's block store and ships only that block to its peers: the delete adds no block for any chunk document, only one delete block and the parent's new head. The block count and bytes the delete adds do not grow with the number of chunks. A backup of either node, read after the delete, holds no delete block of a chunk.
+
+# `defra.chunk.replicate.delete.late_chunk`: A late chunk block of a deleted parent stays hidden
+
+- **Parents:** ["defra.chunk.replicate.delete"]
+- **Scope:** "a crate test, not testo: `crates/database/db/tests/merge/chunk_delete.rs` `a_late_chunk_of_a_deleted_parent_is_never_stored` hands the peer the chunk after the delete, an order no testo client can force"
+
+A chunk block that arrives after its parent's delete has merged is stored as a block but never materialized as a chunk document and never shown: a query for the chunk collection returns no document for it, and the parent stays absent. A peer that gets the parent's delete first and a chunk's create afterwards ends with the same state as one that got the chunks first and then the delete: no `Article` and an empty `Article__body_chunk`.
+
+# `defra.chunk.replicate.delete.saturated`: A parent's delete reaches a peer whose pending-DAG map is full
+
+- **Parents:** ["defra.chunk.replicate.delete"]
 - **Scenarios:** ["chunk::replicate_saturated::a_parent_delete_reaches_a_peer_whose_pending_map_is_full"]
 
-The second node admits what it is sent with a pending-DAG map of 4 entries, one per sending peer. After an article with eight chunks reaches it, the article is deleted on the first node. A chunk's delete that arrives before its parent's waits for it and holds the sender's one entry while it waits, so the parent's delete and the other chunks' deletes wait on their durable records. Each waiting chunk gives the entry up after its retries, and the next record takes it at once: within 150 seconds of the delete the second node shows no `Article` and an empty `Article__body_chunk`.
+Needing no chunk delete block, the delete reaches a peer whose pending-DAG map holds 4 entries after an article of 8 chunks: no `Article` and an empty `Article__body_chunk`.
 
 # `defra.chunk.replicate.parent_only`: A replicator of the parent ships its chunks
 

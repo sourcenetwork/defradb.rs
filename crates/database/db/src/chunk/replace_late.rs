@@ -239,7 +239,7 @@ impl DbMergeHandler {
         {
             ParentState::Deleted => {
                 return Err(MergeError::DroppedChunk(
-                    "late old-generation chunk's parent is deleted".into(),
+                    MergeOutcome::CHUNK_PARENT_IS_DELETED.into(),
                 ));
             }
             ParentState::UnknownCollection | ParentState::NotArrived => {

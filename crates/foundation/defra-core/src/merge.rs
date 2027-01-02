@@ -138,6 +138,8 @@ impl MergeOutcome {
     /// already holds every document head it links.
     pub const NO_LINKED_COMPOSITES_NEEDED_MERGING: &'static str =
         "no linked composites needed merging";
+    /// Nothing of this chunk is left to store, so a restore goes on past it.
+    pub const CHUNK_PARENT_IS_DELETED: &'static str = "the chunk's parent is deleted";
     /// Rejection reason, and the text a pusher is answered with: a node in
     /// Vera mode takes only signed documents into a collection under a
     /// policy, because an unsigned document names nobody whose registration

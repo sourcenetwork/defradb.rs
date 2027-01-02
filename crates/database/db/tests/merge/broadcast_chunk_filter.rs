@@ -223,7 +223,7 @@ fn an_update_pushes_the_new_and_deleted_chunks_of_a_matching_parent() {
 }
 
 #[test]
-fn a_delete_pushes_the_chunk_deletes_of_a_matching_parent_only() {
+fn a_delete_pushes_the_parent_alone_and_no_chunk_delete() {
     workers::block_on(async {
         let mut node = node().await;
         let (public, secret) = (
@@ -263,7 +263,9 @@ fn a_delete_pushes_the_chunk_deletes_of_a_matching_parent_only() {
         .await
         .unwrap();
 
-        let expected = with_parent(&public, node.chunks_of(&public).await);
+        // The parent's delete writes no chunk delete block, so it pushes the
+        // parent's DocID alone, whether or not the replicator matches it.
+        let expected = with_parent(&public, RapidHashSet::default());
         assert_eq!(node.take_pushed(), expected);
     })
     .unwrap()

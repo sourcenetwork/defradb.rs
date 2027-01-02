@@ -1,5 +1,5 @@
 //! A parent delete reaches a peer whose pending-DAG map is full
-//! (`defra.chunk.replicate.saturated`, #2307). Whether a push is shed on the
+//! (`defra.chunk.replicate.delete.saturated`). Whether a push is shed on the
 //! way depends on the order the deletes merge in, so only the outcome is
 //! asserted; a parent delete queued behind its waiting chunks is #3665.
 
@@ -25,7 +25,7 @@ fn within(seconds: u64, mut action: Actions) -> Actions {
 }
 
 #[test]
-#[mantra_macros::req_test("defra.chunk.replicate.saturated")]
+#[mantra_macros::req_test("defra.chunk.replicate.delete.saturated")]
 fn a_parent_delete_reaches_a_peer_whose_pending_map_is_full() {
     const CHUNK_COUNT: usize = 8;
     let mut actions = replicated_pair_into(
