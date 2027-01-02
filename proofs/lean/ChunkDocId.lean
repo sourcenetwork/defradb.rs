@@ -20,6 +20,12 @@ The story, in plain words.
   the writer did; or a crafted block with a mismatched link name / delta field name
   squats another chunk's ID.
 
+* Scope: this model covers the chunked fields that keep storing their text, so a chunk
+  is a stored document — an LWW register field under either store. A Text CRDT field's
+  chunks are named by `ChunkOnlyText.lean` instead: the parent's DocID and the item ID of
+  the chunk's first character, with no collection, generation, source CID or hash in the
+  name.
+
 The hash (SHA-256) is the assumed collision-free boundary, as in `Cid/Determinism.lean`:
 equal input bytes give equal IDs, different input bytes give different IDs. So the
 model's identity is the length-framed byte sequence fed into the hash.
