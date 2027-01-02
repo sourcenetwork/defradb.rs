@@ -143,6 +143,31 @@ fn a_call_traps_once_its_ticks_are_spent() {
 }
 
 #[test]
+fn a_finite_call_reports_fuel_exhaustion_once() {
+    for budget in [10_000, 0] {
+        let sandbox = WasmSandboxConfig {
+            fuel_budget: Some(budget),
+            epoch_deadline_ticks: None,
+            epoch_tick_period: None,
+            ..WasmSandboxConfig::restrictive()
+        };
+        let engine = LensEngine::new(Some(sandbox), &ThreadTicks).unwrap();
+        let mut call = engine.call(
+            pipeline(&engine, IDENTITY_PASSTHROUGH_WASM),
+            one_doc(),
+            false,
+            None,
+        );
+        let outcome = block_on(call.next()).expect("the call produces a row or an error");
+        if budget == 0 {
+            assert!(matches!(outcome, Err(Error::FuelLimit)), "{outcome:?}");
+        } else {
+            assert_eq!(outcome.unwrap(), json!({ "name": "Ada" }));
+        }
+        assert!(block_on(call.next()).is_none());
+    }
+}
+#[test]
 fn a_document_taken_in_refills_the_fuel() {
     let mut sandbox = WasmSandboxConfig::restrictive();
     // Enough for a few documents, far too little for the whole stream at once.
