@@ -758,6 +758,13 @@ impl Restore {
             .put_many(&blocks)
             .await
             .map_err(BackupError::from)?;
+        state::restore_function_lenses(
+            &self.database,
+            self.blockstore.as_ref(),
+            &self.caller,
+            &definitions,
+        )
+        .await?;
         for (cid, bytes) in &definitions {
             if state::is_collection_definition(bytes) {
                 merge(&self.handler, cid, bytes, BlockMetadata::schema_restore()).await?;

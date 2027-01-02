@@ -11,8 +11,9 @@ mod sync;
 use integration_test::actions::shared::{IndexField, IndexSpec, Lens, LensModule};
 use integration_test::actions::{
     Actions, AddCollection, AddDACActorRelationship, AddDACPolicy, AddDoc, AddLens, AddView,
-    ConnectPeers, GetCollections, NewEncryptedIndex, NewIndex, NewNode, RefreshViews, Request,
-    SetActiveCollectionVersion, SyncCollectionVersions, SyncDocs, TxnBegin, TxnCommit, UpdateDoc,
+    ConnectPeers, ExportBackup, GetCollections, ImportBackup, NewEncryptedIndex, NewIndex, NewNode,
+    RefreshViews, Request, SetActiveCollectionVersion, SyncCollectionVersions, SyncDocs, TxnBegin,
+    TxnCommit, UpdateDoc,
 };
 use integration_test::scenario::{captures, Common, Text};
 use integration_test::test_case::TestCase;
@@ -536,15 +537,18 @@ fn a_materialized_view_caches_function_fields() {
             copy_lens("lens", "displayName", "name"),
             users(r#"name: String displayName: String @function(transform: "{lens}")"#),
             AddView {
-                query: "Users { name displayName }".into(),
-                sdl: "type UserView @materialized(if: true) { name: String displayName: String }"
-                    .into(),
+                query: "Users { displayName }".into(),
+                sdl: "type UserView @storage(mode: Materialized) { displayName: String }".into(),
                 ..Default::default()
             }
             .into(),
             AddDoc {
                 collection: "Users".into(),
                 doc_map: Some(json!({ "name": "Ada" })),
+                common: Common {
+                    capture: captures([("ada", "/docID")]),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
             .into(),
@@ -553,8 +557,25 @@ fn a_materialized_view_caches_function_fields() {
             }
             .into(),
             Request {
-                request: "query { UserView { name displayName } }".into(),
-                expected_data: json!({ "UserView": [{ "name": "Ada", "displayName": "Ada" }] }),
+                request: "query { UserView { displayName } }".into(),
+                expected_data: json!({ "UserView": [{ "displayName": "Ada" }] }),
+                ..Default::default()
+            }
+            .into(),
+            UpdateDoc {
+                collection: "Users".into(),
+                doc_id: Text::reference("ada"),
+                doc_map: json!({ "name": "Grace" }),
+                ..Default::default()
+            }
+            .into(),
+            RefreshViews {
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { UserView { displayName } }".into(),
+                expected_data: json!({ "UserView": [{ "displayName": "Grace" }] }),
                 ..Default::default()
             }
             .into(),
@@ -1930,14 +1951,14 @@ fn a_view_computes_the_function_fields_its_query_references() {
             .into(),
             AddView {
                 query: "Users { name displayName }".into(),
-                sdl: "type UserView @materialized(if: false) { name: String displayName: String }"
+                sdl: "type UserView @storage(mode: OnDemand) { name: String displayName: String }"
                     .into(),
                 ..Default::default()
             }
             .into(),
             AddView {
                 query: "Users { name displayName }".into(),
-                sdl: "type CachedView @materialized(if: true) { name: String displayName: String }"
+                sdl: "type CachedView @storage(mode: Materialized) { name: String displayName: String }"
                     .into(),
                 ..Default::default()
             }
@@ -1945,7 +1966,7 @@ fn a_view_computes_the_function_fields_its_query_references() {
             AddView {
                 query: r#"Users(filter: {name: {_eq: "score"}}) { name displayName }"#.into(),
                 sdl:
-                    "type LiteralView @materialized(if: false) { name: String displayName: String }"
+                    "type LiteralView @storage(mode: OnDemand) { name: String displayName: String }"
                         .into(),
                 ..Default::default()
             }
@@ -2641,6 +2662,87 @@ resources:
             }
             .into(),
         ])
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.function.compute")]
+fn a_restored_function_field_runs_on_an_empty_node() {
+    let on = |node: &str| Common {
+        node: Some(node.into()),
+        ..Default::default()
+    };
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess]),
+        actions: vec![
+            NewNode {
+                development: Some(true),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            NewNode {
+                development: Some(true),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+            AddLens {
+                lens: Lens {
+                    lenses: Some(vec![LensModule {
+                        arguments: json!({ "dst": "displayName", "src": "name" }),
+                        path: "bin/lenses/copy.wasm".into(),
+                    }]),
+                },
+                common: Common {
+                    capture: captures([("copy", "/lensID")]),
+                    ..on("db0")
+                },
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: Text::concat([
+                    Text::Plain(
+                        "type Users { name: String displayName: String @function(transform: \""
+                            .into(),
+                    ),
+                    Text::reference("copy"),
+                    Text::Plain("\") }".into()),
+                ]),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                collection: "Users".into(),
+                doc_map: Some(json!({"name": "Ada"})),
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            ExportBackup {
+                common: on("db0"),
+                ..Default::default()
+            }
+            .into(),
+            ImportBackup {
+                common: on("db1"),
+                expected_data: json!({}),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { displayName } }".into(),
+                expected_data: json!({"Users": [{"displayName": "Ada"}]}),
+                common: on("db1"),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
     }
     .execute();
 }

@@ -917,6 +917,75 @@ where
     Ok(serde_ipld_dagcbor::from_slice(&bytes).map_err(|error| corrupt(error.to_string()))?)
 }
 
+/// Function fields link their modules through the definition DAG. Unlike a
+/// migration they have no source/destination pair in a lens state record.
+pub(super) async fn restore_function_lenses(
+    database: &Arc<DB>,
+    blocks: &dyn Blockstore,
+    caller: &RequestContext,
+    definitions: &[(Cid, Vec<u8>)],
+) -> crate::Result<()> {
+    // A standalone field block in the archive does not authorize loading a module.
+    let mut fields = std::collections::BTreeMap::new();
+    let mut referenced = RapidHashSet::default();
+    for (id, bytes) in definitions {
+        let Ok(block) = Block::from_dag_cbor(bytes) else {
+            continue;
+        };
+        match &block.delta {
+            CrdtDelta::FieldDefinition(_) => {
+                if let Some(cid) = block.get_link_by_name(defra_core::block::FUNCTION_LINK_NAME) {
+                    fields.insert(*id, *cid);
+                }
+            }
+            CrdtDelta::CollectionDefinition(_) => {
+                referenced.extend(block.links.into_iter().flatten().map(|link| link.link));
+            }
+            _ => {}
+        }
+    }
+    let transforms: std::collections::BTreeSet<_> = fields
+        .into_iter()
+        .filter_map(|(id, cid)| referenced.contains(&id).then_some(cid))
+        .collect();
+    for cid in transforms {
+        let root: defra_core::LensConfigBlock = decode(blocks, &cid).await?;
+        let mut lenses = Vec::new();
+        for link in root.modules {
+            let saved: defra_core::LensModuleBlock = decode(blocks, &link).await?;
+            let mut module = lens::LensModule::from_bytes(wasm(blocks, &saved.lens).await?);
+            module.inverse = saved.inverse;
+            if !saved.arguments.is_empty() {
+                module.arguments = Some(serde_json::Value::Object(
+                    saved
+                        .arguments
+                        .into_iter()
+                        .map(|item| (item.key, defra_core::decode_lens_argument(&item.value)))
+                        .collect(),
+                ));
+            }
+            lenses.push(module);
+        }
+        let config = lens::LensConfig {
+            source_collection_version_id: String::new(),
+            destination_collection_version_id: String::new(),
+            lenses,
+        };
+        let id = lens::TransformId::new(cid.to_string());
+        let txn = database.new_txn(false).await?;
+        crate::backup::allowed_in(caller, database, &txn).await?;
+        crate::definition::migration::committed_lenses::write_lens_config(
+            &txn.systemstore()?,
+            &id,
+            &config,
+        )
+        .await?;
+        txn.commit().await?;
+        database.register_committed_lens_checked(id, config).await?;
+    }
+    Ok(())
+}
+
 /// Sets each lens migration a record names whose destination version has no
 /// transform yet, its modules read from the lens blocks the backup stored.
 pub(super) async fn set_lenses(

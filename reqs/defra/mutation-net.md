@@ -503,7 +503,7 @@ An upsert on a `@crdt(type: text)` field that finds no document adds it with the
 - **Parents:** ["go.net.sync.collection_version_view"]
 - **Scenarios:** ["net::sync::collection_version::view_over_synced_lens::a_view_names_a_lens_p2p_sync_fetched_before_and_after_a_restart"]
 
-When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
+If a view lens cannot be fetched, the receiving node skips that version, attempts the remaining versions, logs each failed version and returns the first error. When `SyncCollectionVersions` fetches a view version whose query source names a lens, the receiving node commits that lens's config as if it had added the lens itself, then registers it. A view on the receiving node can then name the lens with `AddView(transform_cid)`, before and after the node restarts; it never fails with `lens CID not found`.
 
 # `defra.net.sync.function_is_kept`: A function transform syncs with its collection version
 

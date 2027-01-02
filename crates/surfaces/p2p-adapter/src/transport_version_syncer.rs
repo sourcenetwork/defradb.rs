@@ -327,6 +327,7 @@ impl DbTransportVersionSyncer {
                 .sync_definition(&network, version_cid, &connected_peers)
                 .await
             {
+                tracing::warn!(cid = %version_cid, error = %error, "collection version sync failed");
                 lens_failure.get_or_insert(error);
             }
         }

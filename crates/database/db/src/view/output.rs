@@ -75,7 +75,27 @@ impl crate::database::DB {
         }
         let outputs =
             views::run_view_query_by_source(fetcher, view, collections, registered, lenses).await?;
-        let fields = views::single::read_fields(&source.query)?;
+        let mut fields = views::single::read_fields(&source.query)?;
+        if let Some(schema) = held
+            .iter()
+            .find(|c| Some(c.name.as_str()) == source.query.get("Name").and_then(|v| v.as_str()))
+        {
+            // A function can read the entire source document and has no heads of its own.
+            if fields.iter().any(|name| {
+                schema
+                    .field_by_name(name)
+                    .is_some_and(|f| f.function.is_some())
+            }) {
+                fields = schema
+                    .fields
+                    .iter()
+                    .filter(|f| f.function.is_none() && !f.name.starts_with('_'))
+                    .map(|f| f.name.clone())
+                    .collect();
+                fields.sort_unstable();
+                fields.dedup();
+            }
+        }
         let heads = StoreHeads {
             systemstore: txn.systemstore()?,
             headstore: txn.headstore()?,
