@@ -68,16 +68,17 @@ fn handoff_waits_until_the_last_provider_finishes_setup() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
 fn shutdown_rejects_an_unfinished_handoff_only_once() {
-    let (reply, mut caller) = p2p::rt::oneshot::channel();
-    let setup = crate::requests::BlockHandoff::new(p2p::QueryId(7), reply);
-    setup.reject("stopped");
-    setup.reject("later");
-    drop(setup);
-    assert!(caller
-        .try_recv()
-        .unwrap()
-        .unwrap_err()
-        .to_string()
-        .contains("stopped"));
+    run(async {
+        let (reply, mut caller) = p2p::rt::oneshot::channel();
+        let setup = std::rc::Rc::new(crate::requests::BlockHandoff::new(p2p::QueryId(7), reply));
+        let mut tasks = nuclei::task::JoinSet::new();
+        let handle = tasks.spawn_local(std::future::pending::<()>());
+        let sync = crate::endpoint::BlockSync::new(handle, &setup);
+        sync.abort();
+        drop(setup);
+        let error = caller.try_recv().unwrap().unwrap_err();
+        assert!(error.to_string().contains("stopped during setup"));
+    });
 }

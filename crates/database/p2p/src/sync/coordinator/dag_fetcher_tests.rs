@@ -1333,6 +1333,64 @@ async fn the_completion_watchdog_starts_at_handoff() {
     }
 }
 
+#[nuclei::test(start_paused = true)]
+async fn slow_setup_failure_spends_the_stall_budget() {
+    for rooted in [true, false] {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let blockstore = Arc::new(DefraBlockstore::new(store, true));
+        let (root, data, child, _bytes) = single_child_dag();
+        blockstore.put(&root, &data).await.unwrap();
+        let mut transport = TestTransport::new(blockstore.clone(), RapidHashMap::new());
+        transport.handoff_delay = Duration::from_secs(4);
+        let completion = crate::sync::manager::BlockSyncCompletionTracker::default();
+        transport.set_failure_answer(completion.clone(), FetchFailureCause::Error, Duration::ZERO);
+        let transport = DynTransport::from_transport(transport);
+        let peer = PeerId::new("slow-provider".into());
+        let mut context = DagFetchContext::new(
+            "doc".into(),
+            "collection".into(),
+            "creator".into(),
+            peer.clone(),
+        )
+        .with_block_sync_completions(completion);
+        let start = Instant::now();
+        let window = FetchWindow {
+            depth: ClosureDepth::initial(),
+            quantum_ends: None,
+            failures: None,
+        };
+        let outcome = if rooted {
+            poll_fetch_rooted_provider(
+                &root,
+                &[child],
+                &transport,
+                blockstore.as_ref(),
+                &peer,
+                &mut context,
+                window,
+            )
+            .await
+        } else {
+            poll_fetch_blocks(
+                &root,
+                &[child],
+                &transport,
+                blockstore.as_ref(),
+                &peer,
+                &mut context,
+                window,
+            )
+            .await
+        };
+        assert_eq!(
+            outcome,
+            ProviderWindowOutcome::Failed(FetchFailureCause::Error),
+            "rooted = {rooted}"
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(4));
+    }
+}
+
 /// A provider that keeps delivering for longer than the old fixed 35 s window
 /// is still allowed the timeout the pinc endpoint was configured with.
 #[nuclei::test(start_paused = true)]

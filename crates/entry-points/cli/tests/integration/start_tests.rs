@@ -883,11 +883,13 @@ fn start_refuses_a_connection_limit_flag_pinc_cannot_run() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
 fn zero_block_sync_timeout_from_environment_uses_the_default() {
     // Parse in a child so parallel tests never see this environment override.
     if std::env::var_os("DEFRA_TEST_TIMEOUT_CHILD").is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("zero_block_sync_timeout_from_environment_uses_the_default")
+            .arg("--exact")
+            .arg(std::thread::current().name().expect("named test thread"))
             .env("DEFRA_TEST_TIMEOUT_CHILD", "1")
             .env("DEFRA_P2P_BLOCK_SYNC_TIMEOUT", "0")
             .status()

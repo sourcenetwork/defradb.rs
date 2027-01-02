@@ -1019,13 +1019,7 @@ where
                 if let Some(handle) = handle {
                     let mut syncs = self.syncs.borrow_mut();
                     syncs.retain(|_, sync| !sync.handle.is_finished());
-                    syncs.insert(
-                        query_id.0,
-                        BlockSync {
-                            handle,
-                            setup: Rc::downgrade(&handoff),
-                        },
-                    );
+                    syncs.insert(query_id.0, BlockSync::new(handle, &handoff));
                 } else {
                     handoff.reject("no room for another pinc block sync");
                 }
@@ -1192,6 +1186,31 @@ fn route_path(route: Option<(SocketAddr, SocketAddr)>) -> (&'static str, Option<
     }
 }
 
+pub(super) struct BlockSync {
+    handle: nuclei::task::AbortHandle,
+    // Tracking cancellation must not keep the last provider's reply alive.
+    setup: std::rc::Weak<super::requests::BlockHandoff>,
+}
+
+impl BlockSync {
+    pub(super) fn new(
+        handle: nuclei::task::AbortHandle,
+        setup: &Rc<super::requests::BlockHandoff>,
+    ) -> Self {
+        Self {
+            handle,
+            setup: Rc::downgrade(setup),
+        }
+    }
+
+    pub(super) fn abort(&self) {
+        if let Some(setup) = self.setup.upgrade() {
+            setup.reject("pinc block sync stopped during setup");
+        }
+        self.handle.abort();
+    }
+}
+
 #[cfg(test)]
 mod route_path_tests {
     use super::*;
@@ -1222,20 +1241,5 @@ mod route_path_tests {
             .to_socket(v6);
             assert_eq!(route_path(Some((local, link))), ("link", None));
         }
-    }
-}
-
-struct BlockSync {
-    handle: nuclei::task::AbortHandle,
-    // Tracking cancellation must not keep the last provider's reply alive.
-    setup: std::rc::Weak<super::requests::BlockHandoff>,
-}
-
-impl BlockSync {
-    fn abort(&self) {
-        if let Some(setup) = self.setup.upgrade() {
-            setup.reject("pinc block sync stopped during setup");
-        }
-        self.handle.abort();
     }
 }
