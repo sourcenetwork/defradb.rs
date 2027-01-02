@@ -69,6 +69,10 @@ impl Os for System {
         ))
     }
 
+    fn set_ordinary(&self) -> io::Result<()> {
+        Err(unsupported("macOS has no real-time policy to leave"))
+    }
+
     fn set_nice(&self, _nice: i32) -> io::Result<()> {
         Err(unsupported("macOS sets a thread's priority by QoS class"))
     }

@@ -34,6 +34,10 @@ impl Os for System {
         Err(unsupported())
     }
 
+    fn set_ordinary(&self) -> io::Result<()> {
+        Err(unsupported())
+    }
+
     fn set_nice(&self, _nice: i32) -> io::Result<()> {
         Err(unsupported())
     }

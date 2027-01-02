@@ -1032,3 +1032,33 @@ fn unnamed_submissions_attribute_panics_to_the_caller_file() {
 
     pool.shutdown_blocking().unwrap();
 }
+
+/// A thread a real-time worker starts has its policy; placed at a nice
+/// priority it must leave it, or it runs at the workers' own priority.
+/// Needs the right to set real time (root or `CAP_SYS_NICE`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_a_real_time_worker_starts_is_placed_off_real_time() {
+    use crate::os::Scheduling;
+
+    let pool = Pool::start(small(1)).unwrap();
+    let granted = pool.report().workers[0].placement.priority.granted.clone();
+    if !granted.starts_with("SCHED_RR") {
+        println!("SKIPPED: real time is not granted here (worker runs at {granted})");
+        return;
+    }
+    let placing = pool.clone();
+    let started = pool
+        .submit_and_wait(Target::Worker(0), move || async move {
+            std::thread::spawn(move || {
+                let before = crate::os::system().scheduling().unwrap();
+                placing.place_current_thread(ThreadClass::Periodic);
+                (before, crate::os::system().scheduling().unwrap())
+            })
+        })
+        .unwrap();
+    let (before, after) = started.join().unwrap();
+    assert!(matches!(before, Scheduling::RealTime { .. }), "{before:?}");
+    assert_eq!(after, Scheduling::Nice(5));
+    pool.shutdown_blocking().unwrap();
+}

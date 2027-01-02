@@ -163,6 +163,13 @@ impl Os for System {
         check(unsafe { libc::sched_setscheduler(0, policy, &param) })
     }
 
+    fn set_ordinary(&self) -> io::Result<()> {
+        // SAFETY: an all-zero sched_param is the one SCHED_OTHER takes.
+        let param: libc::sched_param = unsafe { std::mem::zeroed() };
+        // SAFETY: `param` is a valid sched_param; pid 0 is the calling thread.
+        check(unsafe { libc::sched_setscheduler(0, libc::SCHED_OTHER, &param) })
+    }
+
     fn set_nice(&self, nice: i32) -> io::Result<()> {
         // SAFETY: setpriority on our own thread id.
         check(unsafe { libc::setpriority(libc::PRIO_PROCESS, tid(), nice) })

@@ -43,6 +43,8 @@ pub(crate) trait Os {
     fn set_affinity_tag(&self, tag: usize) -> io::Result<()>;
     /// A real-time policy for the calling thread.
     fn set_realtime(&self, policy: RealTimePolicy, priority: u8) -> io::Result<()>;
+    /// The calling thread off a real-time policy, onto the ordinary one.
+    fn set_ordinary(&self) -> io::Result<()>;
     /// The calling thread's nice value.
     fn set_nice(&self, nice: i32) -> io::Result<()>;
     /// The lowest nice value the process may set unprivileged (`RLIMIT_NICE`).
@@ -335,6 +337,14 @@ fn attempt(os: &dyn Os, step: Step) -> io::Result<()> {
 /// and reads back what is in effect.
 pub(crate) fn prioritize(os: &dyn Os, wanted: Priority) -> Outcome {
     let mut reasons = Vec::new();
+    // A thread a real-time one started has its policy, under which a nice
+    // value does nothing.
+    let nice = matches!(wanted, Priority::Nice(_));
+    if nice && matches!(os.scheduling(), Ok(Scheduling::RealTime { .. })) {
+        if let Err(e) = os.set_ordinary() {
+            reasons.push(format!("leaving real time: {e}"));
+        }
+    }
     for step in chain(wanted) {
         match attempt(os, step) {
             Ok(()) => break,

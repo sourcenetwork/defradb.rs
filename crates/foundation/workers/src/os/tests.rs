@@ -91,6 +91,12 @@ impl Os for Fake {
         Ok(())
     }
 
+    fn set_ordinary(&self) -> io::Result<()> {
+        self.gate("ordinary")?;
+        self.scheduling.set(Scheduling::Nice(0));
+        Ok(())
+    }
+
     fn set_nice(&self, nice: i32) -> io::Result<()> {
         if nice < 0 && self.refused.contains(&"nice-below-floor") && Some(nice) < self.floor {
             return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -161,6 +167,15 @@ fn real_time_is_granted_when_allowed() {
     let os = Fake::default();
     let outcome = prioritize(&os, RR_50);
     assert_eq!(outcome.granted, "SCHED_RR 50");
+    assert_eq!(outcome.fell_back, None);
+}
+
+#[test]
+fn a_nice_priority_takes_an_inherited_real_time_thread_off_real_time() {
+    let os = Fake::default();
+    os.set_realtime(RealTimePolicy::RoundRobin, 50).unwrap();
+    let outcome = prioritize(&os, Priority::Nice(5));
+    assert_eq!(outcome.granted, "nice 5");
     assert_eq!(outcome.fell_back, None);
 }
 
