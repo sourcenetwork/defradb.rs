@@ -230,6 +230,36 @@ type RelationField struct {
 	Uncarried *UncarriedField
 }
 
+// FieldMetadata is what a version states about a field that no definition
+// block carries: its default value, as JSON text, and its array size.
+type FieldMetadata struct {
+	// Name is the field's name.
+	Name string
+	// DefaultValue is the field's default value as JSON text, or empty.
+	DefaultValue string
+	// Size is the array-size constraint, zero when there is none.
+	Size int
+}
+
+// VectorEmbeddingDescription is one automatic embedding configuration of a
+// version.
+type VectorEmbeddingDescription struct {
+	// FieldName is the field the generated vectors are stored in.
+	FieldName string
+	// Fields are the source fields used to build the embedding input.
+	Fields []string
+	// Model is the embedding model.
+	Model string
+	// Provider is the embedding provider.
+	Provider string
+	// Template is the optional template used to build the embedding input.
+	Template string
+	// URL is the provider URL, when one is set.
+	URL string
+	// MaxTokens is the explicit input limit, when one is set.
+	MaxTokens *uint32
+}
+
 // VersionState is a collection version's state record.
 type VersionState struct {
 	CollectionID     string
@@ -251,6 +281,14 @@ type VersionState struct {
 	// appends to rather than sorts, so neither the definition blocks nor the
 	// names state it.
 	FieldOrder []string
+	// Materialized says whether a view caches its rows.
+	Materialized bool
+	// EmbeddedOnly says whether the collection is a GraphQL interface.
+	EmbeddedOnly bool
+	// FieldMetadata carries field defaults and size constraints.
+	FieldMetadata []FieldMetadata
+	// VectorEmbeddings carries automatic embedding configurations.
+	VectorEmbeddings []VectorEmbeddingDescription
 }
 
 // Encode returns the record's DAG-CBOR bytes.
@@ -293,6 +331,57 @@ func (v VersionState) Encode() ([]byte, error) {
 	// The flag is written only when set: an absent key reads as false.
 	if v.Branchable {
 		record = record.Field("branchable", Bool(true))
+	}
+	if v.Materialized {
+		record = record.Field("materialized", Bool(true))
+	}
+	if v.EmbeddedOnly {
+		record = record.Field("embeddedOnly", Bool(true))
+	}
+	if len(v.FieldMetadata) > 0 {
+		metadata := make(Array, 0, len(v.FieldMetadata))
+		for _, field := range v.FieldMetadata {
+			item := Struct{}.Field("name", Text(field.Name))
+			if field.DefaultValue != "" {
+				item = item.Field("defaultValue", Text(field.DefaultValue))
+			}
+			if field.Size != 0 {
+				item = item.Field("size", Uint(uint64(field.Size)))
+			}
+			metadata = append(metadata, item)
+		}
+		record = record.Field("fieldMetadata", metadata)
+	}
+	if len(v.VectorEmbeddings) > 0 {
+		embeddings := make(Array, 0, len(v.VectorEmbeddings))
+		for _, embedding := range v.VectorEmbeddings {
+			fields := make(Array, 0, len(embedding.Fields))
+			for _, field := range embedding.Fields {
+				fields = append(fields, Text(field))
+			}
+			item := Struct{}.
+				Field("fieldName", Text(embedding.FieldName))
+			if len(fields) > 0 {
+				item = item.Field("fields", fields)
+			}
+			if embedding.Model != "" {
+				item = item.Field("model", Text(embedding.Model))
+			}
+			if embedding.Provider != "" {
+				item = item.Field("provider", Text(embedding.Provider))
+			}
+			if embedding.Template != "" {
+				item = item.Field("template", Text(embedding.Template))
+			}
+			if embedding.URL != "" {
+				item = item.Field("url", Text(embedding.URL))
+			}
+			if embedding.MaxTokens != nil {
+				item = item.Field("maxTokens", Uint(uint64(*embedding.MaxTokens)))
+			}
+			embeddings = append(embeddings, item)
+		}
+		record = record.Field("vectorEmbeddings", embeddings)
 	}
 	// The policy is written only for a version under one: the format has a
 	// policy map or no `policy` key at all.

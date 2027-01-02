@@ -952,6 +952,9 @@ impl DeleteVersions {
                 .delete(&collection_key.bytes())
                 .await
                 .map_err(Error::from)?;
+            systemstore
+                .delete(&crate::backup::imported_definition_key(version_id))
+                .await?;
             let activated_key = crate::backup::activated_collection_key(&collection_id);
             if systemstore.get(&activated_key).await?.as_deref() == Some(version_id.as_bytes()) {
                 systemstore

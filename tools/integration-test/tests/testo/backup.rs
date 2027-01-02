@@ -11,4 +11,5 @@ mod node_access;
 mod print_dump;
 mod relations;
 mod store;
+mod version_metadata;
 mod views;

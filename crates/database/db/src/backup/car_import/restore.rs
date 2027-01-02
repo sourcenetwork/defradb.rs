@@ -768,6 +768,7 @@ impl Restore {
             .mark_batch_as_merged(&merged)
             .await
             .map_err(BackupError::from)?;
+        drop(definitions);
         let versions = std::mem::take(&mut self.versions);
         self.branchable = versions
             .iter()
@@ -779,7 +780,14 @@ impl Restore {
         let header = self
             .header
             .ok_or(BackupError::Archive(car::Error::NotABackup))?;
-        state::relate(&self.caller, &self.database, &versions).await?;
+        let transforms = state::relate(&self.caller, &self.database, &versions).await?;
+        state::register_view_transforms(
+            &self.database,
+            self.blockstore.as_ref(),
+            &self.caller,
+            &transforms,
+        )
+        .await?;
         state::hold_views(&self.caller, &self.database, &versions).await?;
         state::activate(
             &self.caller,
@@ -788,7 +796,8 @@ impl Restore {
             &self.context,
             &versions,
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// Ends the prelude and the lenses, if they have not ended: the lens

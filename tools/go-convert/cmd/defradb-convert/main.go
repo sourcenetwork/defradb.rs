@@ -59,7 +59,10 @@ Every document is carried with its whole history, byte for byte, so the restored
 node has the same document IDs and commits; deleted documents stay deleted. A
 version's lens migrations are carried, with their wasm, so reads through a
 migration still migrate. Its relation fields and collection set are carried
-too. Indexes are rebuilt by the restore, so a store two of whose documents share
+too, as are whether a view is materialized, whether a collection is a GraphQL
+interface, field defaults and size constraints, automatic embedding
+configurations, and a view query's linked lens transform. Indexes are rebuilt by
+the restore, so a store two of whose documents share
 a unique index's value is refused, naming them. Document access control is
 carried from the node's local document ACP store: every policy, and every
 relationship on a carried document or @branchable collection, its owner
@@ -71,15 +74,10 @@ Not carried, because this backup format holds none of it:
   - node access control (NAC): the operator re-grants it on the Rust node;
   - the node's keys and identity.
 
-A store holding a collection with a field default or an array size constraint,
-a GraphQL interface collection, a migration placeholder, a view whose query has
-a lens transform, a materialized view, or a collection that generates embedding
-vectors automatically is refused by name rather than converted: this backup
-format does not carry a field default or size constraint, an interface's
-embedded-only bit, a placeholder's definition, a view's transform or
-materialization, or an embedding configuration. A backup path inside the
-source node's root is refused before anything is written, and so is a document
-ACP store with no LOCK file.
+A store holding a migration placeholder is refused by name rather than
+converted, since Go mints placeholder versions it holds no definition of.
+A backup path inside the source node's root is refused before anything is
+written, and so is a document ACP store with no LOCK file.
 
 Document access control the Rust node cannot carry is refused, naming every
 broken rule and the collection and documents it is on, all of them at once: a

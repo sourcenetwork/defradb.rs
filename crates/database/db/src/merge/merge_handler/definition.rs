@@ -12,9 +12,9 @@ impl DbMergeHandler {
         cid: &Cid,
         block: &Block,
         payload: &CollectionDefinitionDeltaPayload,
-        _metadata: &BlockMetadata<'_>,
+        metadata: &BlockMetadata<'_>,
     ) -> crate::Result<MergeOutcome> {
-        self.process_collection_definition_delta_merge(cid, block, payload, _metadata)
+        self.process_collection_definition_delta_merge(cid, block, payload, metadata)
             .await
             .map_err(crate::Error::from)
     }
@@ -459,6 +459,15 @@ impl DbMergeHandler {
                 .set(&collection_key.bytes(), &data)
                 .await
                 .map_err(|e| MergeError::Storage(format!("Failed to store collection: {}", e)))?;
+
+            if metadata.is_restore {
+                systemstore
+                    .set(&crate::backup::imported_definition_key(&version_id), b"1")
+                    .await
+                    .map_err(|e| {
+                        MergeError::Storage(format!("Failed to mark restored definition: {e}"))
+                    })?;
+            }
 
             // 2. Store version index at /collection/version/{collection_id}/{version_id}
             let version_key = CollectionVersionKey::new(&collection_id, &version_id);

@@ -1,6 +1,12 @@
 //! Block backup export, import and offline checks, and the store dump: the
 //! one implementation HTTP, the CLI, FFI and the embedded node call.
 
+/// A definition first stored by an import, marked in the same transaction
+/// as the definition. A retry can finish its metadata before activation.
+pub(crate) fn imported_definition_key(version_id: &str) -> Vec<u8> {
+    format!("/backup/definition/{version_id}").into_bytes()
+}
+
 /// The key marking a collection an import activated, by its collection ID:
 /// its value is the version ID it activated. A served version of such a
 /// collection may reconcile relation metadata a later chain file or a
