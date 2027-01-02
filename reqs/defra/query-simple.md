@@ -175,6 +175,13 @@ A field condition given as `null` (`filter: {Name: null}`, also inside `_or: [{N
 
 `Users(docID: "bae-...")` or `docID: [...]` returns only the listed documents that exist, once each even when an ID is repeated; an unknown DocID returns an empty list without error, and `docID: []` returns an empty list.
 
+# `defra.query.simple.doc_id.visibility`: Document IDs restrict both live and deleted rows
+
+- **Parents:** ["go.query.simple.doc-id"]
+- **Scenarios:** ["query::simple::doc_id_visibility::empty_ids_select_nothing", "query::simple::doc_id_visibility::singletons_respect_deletion", "query::simple::doc_id_visibility::omitted_and_null_ids_leave_visibility_unrestricted"]
+
+On a collection with one live and one deleted document, `docID: []` and a `docID` variable set to `[]` return no rows with either value of `showDeleted`. A singleton list returns only the named document if visible. Omitting `docID` or writing `docID: null` returns all visible documents. The live document has `_deleted: false`; only `showDeleted: true` includes the deleted document, with `_deleted: true`. These results hold both inside and outside an explicit transaction.
+
 # `go.query.simple.doc-id.filter`: `_docID` in `filter`
 
 - **Parents:** ["go.query.simple.doc-id"]

@@ -484,11 +484,9 @@ impl ScanNode {
         self.page_is_short(route.k)
     }
 
+    /// Restrict the scan to the supplied IDs. An empty list matches nothing.
     pub fn with_doc_ids(mut self, doc_ids: Vec<String>) -> Self {
-        // Only set if non-empty; empty means scan entire collection
-        if !doc_ids.is_empty() {
-            self.doc_ids = Some(doc_ids);
-        }
+        self.doc_ids = Some(doc_ids);
         self
     }
 
@@ -616,7 +614,10 @@ impl PlanNode for ScanNode {
         self.vector_k = 0;
         self.emitted = 0;
 
-        if !self.docs_provided {
+        if matches!(self.doc_ids.as_deref(), Some([])) {
+            // Start exhausted without opening a stream or walking preloaded rows.
+            self.position = self.docs.len();
+        } else if !self.docs_provided {
             if self.vector_route.is_some()
                 && !self.drain_disables_route()
                 && self.open_vector_stream().await?
@@ -1317,6 +1318,21 @@ mod stream_tests {
             assert_eq!(pulled.load(Ordering::SeqCst), ROWS_PER_SLICE as usize - 1);
             assert!(!next.await.unwrap());
             assert_eq!(pulled.load(Ordering::SeqCst), rows);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn empty_ids_skip_preloaded_rows() {
+        workers::block_on(async {
+            let mut node = ScanNode::new(collection_fixture(), mapping_fixture())
+                .with_docs(plan_docs_fixture(2))
+                .with_doc_ids(Vec::new())
+                .with_show_deleted(true);
+
+            node.init().await.unwrap();
+            assert!(!node.next().await.unwrap());
+            assert_eq!(node.exec_info().docs_fetched, 0);
         })
         .unwrap()
     }
