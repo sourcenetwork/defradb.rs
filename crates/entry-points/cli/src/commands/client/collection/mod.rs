@@ -100,11 +100,11 @@ pub struct CollectionDescribeArgs {}
 /// Arguments for collection patch command
 #[derive(Args, Debug)]
 pub struct CollectionPatchArgs {
-    /// The patch data (JSON)
+    /// The patch data (JSON; use - for stdin, at most once across PATCH and MIGRATION)
     #[arg(value_name = "PATCH")]
     pub patch: Option<String>,
 
-    /// The migration configuration
+    /// The migration configuration (JSON; use - for stdin instead of PATCH reading it)
     #[arg(value_name = "MIGRATION")]
     pub migration: Option<String>,
 

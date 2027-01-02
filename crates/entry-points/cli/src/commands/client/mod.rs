@@ -87,6 +87,14 @@ pub fn get_data_from_args(data: &Option<String>, file: &Option<PathBuf>) -> Resu
     ))
 }
 
+/// Only definition JSON positionals accept stdin; a dash in a file option is a path.
+fn definition_input(data: &Option<String>, file: &Option<PathBuf>) -> Result<String> {
+    if data.as_deref() == Some("-") {
+        return Ok(std::io::read_to_string(std::io::stdin().lock())?);
+    }
+    get_data_from_args(data, file)
+}
+
 /// Interact with a DefraDB node
 #[derive(Args, Debug)]
 pub struct ClientArgs {

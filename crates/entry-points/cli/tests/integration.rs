@@ -12,6 +12,8 @@ mod config_sections_tests;
 mod config_tests;
 #[path = "integration/config_types_tests.rs"]
 mod config_types_tests;
+#[path = "integration/definition_input.rs"]
+mod definition_input;
 #[path = "integration/doc_acp_server.rs"]
 mod doc_acp_server;
 #[path = "integration/document_get_blob.rs"]

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand};
 
 use super::document::write_client;
-use super::{get_data_from_args, ClientContext};
+use super::{definition_input, ClientContext};
 use crate::error::{Error, Result};
 
 /// Interact with Lens schema migrations
@@ -30,7 +30,7 @@ pub enum LensCommand {
 /// Arguments for lens add command
 #[derive(Args, Debug)]
 pub struct LensAddArgs {
-    /// The lens configuration (JSON format)
+    /// The lens configuration (JSON; use - for stdin)
     #[arg(value_name = "CONFIG")]
     pub config: Option<String>,
 
@@ -54,7 +54,7 @@ pub struct LensSetArgs {
     #[arg(value_name = "DST")]
     pub dst: Option<String>,
 
-    /// The lens configuration (JSON format)
+    /// The lens configuration (JSON; use - for stdin)
     #[arg(value_name = "CONFIG")]
     pub config: Option<String>,
 
@@ -77,7 +77,7 @@ impl LensArgs {
 impl LensAddArgs {
     pub async fn execute(&self, ctx: &ClientContext) -> Result<()> {
         let lens: serde_json::Value =
-            serde_json::from_str(&get_data_from_args(&self.config, &self.file)?)?;
+            serde_json::from_str(&definition_input(&self.config, &self.file)?)?;
         let (client, txn) = write_client(ctx)?;
         let lens_id = client.add_lens(txn.as_deref(), &lens).await?;
         print_lens_id(&lens_id)
@@ -102,7 +102,7 @@ impl LensSetArgs {
             Error::MissingInput("destination collection version ID (DST) is required".into())
         })?;
         let lens: serde_json::Value =
-            serde_json::from_str(&get_data_from_args(&self.config, &self.file)?)?;
+            serde_json::from_str(&definition_input(&self.config, &self.file)?)?;
         let config = serde_json::json!({
             "SourceCollectionVersionID": src,
             "DestinationCollectionVersionID": dst,
