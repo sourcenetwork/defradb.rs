@@ -513,6 +513,14 @@ Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a le
 
 Two peers holding `"hello world"` in a `@crdt(type: text)` field edit it apart, one to `"hello brave world"` and one to `"hello world!"`. Once they replicate to each other, both read `"hello brave world!"`.
 
+# `defra.crdt.text_input`: A Text set requires text or null
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["field_contract::text_rejects_non_string_sets_before_they_can_clear_text", "field_contract::text_sets_distinguish_strings_from_a_null_clear"]
+- **Scope:** "Native CRDT tests, not Testo: a client cannot bypass the document's field check to construct or apply a raw Text operation"
+
+A non-null, non-string Text set fails before it can change the local value or produce edits that clear the text. This includes named and ordinary sets, direct application, encoding a first write and computing edits. The error matches document validation, for example `incompatible CRDT type Text for value type Int` or `incompatible CRDT type Text for value type Bool`. An empty string remains distinct from an explicit null clear. A missing optional first value still makes no block.
+
 # `defra.crdt.text_replay_bounds`: Text replay uses only representable character counts
 
 - **Parents:** ["defra"]

@@ -1,6 +1,6 @@
 use defra_core::block::{CrdtDelta, TextDeltaPayload};
 use defra_core::{TextEdits, TextOp};
-use document::{FieldOp, NormalValue};
+use document::{FieldOp, FieldValue, NormalValue};
 use rapidhash::RapidHashSet;
 use schema::{CType, FieldDescription};
 
@@ -33,8 +33,12 @@ impl TextField {
     }
 }
 
-fn text_of(value: Option<&NormalValue>) -> &str {
-    value.and_then(NormalValue::as_str).unwrap_or_default()
+fn text_of(value: Option<&NormalValue>) -> crate::Result<&str> {
+    let Some(value) = value else {
+        return Ok("");
+    };
+    FieldValue::validate_compatibility(CType::Text, value)?;
+    Ok(value.as_str().unwrap_or_default())
 }
 
 /// A block's data: `ops`, and the length of `text`, the text they leave.
@@ -90,7 +94,7 @@ fn text_blocks(history: &[CausalBlock]) -> crate::Result<Vec<TextBlock>> {
         .map(|block| {
             let ops = match &block.op {
                 FieldOp::Edit(ops) => ops.clone(),
-                FieldOp::Set(value) => TextOp::replace_all(text_of(Some(value))),
+                FieldOp::Set(value) => TextOp::replace_all(text_of(Some(value))?),
                 op => {
                     return Err(FieldCrdtError::UnsupportedOp {
                         crdt: CType::Text,
@@ -126,12 +130,16 @@ impl FieldCrdt for TextField {
     /// A write of a whole text is a set, expressed as edits against the
     /// stored text once the write reads it ([`CausalCrdt::diff`]).
     fn op(&self, input: NormalValue, _creating: bool) -> crate::Result<FieldOp> {
-        Ok(FieldOp::Set(input))
+        self.named_op(FieldOp::Set(input))
     }
 
     fn named_op(&self, op: FieldOp) -> crate::Result<FieldOp> {
         match op {
-            op @ (FieldOp::Set(_) | FieldOp::Edit(_)) => Ok(op),
+            FieldOp::Set(value) => {
+                FieldValue::validate_compatibility(CType::Text, &value)?;
+                Ok(FieldOp::Set(value))
+            }
+            FieldOp::Edit(_) => Ok(op),
             op => Err(FieldCrdtError::UnsupportedOp {
                 crdt: CType::Text,
                 op: op.name(),
@@ -146,9 +154,12 @@ impl FieldCrdt for TextField {
         op: &FieldOp,
     ) -> crate::Result<NormalValue> {
         match op {
-            FieldOp::Set(value) => Ok(value.clone()),
+            FieldOp::Set(value) => {
+                FieldValue::validate_compatibility(CType::Text, value)?;
+                Ok(value.clone())
+            }
             FieldOp::Edit(ops) => Ok(NormalValue::String(TextOp::apply_all(
-                text_of(current),
+                text_of(current)?,
                 ops,
             ))),
             op => Err(FieldCrdtError::UnsupportedOp {
@@ -180,9 +191,9 @@ impl FieldCrdt for TextField {
         match op {
             Some(FieldOp::Set(NormalValue::Null)) => Ok(Some(NIL.to_vec())),
             Some(FieldOp::Edit(_)) if value.is_nil() => Ok(Some(NIL.to_vec())),
-            Some(FieldOp::Edit(ops)) => encode_edits(ops.clone(), text_of(Some(value))).map(Some),
+            Some(FieldOp::Edit(ops)) => encode_edits(ops.clone(), text_of(Some(value))?).map(Some),
             Some(FieldOp::Set(value)) => {
-                let text = text_of(Some(value));
+                let text = text_of(Some(value))?;
                 encode_edits(TextOp::replace_all(text), text).map(Some)
             }
             Some(op) => Err(FieldCrdtError::UnsupportedOp {
@@ -196,7 +207,7 @@ impl FieldCrdt for TextField {
 
     /// The block data of a first write of `data`: an insert of the whole text.
     fn encode(&self, data: &NormalValue) -> crate::Result<Vec<u8>> {
-        let text = text_of(Some(data));
+        let text = text_of(Some(data))?;
         encode_edits(TextOp::diff("", text), text)
     }
 
@@ -259,8 +270,8 @@ impl FieldCrdt for TextField {
 impl CausalCrdt for TextField {
     fn diff(&self, current: Option<&NormalValue>, value: &NormalValue) -> crate::Result<FieldOp> {
         Ok(FieldOp::Edit(TextOp::diff(
-            text_of(current),
-            text_of(Some(value)),
+            text_of(current)?,
+            text_of(Some(value))?,
         )))
     }
 
@@ -295,7 +306,7 @@ impl CausalCrdt for TextField {
         let Ok(base) = usize::try_from(decode_edits(field, critical)?.len) else {
             return Ok(None);
         };
-        fugue::merge_text(text_of(current), base, &text_blocks(after)?, new)
+        fugue::merge_text(text_of(current)?, base, &text_blocks(after)?, new)
             .map(|text| text.map(|text| text_value(after, text)))
             .map_err(|error| history_error(field, error))
     }
@@ -314,7 +325,7 @@ impl CausalCrdt for TextField {
                 message: format!("{recorded} characters cannot fit in a text value"),
             });
         }
-        let len = text_of(Some(value)).chars().count() as u64;
+        let len = text_of(Some(value))?.chars().count() as u64;
         if recorded == len {
             return Ok(());
         }

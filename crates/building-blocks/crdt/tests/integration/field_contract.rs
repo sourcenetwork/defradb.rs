@@ -84,6 +84,65 @@ fn strings(values: &[&str]) -> Vec<NormalValue> {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.crdt.text_input")]
+fn text_rejects_non_string_sets_before_they_can_clear_text() {
+    #[track_caller]
+    fn incompatible<T>(result: crdt::Result<T>) {
+        assert!(matches!(
+            result,
+            Err(crdt::Error::Stored(document::Error::IncompatibleCrdtType {
+                crdt_type: CType::Text,
+                ..
+            }))
+        ));
+    }
+
+    let text = crdt(CType::Text);
+    let field = field(FieldKind::string(), CType::Text);
+    let current = NormalValue::String("keep".into());
+    for value in [NormalValue::Int(5), NormalValue::Bool(false)] {
+        let set = FieldOp::Set(value.clone());
+        incompatible(text.op(value.clone(), true));
+        incompatible(text.op(value.clone(), false));
+        incompatible(text.named_op(set.clone()));
+        incompatible(text.apply(&field, Some(&current), &set));
+        incompatible(text.block_data(&current, Some(&set)));
+        incompatible(text.block_data(&value, None));
+        incompatible(text.encode(&value));
+        incompatible(text.causal().unwrap().diff(Some(&current), &value));
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.crdt.text_input")]
+fn text_sets_distinguish_strings_from_a_null_clear() {
+    let text = crdt(CType::Text);
+    let field = field(FieldKind::string(), CType::Text);
+    let current = NormalValue::String("old".into());
+    for value in [
+        NormalValue::String("new".into()),
+        NormalValue::String(String::new()),
+        NormalValue::NillableString(Some("optional".into())),
+        NormalValue::Null,
+    ] {
+        let set = text.named_op(FieldOp::Set(value.clone())).unwrap();
+        assert_eq!(text.op(value.clone(), true).unwrap(), set);
+        assert_eq!(text.op(value.clone(), false).unwrap(), set);
+        let applied = text.apply(&field, Some(&current), &set).unwrap();
+        assert_eq!(applied, value);
+        let data = text.block_data(&applied, Some(&set)).unwrap().unwrap();
+        let op = text.causal().unwrap().block_op(&field, &data).unwrap();
+        let replayed = text.apply(&field, Some(&current), &op).unwrap();
+        match value.as_str() {
+            Some(expected) => assert_eq!(replayed.as_str(), Some(expected)),
+            None => assert_eq!(replayed, NormalValue::Null),
+        }
+    }
+    let absent = NormalValue::NillableString(None);
+    assert_eq!(text.block_data(&absent, None).unwrap(), None);
+}
+
+#[test]
 fn text_meets_the_contract() {
     check_field_crdt(
         crdt(CType::Text),
@@ -1210,7 +1269,8 @@ fn a_named_op_is_taken_only_by_a_type_that_takes_it() {
             .map_err(|error| error.to_string())
     };
     assert_eq!(named(CType::LwwRegister, set()), Ok(set()));
-    assert_eq!(named(CType::Text, set()), Ok(set()));
+    let text_set = FieldOp::Set(NormalValue::String("hello".into()));
+    assert_eq!(named(CType::Text, text_set.clone()), Ok(text_set));
     assert_eq!(named(CType::Text, edit()), Ok(edit()));
     assert_eq!(named(CType::PnCounter, increment(-2)), Ok(increment(-2)));
     assert_eq!(named(CType::PCounter, increment(2)), Ok(increment(2)));
