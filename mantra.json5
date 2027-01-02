@@ -72,6 +72,10 @@
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
+            // Stores from before built-in type names were reserved, which no
+            // client can create.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/reserved_name.rs" },
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "version.rs" },
             // The compiled-query close refused while a job writes the cache's files.
             { path: "crates/database/db/tests/", source: "content", pattern: "*/compiled_queries.rs" },
             // Unit tests that prove a requirement nothing in the integration
