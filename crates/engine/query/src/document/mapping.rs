@@ -376,8 +376,8 @@ pub fn project_blob(value: &JsonValue, read: &BlobRead) -> Result<JsonValue> {
     }
 }
 
-/// The `local` answer for a value: `true` inline, a question in pieces, or what a
-/// view kept of it.
+/// The `local` answer for a value: `true` when it is whole here, a question in
+/// pieces, or what a view kept of it.
 fn held_local(
     source: &serde_json::Map<String, JsonValue>,
     read: &BlobRead,
@@ -387,7 +387,9 @@ fn held_local(
     let in_pieces = || BlobRefusal::BytesInPieces {
         field: read.label.clone(),
     };
-    if length == Some(0) || source.get("bytes").and_then(JsonValue::as_str).is_some() {
+    let whole = source.get("bytes").and_then(JsonValue::as_str).is_some()
+        && length == source.get("size").and_then(JsonValue::as_u64);
+    if whole {
         return Ok(JsonValue::Bool(true));
     }
     // A view's source may have asked for either.
@@ -1009,6 +1011,31 @@ mod tests {
             error.to_string(),
             "bytes are held in pieces and cannot be read here. Field: Recording.audio"
         );
+    }
+
+    #[test]
+    fn a_kept_slice_is_not_the_whole_value() {
+        let mut read = blob_read(None, 1_048_576);
+        read.local = true;
+        for (kept, local) in [
+            (
+                serde_json::json!({ "size": 5, "bytes": "" }),
+                JsonValue::Null,
+            ),
+            (
+                serde_json::json!({ "size": 5, "bytes": "ZWw=" }),
+                JsonValue::Null,
+            ),
+            (serde_json::json!({ "bytes": "ZWw=" }), JsonValue::Null),
+            (serde_json::json!({ "bytes": "" }), JsonValue::Null),
+            (
+                serde_json::json!({ "size": 2, "bytes": "ZWw=" }),
+                JsonValue::Bool(true),
+            ),
+        ] {
+            let projected = project_blob(&kept, &read).unwrap();
+            assert_eq!(projected["local"], local, "{kept}");
+        }
     }
 
     #[test]
