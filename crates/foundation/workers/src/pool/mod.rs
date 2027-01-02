@@ -549,7 +549,8 @@ impl Pool {
 
     /// Places the calling thread, one the pool did not start (a network
     /// thread, a periodic-job thread), as a thread of `class`: on one node's
-    /// spare CPUs, in turn, at the class's priority.
+    /// spare CPUs, in turn ([`ThreadClass::IndexMerge`]: on all the pool's
+    /// CPUs), at the class's priority.
     pub fn place_current_thread(&self, class: ThreadClass) -> ThreadPlacement {
         self.handle.shared.placer.place(class)
     }

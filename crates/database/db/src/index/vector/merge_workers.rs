@@ -15,6 +15,10 @@ const AUTO_MOST: usize = 8;
 /// The threads one DiskANN merge runs on, the node's
 /// `datastore.vector_merge_workers`. What a merge commits does not depend on
 /// it. A browser build merges on its one thread whatever it says.
+///
+/// More than one thread are threads of their own, which may run on every CPU
+/// the node's worker pool holds, the request workers' among them, at a
+/// priority below them ([`workers::ThreadClass::IndexMerge`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VectorMergeWorkers {
     /// A quarter of the node's worker pool, at least one and at most eight.

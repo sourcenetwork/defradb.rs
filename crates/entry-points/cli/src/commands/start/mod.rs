@@ -121,7 +121,8 @@ pub struct StartArgs {
     pub vector_memory_budget: Option<u64>,
 
     /// Threads one DiskANN background merge runs on; what it writes is the
-    /// same for any count (default: auto, a quarter of the workers, 1 to 8)
+    /// same for any count. More than one share the workers' CPUs at low
+    /// priority (default: auto, a quarter of the workers, 1 to 8)
     #[arg(long, value_name = "auto|COUNT", env = "DEFRA_VECTOR_MERGE_WORKERS")]
     pub vector_merge_workers: Option<db::index::vector::merge_workers::VectorMergeWorkers>,
 

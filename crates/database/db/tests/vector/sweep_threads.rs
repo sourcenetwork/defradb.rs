@@ -45,6 +45,39 @@ const PANIC_HELPERS: u8 = 4;
 /// Leaves the read waiting, as a read queued on a worker waits, until
 /// [`Gate::release`].
 const PEND: u8 = 5;
+/// Notes where each reading thread runs, the merge's own thread waiting until
+/// a helper has read.
+const PLACED: u8 = 6;
+
+/// Where the OS runs the calling thread.
+#[derive(Debug, Clone)]
+struct Where {
+    /// It is the merge's own thread.
+    owner: bool,
+    cpus: workers::topology::CpuSet,
+    /// `sched_getscheduler`'s policy and the nice value.
+    policy: i64,
+    nice: i64,
+}
+
+/// The calling thread's place, as Linux reports it.
+fn place_of_this_thread(owner: bool) -> Where {
+    let stat = std::fs::read_to_string("/proc/thread-self/stat").unwrap_or_default();
+    // The command name may hold spaces; the fields after it do not, the first
+    // of them being the third of the line.
+    let fields: Vec<&str> = stat
+        .rsplit_once(") ")
+        .map_or("", |(_, rest)| rest)
+        .split(' ')
+        .collect();
+    let field = |at: usize| fields.get(at - 3).and_then(|field| field.parse().ok());
+    Where {
+        owner,
+        cpus: workers::current_affinity().unwrap_or_default(),
+        policy: field(41).unwrap_or(-1),
+        nice: field(19).unwrap_or(-100),
+    }
+}
 
 #[derive(Default)]
 struct Gate {
@@ -57,6 +90,8 @@ struct Gate {
     /// The merge's own thread, the first of the merge to read.
     owner: regolith::sync::Mutex<Option<ThreadId>>,
     helper_struck: Event,
+    /// Where each thread that read under [`PLACED`] ran.
+    placed: regolith::sync::Mutex<std::collections::HashMap<ThreadId, Where>>,
     /// Holds the next blocking transaction before it opens.
     hold_open: AtomicBool,
     opening: Event,
@@ -105,6 +140,15 @@ impl Gate {
                 self.reached.set();
                 self.release.wait().await;
             }
+            PLACED => {
+                let this = std::thread::current().id();
+                let owner = *self.owner.lock().await.get_or_insert(this) == this;
+                let place = place_of_this_thread(owner);
+                self.placed.lock().await.insert(this, place);
+                if !owner {
+                    self.helper_struck.set();
+                }
+            }
             FAIL => return Err(storage::Error::Other("injected read failure".into())),
             FAIL_HELPERS | PANIC_HELPERS => {
                 let this = std::thread::current().id();
@@ -124,7 +168,7 @@ impl Gate {
     async fn planned_read(&self) -> Result<()> {
         let what = self.reads.load(Ordering::SeqCst);
         self.read().await?;
-        if matches!(what, FAIL_HELPERS | PANIC_HELPERS)
+        if matches!(what, FAIL_HELPERS | PANIC_HELPERS | PLACED)
             && *self.owner.lock().await == Some(std::thread::current().id())
         {
             block_until(&self.helper_struck);
@@ -652,4 +696,76 @@ fn the_sweep_s_worker_stays_free_while_its_merge_reads() {
         backlog.db.close().await.unwrap();
     })
     .unwrap()
+}
+
+/// A merge started by a worker pinned to one CPU runs neither only there nor
+/// at the worker's real-time policy: its threads may run on every CPU the pool
+/// holds, at nice 10.
+#[test]
+#[cfg(target_os = "linux")]
+#[mantra_macros::req_test("defra.node.vector_merge_workers")]
+fn merge_threads_run_on_every_cpu_of_the_pool_below_its_workers() {
+    let allowed = workers::current_affinity().unwrap();
+    if allowed.len() < 4 {
+        println!("SKIPPED: needs 4 CPUs to have two spare, has {allowed}");
+        return;
+    }
+    let pool = workers::Pool::start(storage::with_worker_io(workers::Config {
+        workers: workers::Workers::Count(2),
+        placement: workers::Placement::Spread,
+        ..workers::Config::default()
+    }))
+    .unwrap();
+    let report = pool.report();
+    println!("workers: {report}");
+    // The pool's CPUs: its workers' and those its periodic jobs take.
+    let spare = {
+        let pool = pool.clone();
+        std::thread::spawn(move || {
+            pool.place_current_thread(workers::ThreadClass::Periodic);
+            workers::current_affinity().unwrap()
+        })
+        .join()
+        .unwrap()
+    };
+    let mut held = spare;
+    for worker in &report.workers {
+        let granted = &worker.placement.pinning.granted;
+        if let Ok(cpus) = workers::topology::CpuSet::parse(granted.trim_start_matches("CPUs ")) {
+            held.union_with(&cpus);
+        }
+    }
+    workers::block_on(async {
+        let backlog = backlog(RegolithStore::in_memory().unwrap(), 4, Some(pool.clone())).await;
+        let gate = backlog.gate.clone();
+        gate.reads.store(PLACED, Ordering::SeqCst);
+        let (db, collection, index) = (
+            backlog.db.clone(),
+            backlog.collection.clone(),
+            backlog.index.clone(),
+        );
+        let merging = pool
+            .submit(workers::Target::Worker(0), move || {
+                merge(db, collection, index)
+            })
+            .await
+            .unwrap();
+        let merged = workers::timeout(DEADLINE, merging)
+            .await
+            .expect("the merge hung");
+        assert_eq!(merged.unwrap(), None);
+
+        let placed: Vec<Where> = gate.placed.lock().await.values().cloned().collect();
+        println!("pool CPUs {held}; merge threads: {placed:?}");
+        assert!(placed.iter().any(|place| place.owner));
+        assert!(placed.iter().any(|place| !place.owner), "no helper read");
+        for place in placed {
+            assert_eq!(place.cpus, held, "{place:?}");
+            // SCHED_OTHER, at the index merge class's nice value.
+            assert_eq!((place.policy, place.nice), (0, 10), "{place:?}");
+        }
+        backlog.db.close().await.unwrap();
+    })
+    .unwrap();
+    pool.shutdown_blocking().unwrap();
 }

@@ -375,8 +375,10 @@ impl NodeBuilder {
     }
 
     /// Set the threads one DiskANN background merge runs on: `auto`, the
-    /// default, or a count, where one runs it on the sweep's worker. What a
-    /// merge writes is the same for every count.
+    /// default (a quarter of the pool's workers, 1 to 8), or a count, where
+    /// one runs it on the sweep's worker and more run it on threads that share
+    /// the request workers' CPUs at low priority. What a merge writes is the
+    /// same for every count.
     pub fn with_vector_merge_workers(
         mut self,
         workers: db::index::vector::merge_workers::VectorMergeWorkers,

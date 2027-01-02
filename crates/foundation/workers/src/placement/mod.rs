@@ -9,7 +9,8 @@
 //! CPUs were asked for, which the plan flags. CPUs no worker sits on (whole
 //! spare cores first, spare siblings otherwise) are the background set the
 //! compaction and blocking threads run on, and network threads placed
-//! through the pool; a network runtime sized from the machine holds whole
+//! through the pool; a background index merge's threads may run on any of
+//! the pool's CPUs, the workers' among them, below the workers' priority; a network runtime sized from the machine holds whole
 //! cores of its own instead ([`EdgeCores`]).
 //!
 //! A pool that starts plans on the CPUs no other placed pool holds
@@ -65,14 +66,29 @@ impl Plan {
     /// (unpinned) for an unpinned pool.
     pub fn background_for(&self, index: usize) -> (usize, CpuSet) {
         if self.background.is_empty() {
-            let mut seated = CpuSet::new();
-            self.seats
-                .iter()
-                .for_each(|seat| seated.union_with(&seat.cpus));
             let node = self.seats.first().map_or(0, |seat| seat.node);
-            return (node, seated);
+            return (node, self.seated());
         }
         self.background[index % self.background.len()].clone()
+    }
+
+    /// Every CPU the plan pins a thread to, on every node: its workers' and
+    /// the background ones. Empty for an unpinned pool.
+    pub fn cpus(&self) -> CpuSet {
+        let mut cpus = self.seated();
+        self.background
+            .iter()
+            .for_each(|(_, free)| cpus.union_with(free));
+        cpus
+    }
+
+    /// The workers' CPUs.
+    fn seated(&self) -> CpuSet {
+        let mut seated = CpuSet::new();
+        self.seats
+            .iter()
+            .for_each(|seat| seated.union_with(&seat.cpus));
+        seated
     }
 }
 

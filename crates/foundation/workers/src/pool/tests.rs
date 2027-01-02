@@ -1047,18 +1047,71 @@ fn a_thread_a_real_time_worker_starts_is_placed_off_real_time() {
         println!("SKIPPED: real time is not granted here (worker runs at {granted})");
         return;
     }
-    let placing = pool.clone();
-    let started = pool
-        .submit_and_wait(Target::Worker(0), move || async move {
-            std::thread::spawn(move || {
-                let before = crate::os::system().scheduling().unwrap();
-                placing.place_current_thread(ThreadClass::Periodic);
-                (before, crate::os::system().scheduling().unwrap())
+    for (class, nice) in [(ThreadClass::Periodic, 5), (ThreadClass::IndexMerge, 10)] {
+        let placing = pool.clone();
+        let started = pool
+            .submit_and_wait(Target::Worker(0), move || async move {
+                std::thread::spawn(move || {
+                    let before = crate::os::system().scheduling().unwrap();
+                    placing.place_current_thread(class);
+                    (before, crate::os::system().scheduling().unwrap())
+                })
             })
-        })
-        .unwrap();
-    let (before, after) = started.join().unwrap();
-    assert!(matches!(before, Scheduling::RealTime { .. }), "{before:?}");
-    assert_eq!(after, Scheduling::Nice(5));
+            .unwrap();
+        let (before, after) = started.join().unwrap();
+        assert!(matches!(before, Scheduling::RealTime { .. }), "{before:?}");
+        assert_eq!(after, Scheduling::Nice(nice), "{class:?}");
+    }
+    pool.shutdown_blocking().unwrap();
+}
+
+/// A thread a pinned worker starts has the worker's one CPU. Placed for an
+/// index merge it takes all the pool's CPUs at nice 10; the other classes
+/// keep to the CPUs no worker sits on.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_index_merge_thread_takes_every_cpu_of_the_pool() {
+    use crate::os::Scheduling;
+
+    let pool = Pool::start(Config {
+        placement: Placement::Spread,
+        ..small(2)
+    })
+    .unwrap();
+    let mut workers = CpuSet::new();
+    for worker in &pool.report().workers {
+        let granted = worker.placement.pinning.granted.clone();
+        match CpuSet::parse(granted.trim_start_matches("CPUs ")) {
+            Ok(cpus) => workers.union_with(&cpus),
+            Err(_) => {
+                println!("SKIPPED: the workers are not pinned here ({granted})");
+                return;
+            }
+        }
+    }
+    let placed = |class| {
+        let placing = pool.clone();
+        let started = pool
+            .submit_and_wait(Target::Worker(0), move || async move {
+                std::thread::spawn(move || {
+                    placing.place_current_thread(class);
+                    let os = crate::os::system();
+                    (os.thread_affinity().unwrap(), os.scheduling().unwrap())
+                })
+            })
+            .unwrap();
+        started.join().unwrap()
+    };
+    let (periodic, periodic_at) = placed(ThreadClass::Periodic);
+    let (merge, merge_at) = placed(ThreadClass::IndexMerge);
+    if !periodic.intersection(&workers).is_empty() {
+        println!("SKIPPED: no CPU is spare here ({periodic} beside workers on {workers})");
+        return;
+    }
+    let mut held = workers.clone();
+    held.union_with(&periodic);
+    assert_eq!(merge, held);
+    assert_eq!(periodic_at, Scheduling::Nice(5));
+    assert_eq!(merge_at, Scheduling::Nice(10));
     pool.shutdown_blocking().unwrap();
 }

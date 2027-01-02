@@ -378,7 +378,9 @@ pub struct DatastoreConfig {
     /// The threads one DiskANN background merge runs on: `auto`, a quarter of
     /// the worker pool clamped to 1 through 8, or a count of at least 1. A
     /// count of 1 runs the merge on the sweep's worker; more run it on
-    /// threads of its own at background priority. What a merge writes is the
+    /// threads of its own, on the worker pool's CPUs (the request workers'
+    /// among them) at a priority below theirs. `auto` is a quarter of the
+    /// pool's workers, 1 to 8. What a merge writes is the
     /// same for every count; consolidating deleted vectors runs on one
     /// thread whatever the count. Default: `auto`.
     #[serde(default)]

@@ -85,11 +85,11 @@ impl MergeCrew {
         }
     }
 
-    /// Places the calling thread, one the merge started, at background
-    /// priority.
+    /// Places the calling thread, one the merge started, as an index merge's:
+    /// on any of the pool's CPUs, at background priority.
     pub(crate) fn place(&self) {
         if let Some(pool) = &self.pool {
-            pool.place_current_thread(workers::ThreadClass::Periodic);
+            pool.place_current_thread(workers::ThreadClass::IndexMerge);
         }
     }
 
