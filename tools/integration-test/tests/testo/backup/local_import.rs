@@ -691,7 +691,7 @@ fn collections(state: &State, store: &Path) -> Vec<String> {
     state.block_on(async {
         // No compiled-query cache: two read-back nodes in one test would
         // otherwise contend for its lock in the store's directory.
-        let node = Node::builder()
+        let node = integration_test::node_builder()
             .data_path(store)
             .with_compiled_queries(false)
             .build()
@@ -715,7 +715,7 @@ fn read(
     at_rest: Option<[u8; 32]>,
 ) -> Value {
     state.block_on(async {
-        let mut builder = Node::builder()
+        let mut builder = integration_test::node_builder()
             .data_path(store)
             .with_compiled_queries(false);
         if let Some(key) = at_rest {
@@ -930,7 +930,7 @@ impl Action for LocalImportDocumentAcp {
         );
         let users = |did: &::identity::Did| -> Vec<Value> {
             state.block_on(async {
-                let node = Node::builder()
+                let node = integration_test::node_builder()
                     .data_path(destination.path())
                     .with_compiled_queries(false)
                     .build()
@@ -1142,7 +1142,7 @@ impl Action for LocalImportWrongIdentity {
 fn system_keys(state: &State, store: &Path, prefix: &[u8]) -> Vec<Vec<u8>> {
     use storage::corekv::{IterOptions, Iterator as _};
     state.block_on(async {
-        let node = Node::builder()
+        let node = integration_test::node_builder()
             .data_path(store)
             .with_compiled_queries(false)
             .build()

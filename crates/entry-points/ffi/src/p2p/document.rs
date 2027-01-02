@@ -74,7 +74,9 @@ pub unsafe fn defra_p2p_document_sync(
         let collection = go_string(collection);
         let doc_ids = split_comma_separated(&go_string(doc_ids));
         ok(run(node_ptr, identity_ptr, limit, |ops| async move {
-            peer::sync_documents(&*ops, &collection, &doc_ids, limit).await
+            peer::sync_documents(&*ops, &collection, &doc_ids, limit)
+                .await
+                .map(|_| ())
         }))
     }
 }

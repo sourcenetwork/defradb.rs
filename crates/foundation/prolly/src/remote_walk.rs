@@ -426,9 +426,15 @@ where
         };
         let children = self.children(hash, held, piece.closes + 1, piece.depth);
         let count = children.len();
-        for (offset, child) in children.into_iter().enumerate() {
-            self.pending.insert(index + offset, child);
+        // Turned so the children go in at the front, the queue moves once for
+        // the node and not once for each child (`ProllyRemoteWalk`'s
+        // `turned_open`).
+        self.pending.rotate_left(index);
+        self.pending.reserve(count);
+        for child in children.into_iter().rev() {
+            self.pending.push_front(child);
         }
+        self.pending.rotate_right(index);
         Ok(count)
     }
 

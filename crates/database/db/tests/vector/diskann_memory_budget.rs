@@ -10,10 +10,19 @@ use db::index::vector::budget::{Charge, MemoryBudget};
 use db::index::vector::engine::ann::{Neighbor, VectorIndexEngine};
 use db::index::vector::engine::diskann::codec;
 use db::index::vector::engine::diskann::{
-    CodeCache, CodeCaches, Codes, Copy, DiskAnn, DiskAnnParams, PendingCache, Segment, Tag,
+    CodeCache, CodeCaches, Codes, Copy, DiskAnn, DiskAnnParams, PendingCache, Segment, Tag, Version,
 };
 use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
 use defra_core::vector::Metric;
+
+/// `generation` of the one training these caches stand for.
+fn version(generation: u64) -> Version {
+    Version {
+        epoch: 0,
+        training: None,
+        generation,
+    }
+}
 
 async fn resident(vectors: &[Vec<f32>]) -> DiskAnn<MemoryNodeStore> {
     let params = DiskAnnParams {
@@ -226,7 +235,9 @@ fn a_reload_stops_reading_codes_when_the_budget_is_full() {
         let budget = MemoryBudget::new(everything / 2);
         let cache = Arc::new(CodeCache::with_budget(budget.clone()));
         let before = index.store().code_visits();
-        let mut reload = cache.begin_reload(1).expect("the cache starts empty");
+        let mut reload = cache
+            .begin_reload(version(1))
+            .expect("the cache starts empty");
         let mut id = 0;
         index
             .store()
@@ -266,7 +277,9 @@ fn a_reload_stopped_by_the_budget_keeps_the_codes_it_took() {
     for count in 1..=600 {
         let budget = MemoryBudget::new(codes(count - 1).bound_with_one_more(8));
         let cache = CodeCache::with_budget(budget.clone());
-        let mut reload = cache.begin_reload(1).expect("the cache starts empty");
+        let mut reload = cache
+            .begin_reload(version(1))
+            .expect("the cache starts empty");
         for id in 1..=count + 1 {
             if reload
                 .insert(NodeId(id), &id.to_le_bytes(), None)
@@ -291,18 +304,23 @@ fn a_reload_stopped_by_the_budget_keeps_the_codes_it_took() {
 #[test]
 fn one_search_reloads_a_generation_at_a_time() {
     let cache = CodeCache::default();
-    let first = cache.begin_reload(1).expect("the first search reloads");
-    assert!(cache.begin_reload(1).is_none(), "a second waits it out");
+    let first = cache
+        .begin_reload(version(1))
+        .expect("the first search reloads");
+    assert!(
+        cache.begin_reload(version(1)).is_none(),
+        "a second waits it out"
+    );
 
     drop(first);
     let again = cache
-        .begin_reload(1)
+        .begin_reload(version(1))
         .expect("a dropped reload hands it back");
     again.finish();
 
-    assert!(cache.is_current(1));
+    assert!(cache.is_current(version(1)));
     assert!(
-        cache.begin_reload(1).is_none(),
+        cache.begin_reload(version(1)).is_none(),
         "current codes need no reload"
     );
 }
@@ -315,14 +333,14 @@ fn a_code_reload_clears_the_pending_copy() {
     let cache = CodeCache::with_budget(budget.clone());
     cache.pending.publish(Arc::new(Copy::loaded(
         Tag {
-            generation: 1,
+            version: version(1),
             position: 10,
         },
         segment(1, 10),
     )));
     assert!(budget.used() > 0);
 
-    let reload = cache.begin_reload(2).unwrap();
+    let reload = cache.begin_reload(version(2)).unwrap();
     assert_eq!(cache.pending.load().tag(), None);
     assert_eq!(budget.used(), 0);
     reload.finish();
@@ -344,7 +362,7 @@ fn concurrent_misses_charge_a_code_once() {
             scope.spawn(move || {
                 workers::block_on(start.wait()).unwrap();
                 for _ in 0..INSERTS {
-                    cache.insert(NodeId(1), (vec![1; 8], None));
+                    cache.insert_at(NodeId(1), (vec![1; 8], None), None);
                 }
             });
         }
@@ -352,7 +370,7 @@ fn concurrent_misses_charge_a_code_once() {
 
     let expected = MemoryBudget::new(1 << 20);
     let expected_cache = CodeCache::with_budget(expected.clone());
-    expected_cache.insert(NodeId(1), (vec![1; 8], None));
+    expected_cache.insert_at(NodeId(1), (vec![1; 8], None), None);
     assert_eq!(budget.used(), expected.used());
     assert_eq!(cache.get(NodeId(1)), Some((vec![1; 8], None)));
 }
@@ -363,18 +381,21 @@ fn concurrent_misses_charge_a_code_once() {
 fn a_reload_taken_over_does_not_publish() {
     let budget = MemoryBudget::unlimited();
     let cache = CodeCache::with_budget(budget.clone());
-    let mut older = cache.begin_reload(1).unwrap();
+    let mut older = cache.begin_reload(version(1)).unwrap();
     let _ = older.insert(NodeId(1), &[1; 8], None).unwrap();
     let mut newer = cache
-        .begin_reload(2)
+        .begin_reload(version(2))
         .expect("a newer generation takes over");
 
     older.finish();
-    assert!(!cache.is_current(1), "the older reload published nothing");
+    assert!(
+        !cache.is_current(version(1)),
+        "the older reload published nothing"
+    );
     let _ = newer.insert(NodeId(1), &[2; 8], None).unwrap();
     newer.finish();
 
-    assert!(cache.is_current(2));
+    assert!(cache.is_current(version(2)));
     assert_eq!(cache.get(NodeId(1)), Some((vec![2; 8], None)));
     assert_eq!(budget.used(), cache.resident_bytes());
 }
@@ -384,14 +405,14 @@ fn a_reload_taken_over_does_not_publish() {
 #[test]
 fn a_miss_is_kept_only_with_room_and_no_reload_running() {
     let cache = CodeCache::with_budget(MemoryBudget::new(1 << 10));
-    let reload = cache.begin_reload(1).unwrap();
-    cache.insert(NodeId(7), (vec![7; 8], None));
+    let reload = cache.begin_reload(version(1)).unwrap();
+    cache.insert_at(NodeId(7), (vec![7; 8], None), None);
     assert_eq!(cache.get(NodeId(7)), None);
     reload.finish();
 
-    cache.insert(NodeId(7), (vec![7; 8], None));
+    cache.insert_at(NodeId(7), (vec![7; 8], None), None);
     assert_eq!(cache.get(NodeId(7)), Some((vec![7; 8], None)));
-    cache.insert(NodeId(8), (vec![8; 4 << 10], None));
+    cache.insert_at(NodeId(8), (vec![8; 4 << 10], None), None);
     assert_eq!(cache.get(NodeId(8)), None, "past the budget it is not kept");
 }
 
@@ -402,13 +423,13 @@ fn replaced_codes_are_charged_as_allocated() {
     let budget = MemoryBudget::unlimited();
     let cache = CodeCache::with_budget(budget.clone());
     let loaded = codes(1_000);
-    cache.replace(1, loaded);
+    cache.replace(version(1), loaded);
     assert!(budget.used() >= 1_000 * 8, "every code's bytes are charged");
     assert_eq!(budget.used(), cache.resident_bytes());
 
     let tight = CodeCache::with_budget(MemoryBudget::new(1_000));
-    tight.replace(1, codes(1_000));
-    assert!(tight.is_current(1));
+    tight.replace(version(1), codes(1_000));
+    assert!(tight.is_current(version(1)));
     assert_eq!(
         tight.get(NodeId(1)),
         None,
@@ -430,7 +451,7 @@ fn segment(base: u64, count: u64) -> Segment {
 #[test]
 fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
     let tag = |position| Tag {
-        generation: 1,
+        version: version(1),
         position,
     };
     let refused = PendingCache::with_budget(MemoryBudget::new(0));
@@ -459,7 +480,7 @@ fn a_pending_copy_is_kept_only_where_the_budget_has_room() {
 #[test]
 fn a_folded_pending_copy_replaces_the_room_it_held() {
     let tag = |position| Tag {
-        generation: 1,
+        version: version(1),
         position,
     };
     let current = Arc::new(Copy::loaded(tag(33), segment(1, 33)));
@@ -484,7 +505,7 @@ fn a_pending_copy_refused_by_the_budget_does_not_poison_the_generation() {
     let cache = PendingCache::with_budget(MemoryBudget::new(0));
     cache.publish(Arc::new(Copy::loaded(
         Tag {
-            generation: 1,
+            version: version(1),
             position: 10,
         },
         segment(1, 10),
@@ -494,15 +515,72 @@ fn a_pending_copy_refused_by_the_budget_does_not_poison_the_generation() {
     assert_eq!(cache.load().tag(), None);
 }
 
+/// Neither of two trainings is newer than the other: codes of one are not
+/// current for the other whatever their generation, and a reload of one does
+/// not take over a running reload of the other.
+#[test]
+fn a_reload_of_another_training_is_neither_newer_nor_current() {
+    let of = |training, generation| Version {
+        epoch: 0,
+        training: Some(training),
+        generation,
+    };
+    let mut codes = Codes::default();
+    codes.insert(NodeId(1), &[1; 8], None).unwrap();
+    let cache = CodeCache::default();
+    cache.replace(of(1, 5), codes);
+
+    assert!(!cache.is_current(of(2, 0)));
+    let running = cache
+        .begin_reload(of(2, 0))
+        .expect("another training's codes are loaded over, however old");
+    assert!(cache.begin_reload(of(3, 9)).is_none(), "neither is newer");
+    let newer = cache.begin_reload(of(2, 1));
+    assert!(
+        newer.is_some(),
+        "a later merge of its own training takes it over"
+    );
+    drop((running, newer));
+}
+
+/// A truncate moves an index to a later epoch, whose codes are newer than any
+/// of the one before whatever their training and generation: a reload of the
+/// later epoch takes over an earlier one's, and a search still on the old
+/// epoch neither takes it over nor reloads over its codes.
+#[mantra_macros::req_test("defra.index.vector.diskann_merge_shared_codes")]
+#[test]
+fn a_reload_of_a_later_epoch_takes_over_and_an_earlier_one_waits() {
+    let of = |epoch, training, generation| Version {
+        epoch,
+        training: Some(training),
+        generation,
+    };
+    let cache = CodeCache::default();
+    let earlier = cache.begin_reload(of(0, 1, 9)).expect("nothing is loaded");
+
+    let later = cache
+        .begin_reload(of(1, 2, 0))
+        .expect("a later epoch takes over, whatever the training");
+    assert!(
+        cache.begin_reload(of(0, 3, 10)).is_none(),
+        "an earlier epoch does not take a later reload over"
+    );
+    later.finish();
+    drop(earlier);
+
+    assert!(cache.is_current(of(0, 3, 10)), "nothing to load over");
+    assert!(cache.begin_reload(of(0, 3, 10)).is_none());
+}
+
 /// Evicting an index, or every index of a collection, gives its budget back.
 #[test]
 fn evicting_vector_caches_returns_their_room() {
     let budget = MemoryBudget::new(1 << 20);
     let caches = CodeCaches::new(budget.clone());
     let first = caches.get(1, 1);
-    first.replace(1, codes(100));
+    first.replace(version(1), codes(100));
     let second = caches.get(2, 1);
-    second.replace(1, codes(100));
+    second.replace(version(1), codes(100));
     assert!(budget.used() > 0);
 
     drop(first);
@@ -522,7 +600,7 @@ fn evicting_vector_caches_returns_their_room() {
 fn dropping_an_index_cache_returns_its_room() {
     let budget = MemoryBudget::new(1 << 20);
     let cache = CodeCaches::new(budget.clone()).get(1, 1);
-    cache.replace(1, codes(100));
+    cache.replace(version(1), codes(100));
     assert!(budget.used() > 0);
 
     drop(cache);

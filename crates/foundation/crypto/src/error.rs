@@ -9,6 +9,9 @@ pub enum Error {
     Crypto(String),
     #[error(transparent)]
     Batch(#[from] crate::batch::BatchSignError),
+    /// An Ed25519 public key of small order, which no signer holds.
+    #[error("public key is not a valid Ed25519 key")]
+    InvalidEd25519PublicKey,
     #[error("cannot verify empty batch")]
     EmptyVerificationBatch,
     #[error("invalid identity hex: {0}")]

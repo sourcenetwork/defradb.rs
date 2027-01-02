@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use defra_core::RequestContext;
 use defra_p2p_adapter::peer::{self, Replicator};
-use defra_p2p_adapter::ReplicationFilters;
+use defra_p2p_adapter::{DocSyncOutcome, ReplicationFilters};
 
 use super::NodeCore;
 use crate::{Error, Result};
@@ -173,7 +173,7 @@ impl NodeCore<'_> {
         context: &RequestContext,
         collection: &str,
         doc_ids: &[String],
-    ) -> Result<()> {
+    ) -> Result<DocSyncOutcome> {
         let p2p = self.peer(context)?;
         let (collection, doc_ids) = (collection.to_owned(), doc_ids.to_vec());
         self.at_edge(async move { peer::sync_documents(&*p2p, &collection, &doc_ids, None).await })
@@ -218,7 +218,7 @@ impl NodeCore<'_> {
         F: std::future::Future<Output = defra_p2p_adapter::Result<T>> + Send + 'static,
         T: Send + 'static,
     {
-        let Some(network) = &self.node.network else {
+        let Some(network) = &self.node.state().network else {
             return Ok(work.await?);
         };
         Ok(network.edge().spawn(work).await??)

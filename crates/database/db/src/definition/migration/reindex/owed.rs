@@ -137,6 +137,23 @@ pub(crate) async fn owed_failure(
     Ok(owed.failure.map(|failure| (failure.index, failure.reason)))
 }
 
+/// Whether a reindex is owed to `collection_id` that rebuilds index
+/// `index_id`: one of every index, or one that names it, and not one a unique
+/// index stopped. A stopped one rebuilds nothing until it is tried again, and
+/// the page that tries it removes the failure before it clears a key
+/// (`proofs/tla/DiskAnnMergeReport.tla`).
+pub(crate) async fn reindex_rebuilds(
+    systemstore: &NamespaceView,
+    collection_id: &str,
+    index_id: u32,
+) -> Result<bool> {
+    Ok(read_owed(systemstore, collection_id)
+        .await?
+        .is_some_and(|owed| {
+            !owed.failed() && super::covers(owed.indexes.as_deref(), Some(&[index_id]))
+        }))
+}
+
 /// Records, in the transaction of `systemstore`, on the reindex owed to
 /// `collection_id` under `token`, that its rebuild stopped at unique index
 /// `index` for `reason`. A reindex owed again since keeps no record of it.

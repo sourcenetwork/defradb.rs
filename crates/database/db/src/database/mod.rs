@@ -17,7 +17,7 @@ use kovan_map::HopscotchMap;
 use lens::TransformStore;
 use rapidhash::fast::RandomState;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use storage::corekv::{
     transact, Key, RetryAttemptFn, RetryAttemptFuture, RetryAttemptValue, RetryTxn, Store,
@@ -29,7 +29,9 @@ pub use development::DevelopmentOperation;
 
 pub mod action;
 mod background;
+mod compaction;
 pub use background::Background;
+pub use compaction::{DEFAULT_COMPACT_IDLE_AFTER, DEFAULT_COMPACT_ON_CLOSE_BUDGET};
 pub mod replication;
 pub(crate) mod spawn;
 pub mod storage_stats;
@@ -90,6 +92,12 @@ pub struct DbOptions {
     /// Documents an index backfill may index in one transaction. `None` uses
     /// the built-in page size.
     pub backfill_batch_size: Option<usize>,
+    /// How long the node commits no write before it compacts its store. `None`
+    /// is [`DEFAULT_COMPACT_IDLE_AFTER`]; zero turns idle compaction off.
+    pub compact_idle_after: Option<std::time::Duration>,
+    /// The soft deadline a clean close checks before each compaction slice. `None` is
+    /// [`DEFAULT_COMPACT_ON_CLOSE_BUDGET`]; zero turns it off.
+    pub compact_on_close_budget: Option<std::time::Duration>,
     /// The steady-state bytes vector indexes may keep in memory between
     /// searches, across every index on the node. `None` is
     /// [`DEFAULT_VECTOR_MEMORY_BUDGET`](crate::index::vector::budget::DEFAULT_VECTOR_MEMORY_BUDGET).
@@ -143,6 +151,8 @@ impl std::fmt::Debug for DbOptions {
             .field("pool", &self.pool)
             .field("replication_filter", &self.replication_filter.is_some())
             .field("deferred_index_sweep", &self.deferred_index_sweep)
+            .field("compact_idle_after", &self.compact_idle_after)
+            .field("compact_on_close_budget", &self.compact_on_close_budget)
             .field("vector_index_sweep", &self.vector_index_sweep)
             .field("index_build_gate", &self.index_build_gate.is_some())
             .field("backup_export_gate", &self.backup_export_gate.is_some())
@@ -236,6 +246,40 @@ impl DbOptions {
     pub fn deferred_index_sweep(&self) -> std::time::Duration {
         self.deferred_index_sweep
             .unwrap_or(std::time::Duration::from_secs(5))
+    }
+
+    /// Sets how long the node commits no write before it compacts its store;
+    /// zero turns idle compaction off.
+    pub fn with_compact_idle_after(mut self, idle: std::time::Duration) -> Self {
+        self.compact_idle_after = Some(idle);
+        self
+    }
+
+    /// How long the node commits no write before it compacts its store, or
+    /// `None` when idle compaction is off.
+    pub fn compact_idle_after(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_idle_after
+                .unwrap_or(DEFAULT_COMPACT_IDLE_AFTER),
+        )
+        .filter(|d| !d.is_zero())
+    }
+
+    /// Sets the soft deadline a clean close checks before each compaction slice; zero turns
+    /// it off.
+    pub fn with_compact_on_close_budget(mut self, budget: std::time::Duration) -> Self {
+        self.compact_on_close_budget = Some(budget);
+        self
+    }
+
+    /// The soft deadline a clean close checks before each compaction slice, or `None` when
+    /// it does not.
+    pub fn compact_on_close_budget(&self) -> Option<std::time::Duration> {
+        Some(
+            self.compact_on_close_budget
+                .unwrap_or(DEFAULT_COMPACT_ON_CLOSE_BUDGET),
+        )
+        .filter(|d| !d.is_zero())
     }
 
     /// Sets how often the vector index sweep looks for HNSW rebuilds and
@@ -383,6 +427,8 @@ impl DbOptions {
 pub struct DB {
     /// The underlying store.
     store: Arc<DynStore>,
+    /// Pieces and lists, over the same store.
+    piece_store: storage::stores::piece_store::PieceStore,
     /// Options for this database instance.
     options: DbOptions,
     /// Counter for generating unique transaction IDs.
@@ -399,6 +445,12 @@ pub struct DB {
     /// Set when the database starts to close, so work parked at a hook (an
     /// index build gate) stops waiting before the pool stops.
     closing: regolith::sync::Event,
+    /// The close's ownership: 0 no close started, 1 a close runs, 2 the
+    /// store is closed. A close dropped mid-run puts it back to 0 so a later
+    /// caller finishes it.
+    close_state: AtomicU8,
+    /// Told when a close ends or a dropped one releases ownership.
+    close_changed: regolith::sync::Notify,
     /// Commits whose caller stopped waiting, fenced until they land: every
     /// new transaction waits for them.
     commit_fences: Arc<crate::txn::fence::CommitFences>,
@@ -409,6 +461,8 @@ pub struct DB {
     /// from without reading a definition key
     /// (`crate::collection::views::SchemaViews`).
     pub(crate) schema_views: Arc<crate::collection::views::SchemaViews>,
+    /// The collection versions the last view sync checks read.
+    pub(crate) view_catalogue: Arc<crate::view::KeptCatalogue>,
     /// PQ codes of resident-codes DiskANN indexes, shared by every search.
     pub(crate) vector_codes: Arc<crate::index::vector::engine::diskann::CodeCaches>,
     /// Work commits owe, and how it stands (`crate::owed`).
@@ -512,6 +566,20 @@ pub struct DB {
     pub active_actions: Arc<crate::database::action::ActionRegistry>,
     /// The live AddView ACP cleanups, by the collection object they own.
     pub(crate) view_acp_cleanup_events: HopscotchMap<String, Arc<ViewAcpCleanupClaim>, RandomState>,
+    /// The view builds that run or wait in this process.
+    pub(crate) view_builds: Arc<views::queue::BuildQueue>,
+    /// The refreshes waiting on view-only peers' switches in this process.
+    pub(crate) view_switches: Arc<views::switch_wait::SwitchWaits>,
+    /// What runs switches' pulls, once the network edge has set it. Held
+    /// weakly: the driver holds the database, and its owner, the peer, ends it.
+    pub(crate) view_switch_driver:
+        regolith::sync::Atom<Option<std::sync::Weak<dyn crate::view::ViewSwitchDriver>>>,
+    /// Each view's last seen cause not to sync, so becoming ineligible logs once.
+    pub(crate) view_sync_watch: views::eligibility::SyncWatch,
+    /// What sends the view versions this node writes, once the network edge
+    /// has set it.
+    pub(crate) view_version_sender:
+        regolith::sync::Atom<Option<Arc<dyn crate::view::ViewVersionSender>>>,
     /// Names one live ACP cleanup so stale durable claims cannot be mistaken
     /// for it.
     replication_runtime: Arc<replication::ReplicationRuntime>,
@@ -648,16 +716,23 @@ impl DB {
     fn from_dyn_with_options(store: Arc<DynStore>, options: DbOptions) -> Result<Self> {
         let committed_lenses = Self::create_lens_store(options.pool.as_ref())?;
         let lens_store: Arc<dyn TransformStore> = committed_lenses.clone();
+        let piece_store = storage::stores::piece_store::PieceStore::from_dyn(
+            (*store).clone(),
+            options.retry_options(),
+        )?;
         Ok(Self {
             collection_roots_initialized: regolith::sync::OnceCell::new(),
             doc_short_id_allocator: crate::docid::map::DocShortIdAllocator::new(store.clone()),
             store,
+            piece_store,
             vector_codes: vector_codes(&options),
             options,
             txn_id_counter: AtomicU64::new(0),
             migration_generation: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             closing: regolith::sync::Event::new(),
+            close_state: AtomicU8::new(0),
+            close_changed: regolith::sync::Notify::new(),
             commit_fences: Arc::default(),
             owed: Default::default(),
             import_turns: Default::default(),
@@ -666,6 +741,7 @@ impl DB {
                 crate::collection::CollectionMap::default(),
             )),
             schema_views: Arc::new(crate::collection::views::SchemaViews::new()),
+            view_catalogue: Arc::new(regolith::sync::Atom::new(None)),
             document_projector: regolith::sync::OnceCell::new(),
             projection_binding: regolith::sync::OnceCell::new(),
             genesis_receiver: regolith::sync::Atom::new(None),
@@ -692,6 +768,11 @@ impl DB {
             peer_id: regolith::sync::OnceCell::new(),
             active_actions: Arc::new(crate::database::action::ActionRegistry::default()),
             view_acp_cleanup_events: HopscotchMap::with_hasher(RandomState::default()),
+            view_builds: views::queue::BuildQueue::new(),
+            view_switches: views::switch_wait::SwitchWaits::new(),
+            view_switch_driver: regolith::sync::Atom::new(None),
+            view_sync_watch: views::eligibility::SyncWatch::default(),
+            view_version_sender: regolith::sync::Atom::new(None),
             replication_runtime: Arc::default(),
         })
     }
@@ -766,11 +847,14 @@ impl DB {
         // keeping its index is rebuilt whole (`proofs/tla/DeferredIndexMode.tla`).
         self.migrate_index_format().await?;
         self.resume_index_drops().await?;
+        self.resume_vector_epoch_cleanups().await?;
         // Interrupted backfills resume once the database is up
         // (DB::start_resumed_index_backfills): an open that waited for them
         // would wait on a build held at a gate only its caller can open.
         // Reindexes owed by schema changes a crash or a failure left unsettled.
         self.settle_owed_reindexes_after_commit().await;
+        // The first look logs nothing, so it is taken before any definition can change.
+        self.observe_view_sync().await;
         Ok(())
     }
 
@@ -1361,8 +1445,63 @@ impl DB {
     /// shutdown deadline), then the store closes. Called on a worker, the
     /// pool is left to its owner: a worker cannot wait for itself to stop.
     pub async fn close(&self) -> Result<()> {
+        self.close_with(true).await
+    }
+
+    /// [`Self::close`] without the compaction a clean close runs, for a store
+    /// that is about to be deleted.
+    pub async fn close_without_compaction(&self) -> Result<()> {
+        self.close_with(false).await
+    }
+
+    /// The one close: the first caller runs it, and a caller that comes while
+    /// it runs waits for it to end instead of closing the store under it;
+    /// once a close has succeeded, a later caller returns `Ok` without
+    /// closing the store again. A close whose future is dropped mid-run, or
+    /// that fails, releases ownership, so a later caller finishes where it
+    /// left off and reaches the store. A caller that waited on a close that
+    /// failed becomes the owner and runs the close again, so concurrent
+    /// callers on a stuck store can each wait up to the store's close timeout
+    /// in turn before returning their error. A caller on a worker does not
+    /// wait: the close waits for the pool's workers to stop, and one of them
+    /// waiting for the close would hold it up for the pool's whole shutdown
+    /// deadline.
+    async fn close_with(&self, compact: bool) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.closing.set();
+        loop {
+            if self
+                .close_state
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                let mut ends = EndsClose {
+                    db: self,
+                    finished: false,
+                };
+                let result = self.run_close(compact).await;
+                ends.finished = true;
+                self.close_state
+                    .store(if result.is_ok() { 2 } else { 0 }, Ordering::SeqCst);
+                self.close_changed.notify_waiters();
+                return result;
+            }
+            if self.close_state.load(Ordering::SeqCst) == 2 {
+                return Ok(());
+            }
+            if workers::on_worker() {
+                return Ok(());
+            }
+            let changed = self.close_changed.notified();
+            if self.close_state.load(Ordering::SeqCst) == 1 {
+                changed.await;
+            }
+        }
+    }
+
+    /// The shutdown a close owner runs: the pool stops, the store compacts
+    /// for close when asked, then the store closes.
+    async fn run_close(&self, compact: bool) -> Result<()> {
         if let Some(pool) = &self.options.pool {
             match pool.stop().await {
                 Ok(()) | Err(workers::Error::OnWorker) => {}
@@ -1371,6 +1510,12 @@ impl DB {
                 }
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if compact {
+            self.compact_on_close().await;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = compact;
         self.store.close().await.map_err(Error::Storage)
     }
 
@@ -1411,6 +1556,11 @@ impl DB {
     /// Get a reference to the underlying store.
     pub fn store(&self) -> &Arc<DynStore> {
         &self.store
+    }
+
+    /// Get a reference to the store pieces and piece lists are written to.
+    pub fn piece_store(&self) -> &storage::stores::piece_store::PieceStore {
+        &self.piece_store
     }
 
     /// Runtime identity and notifications shared by this database's transports.
@@ -1500,6 +1650,21 @@ impl DB {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
+
+/// Releases a close's ownership when its future is dropped before finishing.
+struct EndsClose<'a> {
+    db: &'a DB,
+    finished: bool,
+}
+
+impl Drop for EndsClose<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.db.close_state.store(0, Ordering::SeqCst);
+            self.db.close_changed.notify_waiters();
+        }
+    }
+}
 
 /// The actor and document ACP a document projector was installed with.
 pub(crate) struct ProjectionBinding {

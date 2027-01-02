@@ -20,7 +20,8 @@ pub(super) fn build_collection_type(
 ) -> Object {
     let mut obj = Object::new(&collection.name);
     let coll_name = &collection.name;
-    let is_view = collection.query.is_some();
+    // A view-only peer holds a view's embedded types without the view's query.
+    let is_view = collection.query.is_some() || collection.is_embedded_only;
 
     // We'll collect fields as Field objects (not just name+type) so we can add args
     let mut named_fields: Vec<(String, Field)> = Vec::new();
@@ -253,7 +254,7 @@ fn list_join_args(field: Field, target: &str) -> Field {
 }
 
 /// The collection a relation field joins, and whether it joins a list.
-fn relation_target(
+pub(super) fn relation_target(
     kind: &FieldKind,
     id_to_name: &RapidHashMap<String, String>,
     current_name: &str,
@@ -450,6 +451,20 @@ pub(super) fn field_kind_to_type_ref(
         }
         _ => TypeRef::named("String"),
     }
+}
+
+/// Build the `Blob` object type a Blob field reads as.
+pub(super) fn build_blob_type() -> Object {
+    Object::new("Blob")
+        .description(d::BLOB_SCALAR)
+        .field(Field::new("hash", TypeRef::named_nn("String")).description(d::BLOB_HASH))
+        .field(Field::new("size", TypeRef::named_nn("Int")).description(d::BLOB_SIZE))
+        .field(
+            Field::new("bytes", TypeRef::named("String"))
+                .description(d::BLOB_BYTES)
+                .argument(InputValue::new("offset", TypeRef::named("Int")))
+                .argument(InputValue::new("length", TypeRef::named("Int"))),
+        )
 }
 
 /// Convert scalar kind to GraphQL type name.

@@ -3,7 +3,8 @@ use std::cmp::Ordering;
 use document::{CommitRow, Document};
 use serde_json::Value as JsonValue;
 
-use crate::error::Result;
+use crate::document::project_blob_partial;
+use crate::error::{QueryError, Result};
 use crate::mapper::{OrderBy, OrderDirection, Requestable, Select};
 
 use super::super::{DocFetcher, QueryRunner};
@@ -14,6 +15,8 @@ impl QueryRunner {
         &self,
         doc: &Document,
         select: &Select,
+        collection: &str,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<serde_json::Map<String, JsonValue>> {
         let mut obj = serde_json::Map::new();
         for field in &select.fields {
@@ -37,6 +40,14 @@ impl QueryRunner {
                 } else {
                     obj.insert(output.to_string(), JsonValue::Null);
                 }
+            } else if let Requestable::Blob(blob) = field {
+                let value = match doc.get(&blob.field.name) {
+                    Some(value) => crate::json_convert::normal_value_to_json(value)?,
+                    None => JsonValue::Null,
+                };
+                let (projected, refusal) = project_blob_partial(&value, &blob.read(collection));
+                refusals.extend(refusal.map(QueryError::from));
+                obj.insert(blob.field.output_name().to_string(), projected);
             }
         }
         Ok(obj)
@@ -129,6 +140,9 @@ impl QueryRunner {
                         obj.insert(output_name.to_string(), JsonValue::Null);
                     }
                 }
+                Requestable::Blob(blob) => {
+                    obj.insert(blob.field.output_name().to_string(), JsonValue::Null);
+                }
                 Requestable::Select(nested) => {
                     let field_name = &nested.field.name;
                     let output_name = nested.field.output_name();
@@ -210,7 +224,8 @@ impl QueryRunner {
                 }
                 Requestable::Aggregate(_)
                 | Requestable::Similarity(_)
-                | Requestable::FullTextSearch(_) => {}
+                | Requestable::FullTextSearch(_)
+                | Requestable::Blob(_) => {}
             }
         }
         JsonValue::Object(obj)

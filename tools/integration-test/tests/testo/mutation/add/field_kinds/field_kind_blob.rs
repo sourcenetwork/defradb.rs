@@ -24,7 +24,7 @@ fn mutation_add_field_kinds_with_blob() {
             .into(),
             AddDoc {
                 collection: "User".into(),
-                doc_map: Some(json!({ "data": "00FF" })),
+                doc_map: Some(json!({ "data": "AP8=" })),
                 common: Common {
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -36,12 +36,12 @@ fn mutation_add_field_kinds_with_blob() {
                 request: r#"
                     query {
                                         User {
-                                            data
+                                            data { hash size bytes }
                                         }
                                     }
                 "#
                 .into(),
-                expected_data: json!({ "User": [{ "data": "00FF" }] }),
+                expected_data: json!({ "User": [{ "data": { "hash": "bafkr4iaypdtwp4natrskty5xh76bv4ygjaqjont6hae3xsaagugswjk5ya", "size": 2, "bytes": "AP8=" } }] }),
                 common: Common {
                     compare: Some(true),
                     ..Default::default()
@@ -85,7 +85,7 @@ fn mutation_add_field_kinds_with_nillable_blob_nil() {
                 request: r#"
                     query {
                                         User {
-                                            data
+                                            data { hash size bytes }
                                         }
                                     }
                 "#
@@ -122,7 +122,7 @@ fn mutation_add_field_kinds_with_non_nillable_blob() {
             .into(),
             AddDoc {
                 collection: "User".into(),
-                doc_map: Some(json!({ "data": "00FF" })),
+                doc_map: Some(json!({ "data": "AP8=" })),
                 common: Common {
                     capture: captures([("doc0_0", "/docID")]),
                     ..Default::default()
@@ -134,12 +134,12 @@ fn mutation_add_field_kinds_with_non_nillable_blob() {
                 request: r#"
                     query {
                                         User {
-                                            data
+                                            data { hash size bytes }
                                         }
                                     }
                 "#
                 .into(),
-                expected_data: json!({ "User": [{ "data": "00FF" }] }),
+                expected_data: json!({ "User": [{ "data": { "hash": "bafkr4iaypdtwp4natrskty5xh76bv4ygjaqjont6hae3xsaagugswjk5ya", "size": 2, "bytes": "AP8=" } }] }),
                 common: Common {
                     compare: Some(true),
                     ..Default::default()
