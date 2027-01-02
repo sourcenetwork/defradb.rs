@@ -12,15 +12,46 @@ pub(super) enum FilterParseError {
     UnsupportedSpanFilter { directive: String },
     #[error("invalid RUST_LOG directive `{directive}`")]
     InvalidDirective { directive: String },
+    #[error("invalid log override `{directive}`: expected a target followed by ,level=debug|info|error|fatal")]
+    InvalidOverride { directive: String },
 }
 
-pub(super) fn default_targets(level: LogLevel) -> Targets {
-    let tracing_level = match level {
+fn tracing_level(level: LogLevel) -> Level {
+    match level {
         LogLevel::Debug => Level::DEBUG,
         LogLevel::Info => Level::INFO,
         LogLevel::Error | LogLevel::Fatal => Level::ERROR,
-    };
-    Targets::new().with_default(tracing_level)
+    }
+}
+
+pub(super) fn default_targets(level: LogLevel) -> Targets {
+    Targets::new().with_default(tracing_level(level))
+}
+
+/// Apply named levels on top of the base filter. `Targets` keeps the longest
+/// matching prefix and replaces an earlier directive for the same prefix.
+pub(super) fn apply_overrides(
+    mut targets: Targets,
+    spec: &str,
+) -> Result<Targets, FilterParseError> {
+    for directive in spec.split(';') {
+        if directive.is_empty() {
+            continue;
+        }
+        let invalid = || FilterParseError::InvalidOverride {
+            directive: directive.to_owned(),
+        };
+        let (target, settings) = directive.split_once(',').ok_or_else(invalid)?;
+        if !is_valid_target(target) {
+            return Err(invalid());
+        }
+        for setting in settings.split(',') {
+            let value = setting.strip_prefix("level=").ok_or_else(invalid)?;
+            let level = value.parse::<LogLevel>().map_err(|_| invalid())?;
+            targets = targets.with_target(target, tracing_level(level));
+        }
+    }
+    Ok(targets)
 }
 
 fn parse_level_filter(raw: &str) -> Option<LevelFilter> {

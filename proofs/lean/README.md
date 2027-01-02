@@ -327,6 +327,11 @@ Retry clock after a delivery (`RetrySchedule.Delivery`):
 - `RetrySchedule.restart_rung_le_one`, `restart_never_later`, `restart_within_first_rung`, `restart_respects_backpressure`: `[propext, Quot.sound]`
 - `RetrySchedule.bump_climbs`: *(no axioms)*
 
+Named logger levels (`LoggerOverrides`): A more specific filter still wins over a broader logger setting.
+See `crates/entry-points/cli/src/logging/filter.rs`.
+
+- `named`, `specific`, `other`: *(no axioms)*
+
 Convergence:
 
 - `lwwState_merge_assoc`: `[propext]`

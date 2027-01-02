@@ -101,6 +101,9 @@ pub fn init(
         None => filter::default_targets(config.log.level),
     };
 
+    let targets = filter::apply_overrides(targets, &config.log.overrides)
+        .map_err(|err| Error::InvalidConfig(err.to_string()))?;
+
     let builder = fmt::layer()
         .with_target(true)
         .with_thread_ids(false)
