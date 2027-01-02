@@ -8,6 +8,7 @@
 pub const RESERVED_COLLECTION_NAMES: &[&str] = &[
     "Any",
     "Blob",
+    "BlobIdentity",
     "BlobOperatorBlock",
     "Boolean",
     "BooleanFilterArg",
