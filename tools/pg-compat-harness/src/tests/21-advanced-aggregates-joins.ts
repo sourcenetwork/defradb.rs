@@ -13,11 +13,9 @@ import {
 } from "drizzle-orm";
 import { ProjectTable, SessionTable, MessageTable, TodoTable } from "../schema";
 import { makeProject, makeSession, makeMessage, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: 2 projects, sessions with varying attributes, messages, todos
   const projects = [
     makeProject({ name: "AdvAgg project A" }),
@@ -209,8 +207,6 @@ export async function run(): Promise<TestResult[]> {
       }
     })
   );
-
-  return results;
 }
 
 async function test(

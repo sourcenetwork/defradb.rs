@@ -21,11 +21,9 @@ import {
   makePermission,
   makeSessionShare,
 } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   const proj = makeProject();
   const sess = makeSession(proj.id);
   const msg = makeMessage(sess.id, "user");
@@ -123,8 +121,6 @@ export async function run(): Promise<TestResult[]> {
       await db.insert(TodoTable).values(todos);
     })
   );
-
-  return results;
 }
 
 async function test(

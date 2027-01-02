@@ -4,11 +4,9 @@ import { db } from "../db";
 import { count, sum, avg, min, max, eq, inArray } from "drizzle-orm";
 import { SessionTable, TodoTable, ProjectTable } from "../schema";
 import { makeProject, makeSession, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed: 1 project, 3 sessions, 5 todos with varying positions
   const proj = makeProject({ name: "agg-test-project" });
   await db.insert(ProjectTable).values(proj);
@@ -130,8 +128,6 @@ export async function run(): Promise<TestResult[]> {
       if (Number(result[0].total) !== 9) throw new Error(`Expected sum=9, got ${result[0].total}`);
     })
   );
-
-  return results;
 }
 
 async function test(

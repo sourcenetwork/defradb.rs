@@ -2,18 +2,7 @@
 // Usage: PG_URL=postgres://... bun run src/run.ts
 //   or:  bun run src/run.ts --embedded   (spins up embedded PG, runs, tears down)
 
-export interface TestResult {
-  name: string;
-  passed: boolean;
-  error?: string;
-}
-
-interface CategoryResult {
-  category: string;
-  results: TestResult[];
-  passed: boolean;
-  duration: number;
-}
+import { runCategories, type Category } from "./report";
 
 import * as t01 from "./tests/01-connection";
 import * as t02 from "./tests/02-ddl";
@@ -37,7 +26,7 @@ import * as t19 from "./tests/19-set-operations";
 import * as t20 from "./tests/20-extended-filters";
 import * as t21 from "./tests/21-advanced-aggregates-joins";
 
-const categories: { name: string; run: () => Promise<TestResult[]> }[] = [
+const categories: Category[] = [
   { name: "01-connection", run: t01.run },
   { name: "02-ddl", run: t02.run },
   { name: "03-insert", run: t03.run },
@@ -71,57 +60,7 @@ async function main() {
   console.log(`\nTarget: ${url.replace(/:[^:@]+@/, ":***@")}`);
   console.log("=".repeat(60));
 
-  const categoryResults: CategoryResult[] = [];
-  let totalPassed = 0;
-  let totalFailed = 0;
-
-  for (const cat of categories) {
-    const start = performance.now();
-    let results: TestResult[];
-    try {
-      results = await cat.run();
-    } catch (e: any) {
-      results = [{ name: "category setup", passed: false, error: e.message }];
-    }
-    const duration = performance.now() - start;
-
-    const passed = results.every((r) => r.passed);
-    categoryResults.push({ category: cat.name, results, passed, duration });
-
-    const icon = passed ? "PASS" : "FAIL";
-    const passCount = results.filter((r) => r.passed).length;
-    const failCount = results.filter((r) => !r.passed).length;
-    totalPassed += passCount;
-    totalFailed += failCount;
-
-    console.log(
-      `\n[${icon}] ${cat.name}  (${passCount}/${results.length} tests, ${duration.toFixed(0)}ms)`
-    );
-
-    for (const r of results) {
-      if (r.passed) {
-        console.log(`  + ${r.name}`);
-      } else {
-        console.log(`  - ${r.name}: ${r.error}`);
-      }
-    }
-  }
-
-  // Summary
-  console.log("\n" + "=".repeat(60));
-  console.log("SUMMARY");
-  console.log("=".repeat(60));
-
-  for (const cr of categoryResults) {
-    const icon = cr.passed ? "PASS" : "FAIL";
-    console.log(`  [${icon}] ${cr.category}`);
-  }
-
-  const totalTests = totalPassed + totalFailed;
-  const allPassed = totalFailed === 0;
-  console.log(
-    `\n${totalPassed}/${totalTests} tests passed across ${categoryResults.length} categories`
-  );
+  const { categoryResults, allPassed } = await runCategories(categories);
 
   // Write JSON results to results/ if it exists
   const resultsDir = new URL("../results/", import.meta.url).pathname;

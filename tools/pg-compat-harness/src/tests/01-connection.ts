@@ -2,11 +2,9 @@
 // These are the exact queries Drizzle issues on startup.
 
 import { sql } from "../db";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Drizzle startup: SELECT current_schema()
   results.push(
     await test("current_schema()", async () => {
@@ -58,8 +56,6 @@ export async function run(): Promise<TestResult[]> {
       if (rows[0]?.greeting !== "hello") throw new Error("Param binding failed");
     })
   );
-
-  return results;
 }
 
 async function test(

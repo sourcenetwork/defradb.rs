@@ -5,11 +5,9 @@ import { db } from "../db";
 import { eq } from "drizzle-orm";
 import { ProjectTable, SessionTable, MessageTable, PartTable, PermissionTable } from "../schema";
 import { makeProject, makeSession, makeMessage } from "../fixtures";
-import type { TestResult } from "../run";
+import type { Cleanup, TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<Cleanup> {
   const proj = makeProject({ name: "json-test" });
   await db.insert(ProjectTable).values(proj);
   const sess = makeSession(proj.id);
@@ -160,11 +158,10 @@ export async function run(): Promise<TestResult[]> {
     })
   );
 
-  // Cleanup
-  await db.delete(SessionTable).where(eq(SessionTable.id, sess.id));
-  await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
-
-  return results;
+  return async () => {
+    await db.delete(SessionTable).where(eq(SessionTable.id, sess.id));
+    await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
+  };
 }
 
 async function test(

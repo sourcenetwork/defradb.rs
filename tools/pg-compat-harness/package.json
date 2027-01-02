@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun run src/embedded-test.ts",
+    "test": "bun test src/report.test.ts && bun run src/embedded-test.ts",
     "test:external": "bun run src/run.ts",
     "test:baseline": "PG_URL=postgres://postgres:test@localhost:5432/postgres bun run src/run.ts"
   },

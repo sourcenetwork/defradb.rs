@@ -18,11 +18,9 @@ import {
   makeTextPart,
   makeTodo,
 } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // INSERT then UPDATE in same transaction (the core bug this feature fixes)
   results.push(
     await test("insert then update in same txn", async () => {
@@ -271,8 +269,6 @@ export async function run(): Promise<TestResult[]> {
       await db.delete(ProjectTable).where(eq(ProjectTable.id, proj.id));
     })
   );
-
-  return results;
 }
 
 async function test(

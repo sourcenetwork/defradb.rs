@@ -18,11 +18,9 @@ import {
   makeTodo,
   makeSessionShare,
 } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed a full object graph: project → session → message → part, todo, share
   const proj = makeProject({ name: "delete-test" });
   await db.insert(ProjectTable).values(proj);
@@ -105,8 +103,6 @@ export async function run(): Promise<TestResult[]> {
         throw new Error(`Expected 0 sessions after project delete, got ${sessions.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(

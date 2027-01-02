@@ -11,11 +11,9 @@ import {
   TodoTable,
 } from "../schema";
 import { makeProject, makeSession, makeMessage, makeTextPart } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed data: 1 project, 3 sessions, messages + parts
   const proj = makeProject({ name: "select-test-project" });
   await db.insert(ProjectTable).values(proj);
@@ -178,8 +176,6 @@ export async function run(): Promise<TestResult[]> {
       if (rows.length < 3) throw new Error(`Expected >=3 parts, got ${rows.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(

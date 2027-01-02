@@ -21,11 +21,9 @@ import {
 } from "drizzle-orm";
 import { ProjectTable, SessionTable, TodoTable } from "../schema";
 import { makeProject, makeSession, makeTodo } from "../fixtures";
-import type { TestResult } from "../run";
+import type { TestResult } from "../report";
 
-export async function run(): Promise<TestResult[]> {
-  const results: TestResult[] = [];
-
+export async function run(results: TestResult[]): Promise<void> {
   // Seed data: 1 project, 5 sessions with varying attributes
   const proj = makeProject({ name: "filter-test-project" });
   await db.insert(ProjectTable).values(proj);
@@ -305,8 +303,6 @@ export async function run(): Promise<TestResult[]> {
         throw new Error(`Expected 4 rows, got ${rows.length}`);
     })
   );
-
-  return results;
 }
 
 async function test(
