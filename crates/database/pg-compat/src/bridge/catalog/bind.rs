@@ -308,17 +308,21 @@ fn window_operand(expr: &Expr) -> Option<&Value> {
     Some(&value.value)
 }
 
-/// An outer None rejects an invalid bound; an inner None omits SQL NULL
-/// or an unbound parameter when describing a catalog query.
-pub(in crate::bridge) fn window_value(expr: &Expr, shape_only: bool) -> Option<Option<usize>> {
-    match window_operand(expr)? {
-        Value::Null => Some(None),
-        Value::Placeholder(_) if shape_only => Some(None),
-        // PostgreSQL accepts nonnegative bigint counts, including signed text such as `+1`.
-        Value::Number(text, _) | Value::SingleQuotedString(text) => {
-            usize::try_from(text.parse::<i64>().ok()?).ok().map(Some)
+/// SQL NULL and unbound catalog shape parameters omit a bound. A rejected
+/// operand is never an absent bound, even when its digits exceed bigint.
+pub(in crate::bridge) fn window_value(
+    expr: &Expr,
+    shape_only: bool,
+) -> crate::Result<Option<usize>> {
+    match window_operand(expr) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::Placeholder(_)) if shape_only => Ok(None),
+        Some(Value::Number(text, _) | Value::SingleQuotedString(text)) => {
+            crate::bridge::page_number(text, expr, None).map(Some)
         }
-        _ => None,
+        _ => Err(crate::error::PgCompatError::UnsupportedSql(format!(
+            "unsupported LIMIT/OFFSET expression: {expr}"
+        ))),
     }
 }
 
@@ -331,11 +335,11 @@ pub(super) fn row_window(
 ) -> Option<(Option<usize>, Option<usize>)> {
     let limit = match query.limit.as_ref() {
         None => None,
-        Some(expr) => window_value(expr, shape_only)?,
+        Some(expr) => window_value(expr, shape_only).ok()?,
     };
     let offset = match query.offset.as_ref() {
         None => None,
-        Some(offset) => window_value(&offset.value, shape_only)?,
+        Some(offset) => window_value(&offset.value, shape_only).ok()?,
     };
     Some((limit, offset))
 }

@@ -232,6 +232,37 @@ pub struct UpsertRow {
     pub update_graphql: Option<String>,
 }
 
+// Parse the original token before narrowing to the platform's index size.
+// JOIN casts have their own error contract, even for an inner cast.
+fn page_number(
+    text: &str,
+    expr: &sqlparser::ast::Expr,
+    cast_max: Option<i64>,
+) -> crate::Result<usize> {
+    let unsupported =
+        || PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"));
+    let invalid_cast = || PgCompatError::UnsupportedSql(format!("invalid LIMIT/OFFSET: {expr}"));
+    match text.parse::<i64>() {
+        Ok(value) if cast_max.is_some_and(|max| value > max) => Err(invalid_cast()),
+        Ok(value) => usize::try_from(value).map_err(|_| unsupported()),
+        Err(e) if *e.kind() == std::num::IntErrorKind::PosOverflow => {
+            if cast_max.is_some() {
+                Err(invalid_cast())
+            } else if text
+                .strip_prefix('+')
+                .unwrap_or(text)
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            {
+                Err(PgCompatError::PageOutOfRange)
+            } else {
+                Err(unsupported())
+            }
+        }
+        Err(_) => Err(unsupported()),
+    }
+}
+
 /// Parse a SQL string and translate it to a structured statement (no type coercion).
 #[cfg(test)]
 pub fn sql_to_graphql(sql: &str) -> crate::Result<SqlStatement> {

@@ -185,6 +185,14 @@ Parentheses around a literal or signed parameter preserve its value. Mixed unary
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
 
+# `defra.pg_compat.page_range`: Oversized page bounds are numeric errors
+
+- **Parents:** ["defra.pg_compat.parameters"]
+- **Scenarios:** ["pg_compat::page_range::page_overflow_never_becomes_an_open_window", "bridge::tests::page_bounds_fit_a_signed_bigint_before_dispatch"]
+- **Scope:** "`crates/database/pg-compat/src/bridge/tests.rs` checks translated query text and join plan bounds before execution. Testo sees rows and errors but not the actual page size passed to the engine."
+
+An uncast nonnegative integer above `9223372036854775807` in `LIMIT` or `OFFSET` fails with SQLSTATE `22003` and `LIMIT/OFFSET value is out of range for bigint` before a plain or joined table query runs. This includes quoted integers and bound parameters. The maximum itself is valid. `NULL` omits only its own bound; zero remains a real bound. Explicit JOIN casts keep their separate `42601` cast checks.
+
 # `defra.pg_compat.null_window`: A NULL page bound is omitted independently
 
 - **Parents:** ["defra.pg_compat.parameters"]

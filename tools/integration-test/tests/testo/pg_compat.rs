@@ -23,6 +23,7 @@ mod grouped_join;
 mod identifiers;
 mod join_width;
 mod jsonb;
+mod page_range;
 mod parameter_oid;
 mod predicate_depth;
 mod prepared;
