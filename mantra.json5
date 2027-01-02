@@ -46,6 +46,8 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Which document a stored piece belongs to is not visible to a client.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
+            // A scenario cannot put the commit it captured into an expected error.
+            { path: "crates/database/db/tests/write/", source: "content", pattern: "*/blob_fetch.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/purge.rs" },
             // The compiled-query close refused while a job writes the cache's files.
