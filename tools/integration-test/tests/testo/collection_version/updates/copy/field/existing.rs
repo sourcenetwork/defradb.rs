@@ -75,7 +75,9 @@ fn check_copy(id: &'static str, patch: &'static str) {
                     "Name": "Users",
                     "Fields": [
                         m::object(json!({"Name": "_docID"})),
-                        m::object(json!({"Name": "name", "FieldID": m::r("original")})),
+                        m::object(json!({"Name": "name", "FieldID": m::all(json!([
+                            m::nonempty_string(), m::r("original")
+                        ]))})),
                         m::object(json!({"Name": "tag"})),
                         m::object(json!({"Name": "fax", "FieldID": m::all(json!([
                             m::nonempty_string(), m::not(m::r("original"))
