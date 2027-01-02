@@ -48,25 +48,25 @@ impl AuthorizedMutation {
             resolved_doc_ids: resolved,
             acp_filtered_doc_ids: checked,
         } = self;
-        let targets =
-            if collection.policy.is_none() || mutation.mutation_type == MutationType::Add {
-                resolved.or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
-            } else {
-                match checked {
-                    Some(ids) => Some(ids),
-                    None if mutation.mutation_type == MutationType::Upsert
-                        && resolved.is_none()
-                        && mutation.doc_ids.is_none() =>
-                    {
-                        None
-                    }
-                    None => {
-                        return Err(QueryError::internal(
-                            "mutation on a collection with a policy has no checked target set",
-                        ))
-                    }
+        let targets = if collection.policy.is_none() || mutation.mutation_type == MutationType::Add
+        {
+            resolved.or_else(|| mutation.doc_ids.as_deref().map(<[String]>::to_vec))
+        } else {
+            match checked {
+                Some(ids) => Some(ids),
+                None if mutation.mutation_type == MutationType::Upsert
+                    && resolved.is_none()
+                    && mutation.doc_ids.is_none() =>
+                {
+                    None
                 }
-            };
+                None => {
+                    return Err(QueryError::internal(
+                        "mutation on a collection with a policy has no checked target set",
+                    ))
+                }
+            }
+        };
         Ok((collection, mapping, targets))
     }
 }
