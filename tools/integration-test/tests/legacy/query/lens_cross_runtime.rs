@@ -74,8 +74,8 @@ fn cases() -> Vec<ScalarCase> {
             expected_optional: json!("optional"),
             indexed: false,
         },
-        // No Blob case: a Rust Blob field records piece sizes Go does not, so
-        // the two runtimes give its documents different IDs.
+        // No Blob case: a Rust Blob field records piece sizes Go does not, and
+        // the runtimes answer a Blob differently, so they can never agree on one.
         ScalarCase {
             collection: "JsonLensCase",
             kind: "JSON",

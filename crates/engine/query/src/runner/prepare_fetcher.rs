@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use document::Document;
 
 use crate::error::{QueryError, Result};
-use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
 use crate::planner::index_selection::IndexScanParams;
 
 pub(super) struct PreparationFetcher<'a> {
@@ -21,6 +21,10 @@ impl PreparationFetcher<'_> {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl DocFetcher for PreparationFetcher<'_> {
+    async fn blob_bytes(&self, source: BlobSource, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.base.blob_bytes(source, offset, len).await
+    }
+
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {
         let mut docs = self.base.get_all(collection).await?;
         for (name, id, projected) in self.documents {

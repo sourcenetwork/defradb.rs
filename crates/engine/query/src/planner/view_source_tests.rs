@@ -29,8 +29,7 @@ fn users() -> Value {
 
 fn order_of(planner: &Planner, view: &str, query: &Value) -> Vec<Vec<String>> {
     planner
-        .view_source_select(view, query)
-        .unwrap()
+        .order_view_source(view, planner.stored_select(query).unwrap())
         .order_by
         .map(|order| {
             order
@@ -116,7 +115,7 @@ fn lists_of_self_references_are_in_docid_order() {
                 },
             ],
         });
-        let select = planner.view_source_select("SomeView", &query).unwrap();
+        let select = planner.order_view_source("SomeView", planner.stored_select(&query).unwrap());
         let by_doc_id = |order: &Option<OrderBy>| {
             let conditions = &order.as_ref().expect("ordered").conditions;
             conditions.len() == 1 && conditions[0].fields == [DOC_ID]
@@ -157,7 +156,7 @@ fn a_nested_selection_keeps_the_alias_a_view_reads_it_by() {
             "Name": "Category",
             "Fields": [list("children", "outer", inner)],
         });
-        let select = planner.view_source_select("SomeView", &query).unwrap();
+        let select = planner.order_view_source("SomeView", planner.stored_select(&query).unwrap());
         let Requestable::Select(outer) = &select.fields[0] else {
             panic!("the top level selects no list");
         };

@@ -9,7 +9,9 @@ use identity::Did;
 use serde_json::Value as JsonValue;
 
 use crate::error::{QueryError, TransactionError};
-use crate::executor::{QueryExecutor, QueryRequest, QueryResponseError, TXN_CONFLICT_ERROR_CODE};
+use crate::executor::{
+    QueryExecutor, QueryRequest, QueryResponse, QueryResponseError, TXN_CONFLICT_ERROR_CODE,
+};
 use crate::fetcher::CollectionProvider;
 use crate::runner::QueryRunner;
 use crate::txn::TransactionHandle;
@@ -17,6 +19,28 @@ use crate::txn::TransactionHandle;
 use super::error::{RestError, RestResult};
 use super::gql;
 use super::trait_def::{CollectionDocIdsPage, CollectionDocIdsPagination, RestOperations};
+
+/// The data a response carries. A Blob over the cap is refused beside the
+/// document it is in, so an error beside data is only logged.
+fn answered_data(response: QueryResponse) -> RestResult<JsonValue> {
+    let conflict = response
+        .errors
+        .iter()
+        .find(|error| error.code() == Some(TXN_CONFLICT_ERROR_CODE));
+    if let Some(error) = conflict {
+        return Err(response_error(error));
+    }
+    let Some(data) = response.data else {
+        return Err(response.errors.first().map_or_else(
+            || RestError::internal("query returned no data"),
+            response_error,
+        ));
+    };
+    for error in &response.errors {
+        tracing::warn!(message = %error.message, "query answered with an error beside its data");
+    }
+    Ok(data)
+}
 
 /// Production implementation of REST operations using QueryRunner.
 ///
@@ -105,12 +129,7 @@ impl RestOperationsImpl {
             Some((handle, _)) => self.runner.execute_in_txn(request, handle).await,
             None => self.runner.execute(request).await,
         };
-        match response.errors.first() {
-            Some(error) => Err(response_error(error)),
-            None => response
-                .data
-                .ok_or_else(|| RestError::internal("query returned no data")),
-        }
+        answered_data(response)
     }
 
     fn extract_doc_ids(&self, result: &JsonValue, collection: &str) -> RestResult<Vec<String>> {
@@ -184,14 +203,10 @@ impl RestOperationsImpl {
             .get_collection(collection)
             .await
             .map_err(|e| RestError::internal(e.to_string()))?;
-        let fields: Vec<&str> = std::iter::once("_docID")
-            .chain(coll.fields.iter().filter_map(|f| {
-                if f.name == "_docID" || !f.kind.is_scalar() {
-                    None
-                } else {
-                    Some(f.name.as_str())
-                }
-            }))
+        let fields: Vec<_> = coll
+            .fields
+            .iter()
+            .filter(|field| field.name != "_docID" && field.kind.is_scalar())
             .collect();
         let query = gql::build_document_query(collection, doc_id, &fields)?;
 
