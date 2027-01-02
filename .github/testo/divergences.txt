@@ -45,6 +45,9 @@ testo collection_version::updates::add::field::kind::blob::collection_version_up
 testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_with_add
 # Same refusal, with the kind by name and a document added to the collection afterwards.
 testo collection_version::updates::add::field::kind::blob::collection_version_updates_add_field_kind_blob_substitution_with_add
+# Rust reports DateTime defaults in UTC. Go preserves the supplied offset
+# for the same instant, so its collection metadata has different RFC 3339 text.
+testo collection_version::datetime_default::offset_defaults_preserve_the_instant
 # Rust names the missing path ("path /Foo/Fields does not exist"); Go reports "add operation does not apply: doc is missing path".
 testo collection_version::updates::add::simple::collection_version_updates_add_simple_errors_adding_unsupported_collection_prop
 # Rust names the missing path ("path /Foo does not exist"); Go reports "add operation does not apply: doc is missing path".
