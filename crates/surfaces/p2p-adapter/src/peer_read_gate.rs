@@ -10,8 +10,8 @@ use schema::CollectionVersion;
 
 /// Answers the p2p crate's questions from the database's installed
 /// [`db::peer_read::PeerReadValidator`]. With no validator installed, or for a
-/// collection it does not govern, it governs nothing and allows everything, so
-/// what a peer receives is exactly what the other checks already allow.
+/// collection it does not govern, only the other checks decide. With one
+/// installed, a collection this node cannot resolve is refused.
 pub struct DbPeerReadGate {
     db: Arc<db::DB>,
     limit: Duration,
