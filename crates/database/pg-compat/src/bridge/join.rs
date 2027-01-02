@@ -146,7 +146,6 @@ fn page(query: &Query) -> crate::Result<(usize, usize)> {
         let unsupported = || {
             PgCompatError::UnsupportedSql(format!("unsupported LIMIT/OFFSET expression: {expr}"))
         };
-        let invalid = || PgCompatError::UnsupportedSql(format!("invalid LIMIT/OFFSET: {expr}"));
         let mut operand = expr;
         let mut max = None;
         let mut minus = false;
@@ -191,14 +190,7 @@ fn page(query: &Query) -> crate::Result<(usize, usize)> {
                 _ => return Err(unsupported()),
             };
         };
-        match text.parse::<i64>() {
-            Ok(value) if max.is_some_and(|max| value > max) => Err(invalid()),
-            Ok(value) => usize::try_from(value).map_err(|_| unsupported()),
-            Err(e) if max.is_some() && *e.kind() == std::num::IntErrorKind::PosOverflow => {
-                Err(invalid())
-            }
-            Err(_) => Err(unsupported()),
-        }
+        super::page_number(text, expr, max)
     };
     let limit = size(query.limit.as_ref(), usize::MAX)?;
     let offset = size(query.offset.as_ref().map(|o| &o.value), 0)?;

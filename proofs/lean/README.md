@@ -239,6 +239,12 @@ Collection cache (`CollectionCacheLayers`):
 - `remove_recent_names_nodup`, `names_nodup`: `[propext]`
 - `len_eq_names_length`: *(no axioms)*
 
+Timestamp DISTINCT (`PgDistinctInstant`): Compare projected timestamp cells by instant, preserve non-temporal fields and return the first original row.
+See `crates/database/pg-compat/src/handler/query_distinct.rs`.
+
+- `shifted`, `later`: `[propext, Quot.sound]`
+- `tuple`: *(no axioms)*
+
 Table names used for document queries (`PgTableRoute`): Reject introspection roots before a table declaration reaches the schema manager.
 See `crates/database/pg-compat/src/bridge/ddl.rs`.
 
@@ -345,6 +351,11 @@ Convergence:
 - `composite_merge_assoc`: `[propext]`
 - `reconciled_merge_ge_committed`: `[propext, Quot.sound]`
 - `unreconciled_merge_can_clobber`: *(no axioms)*
+
+Page range checks (`PgPageRange`): An oversized uncast bound is refused before row execution.
+See `crates/database/pg-compat/src/bridge/mod.rs`.
+
+- `exactSize`, `refuse`, `omitted`: `[propext]`
 
 Nullable PostgreSQL pages (`SqlPageBounds`): A missing cap and a missing skip are independent. Zero still requests an empty page.
 See `crates/database/pg-compat/src/bridge/dml.rs`.
