@@ -92,6 +92,19 @@ impl DocFetcher for DbDocFetcher {
         self.shared_txn()?.blob_bytes(source, offset, len).await
     }
 
+    async fn canonical_doc_ids(
+        &self,
+        doc_ids: &[String],
+    ) -> query::error::Result<Option<Vec<String>>> {
+        let txn = &*self.shared_txn()?;
+        let systemstore = txn
+            .systemstore()
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+        crate::docid::map::canonical_doc_ids(&systemstore, doc_ids)
+            .await
+            .map_err(|error| query::error::QueryError::execution(error.to_string()))
+    }
+
     async fn get_all(&self, collection_name: &str) -> query::error::Result<Vec<Document>> {
         let (collection, datastore, systemstore) =
             get_collection_with_lazy_load_query(&*self.shared_txn()?, collection_name).await?;

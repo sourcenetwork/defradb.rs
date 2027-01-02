@@ -15,7 +15,6 @@ mod write;
 
 use std::sync::Arc;
 
-use defra_core::doc_id::ParsedDocId;
 use defra_core::RequestContext;
 use identity::Did;
 
@@ -279,13 +278,14 @@ impl DocumentRelationships {
             .check_node_access_as(context, acp::nac::NodePermission::DacStatus)
             .await
             .map_err(DocAcpError::from)?;
+        let doc_id = self.registry.db().canonical_doc_id(doc_id).await?;
         acp::bound_to_request(&self.provider, context)
             .check_doc_access(
                 &acp::Identity::Authenticated(actor.clone()),
                 permission,
                 policy_id,
                 resource_name,
-                &ParsedDocId::canonical_text(doc_id),
+                &doc_id,
             )
             .await
             .map_err(|error| DocAcpError::Acp(error).into())

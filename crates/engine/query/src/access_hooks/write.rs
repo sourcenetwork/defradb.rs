@@ -5,7 +5,38 @@ use rapidhash::RapidHashMap;
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 
+use crate::error::QueryError;
 use crate::mapper::{InputOp, MutationType};
+
+/// A write validator's `error`, with the DocID the caller gave wherever it
+/// says the canonical one. Each of `aliases` is a canonical DocID the validator
+/// was asked about and the alias the request named that document by.
+pub(crate) fn naming_aliases(error: QueryError, aliases: &[(String, String)]) -> QueryError {
+    let text = error.to_string();
+    if !aliases
+        .iter()
+        .any(|(canonical, _)| text.contains(canonical))
+    {
+        return error;
+    }
+    let renamed = |text: String| {
+        aliases.iter().fold(text, |text, (canonical, alias)| {
+            text.replace(canonical, alias)
+        })
+    };
+    // The variants whose kind a client or a retry reads keep it.
+    match error {
+        QueryError::PermissionDenied(message) => QueryError::PermissionDenied(renamed(message)),
+        QueryError::TransactionConflict(message) => {
+            QueryError::TransactionConflict(renamed(message))
+        }
+        QueryError::AcpProviderUnavailable(message) => {
+            QueryError::AcpProviderUnavailable(renamed(message))
+        }
+        error if error.is_invalid_request() => QueryError::AccessRefused(renamed(text)),
+        _ => QueryError::Execution(renamed(text)),
+    }
+}
 
 /// A mutation a client of this node asks to run, before any block is built.
 pub struct WriteRequest<'a> {

@@ -20,6 +20,8 @@
 //! - `explain`: Explain query execution
 //! - `commits`: Commits query handling
 
+#[cfg(test)]
+mod alias_error_tests;
 mod arrivals;
 pub(crate) mod atomic;
 mod blob_selections;
@@ -95,6 +97,7 @@ use identity::Did;
 use rapidhash::{HashMapExt, RapidHashMap};
 use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::error::{QueryError, Result};
@@ -529,6 +532,78 @@ impl QueryRunner {
     ) -> Self {
         self.write_validator = Some(validator);
         self
+    }
+
+    /// The DocID a read decides access on before it loads the document: the
+    /// canonical one, when `doc_id` is an alias of it and a policy or a read
+    /// validator of `collection` decides.
+    pub(crate) async fn decided_doc_id<'id>(
+        &self,
+        doc_id: Cow<'id, str>,
+        collection: &CollectionVersion,
+        identity: Option<&Did>,
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> Result<Cow<'id, str>> {
+        if collection.policy.is_none()
+            && self.app_read_check(identity.cloned(), collection).is_none()
+        {
+            return Ok(doc_id);
+        }
+        // The lookup takes owned strings, so only a borrowed DocID is copied
+        // for it.
+        let canonical = match &doc_id {
+            Cow::Owned(named) => {
+                fetcher
+                    .canonical_doc_ids(std::slice::from_ref(named))
+                    .await?
+            }
+            Cow::Borrowed(named) => fetcher.canonical_doc_ids(&[(*named).to_owned()]).await?,
+        };
+        let Some(canonical) = canonical else {
+            return Ok(doc_id);
+        };
+        let [canonical] = canonical
+            .try_into()
+            .map_err(|_| QueryError::internal("a DocID resolved to another number of documents"))?;
+        Ok(Cow::Owned(canonical))
+    }
+
+    /// `error` naming its document as the caller did: `given` is the DocIDs the
+    /// request named. Access is checked under the canonical DocID, which a
+    /// caller that named an alias of it is not told.
+    pub(crate) async fn naming_given_doc_id(
+        &self,
+        error: QueryError,
+        given: Option<&[String]>,
+        fetcher: &dyn crate::fetcher::DocFetcher,
+    ) -> QueryError {
+        let QueryError::AcpCheckFailed {
+            operation,
+            mut doc_id,
+            message,
+        } = error
+        else {
+            return error;
+        };
+        if let Some(given) = given.filter(|given| !given.is_empty() && !given.contains(&doc_id)) {
+            match fetcher.canonical_doc_ids(given).await {
+                Ok(canonical) => {
+                    let named = canonical
+                        .and_then(|canonical| canonical.iter().position(|id| *id == doc_id));
+                    if let Some(at) = named {
+                        doc_id.clone_from(&given[at]);
+                    }
+                }
+                // Without the lookup the caller's name for the document is
+                // unknown, so the answer is the lookup's failure.
+                Err(lookup) => return lookup,
+            }
+        }
+        QueryError::AcpCheckFailed {
+            operation,
+            doc_id,
+            message,
+        }
     }
 
     /// Whether the app read validator, if any governs `collection`, lets this

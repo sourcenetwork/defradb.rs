@@ -441,14 +441,39 @@ fn a_request_bound_delegation_that_expires_before_submission_parks_its_change() 
     .unwrap();
 }
 
+/// Keep `old` as an alias of document `doc`, as a document migration does.
+async fn keep_alias(node: &Node, doc: &str, old: &str) {
+    let txn = node.database().new_txn(false).await.unwrap();
+    {
+        let systemstore = txn.systemstore().unwrap();
+        let stored = db::docid::map::get_doc_ref(&systemstore, doc)
+            .await
+            .unwrap()
+            .expect("a stored document");
+        db::docid::map::set_doc_id_alias(
+            &systemstore,
+            stored.collection_short_id,
+            stored.doc_short_id,
+            old,
+        )
+        .await
+        .unwrap();
+    }
+    txn.commit().await.unwrap();
+}
+
 const ENTRIES: &str = "name: Entries\nresources:\n  - name: parents\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n  - name: entries\n    relations:\n      - name: parent\n        types: [parents]\n    permissions:\n      - name: read\n      - name: update\n      - name: delete\n";
 
-/// A verified create whose `@policy(relation:)` field holds a spelling of its
-/// parent's DocID needs authority for the registration naming the parent's
-/// document: a delegation bound to the spelling is none.
+/// A verified create whose `@policy(relation:)` field holds an older DocID, or
+/// a spelling, of its parent needs authority for the registration naming the
+/// parent's document: a delegation bound to any other name of it is none.
 #[test]
-#[mantra_macros::req_test("defra.acp.doc_id_spelling.relation_value")]
+#[mantra_macros::req_test(
+    "defra.acp.doc_id_alias.create",
+    "defra.acp.doc_id_spelling.relation_value"
+)]
 fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
+    const OLD: &str = "bae-11111111-1111-5111-8111-111111111111";
     workers::block_on(async {
         let _serial = super::tests::SIGNING_STORE_GUARD.lock().await;
         let remote = Remote::new();
@@ -478,6 +503,7 @@ fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
             .as_str()
             .unwrap()
             .to_owned();
+        keep_alias(&node, &parent, OLD).await;
         let spelled = format!("bae-{}", parent["bae-".len()..].to_ascii_uppercase());
         let (user, signing) = user();
 
@@ -532,9 +558,10 @@ fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
         for (name, named, credential) in [
             (
                 "unowned",
-                spelled.as_str(),
+                OLD,
                 Box::new(|_: &str| SignerCredential::None) as CredentialOf,
             ),
+            ("by alias", OLD, bound(OLD)),
             ("by spelling", spelled.as_str(), bound(&spelled)),
         ] {
             let Attempt { doc, txn, response } =
@@ -558,6 +585,7 @@ fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
         // then a key the node holds for the signer.
         let mut registered = Vec::new();
         for (name, named, credential) in [
+            ("granted by alias", OLD, bound(&parent)),
             ("granted by spelling", spelled.as_str(), bound(&parent)),
         ] {
             registered.push(create(name, named.to_owned(), credential).await);
@@ -566,7 +594,7 @@ fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
         registered.push(
             create(
                 "held",
-                spelled.clone(),
+                OLD.to_owned(),
                 Box::new(|_: &str| SignerCredential::None),
             )
             .await,
@@ -595,7 +623,7 @@ fn a_verified_create_takes_authority_for_the_document_its_parent_names() {
             .map(|entry| entry["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         names.sort();
-        assert_eq!(names, ["granted by spelling", "held"]);
+        assert_eq!(names, ["granted by alias", "granted by spelling", "held"]);
         node.shutdown().await.unwrap();
     })
     .unwrap();

@@ -1253,7 +1253,7 @@ impl QueryRunner {
                         self.resolve_acp_decision_input(request).await
                     }
                     crate::prepared::PreparedInputKind::WriteValidation => {
-                        self.resolve_write_validation_input(request).await
+                        self.resolve_write_validation_input(inputs, request).await
                     }
                     crate::prepared::PreparedInputKind::ReadValidation => {
                         self.resolve_read_validation_input(request).await
@@ -1303,6 +1303,7 @@ impl QueryRunner {
 
     async fn resolve_write_validation_input(
         &self,
+        inputs: &crate::prepared::PreparedInputMemo,
         input: &crate::prepared::PreparedInputRequest,
     ) -> Result<std::sync::Arc<[u8]>> {
         let request: crate::access_hooks::write::WriteValidationInput =
@@ -1341,7 +1342,11 @@ impl QueryRunner {
                 update_input: &request.update_input,
                 update_ops: &request.update_ops,
             })
-            .await?;
+            .await
+            .map_err(|error| {
+                let aliases = inputs.named_aliases(&request.doc_ids);
+                crate::access_hooks::write::naming_aliases(error, &aliases)
+            })?;
         Ok(std::sync::Arc::from(b"ok".as_slice()))
     }
 

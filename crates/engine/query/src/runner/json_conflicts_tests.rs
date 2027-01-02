@@ -160,3 +160,77 @@ fn a_spelled_doc_id_is_decided_by_the_documents_access() {
     })
     .unwrap()
 }
+
+#[test]
+#[mantra_macros::req_test("defra.acp.doc_id_alias.read")]
+fn an_old_doc_id_reaches_the_access_checks_as_its_document() {
+    const ALICE: &str = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK";
+    const BOB: &str = "did:key:z6MkfDbWgu6PsKjEzQqNN2qS4o9J9JrA4bAr4wVHy29zPUWg";
+    const OLD: &str = "bae-22222222-2222-5222-8222-222222222222";
+    const NEW: &str = "bae-0f8fad5b-d9cb-469f-a165-70867728950e";
+    let query = format!(
+        r#"query {{ _jsonConflicts(collection: "Note", docID: "{OLD}", field: "meta") {{ path }} }}"#
+    );
+    let fetcher = || {
+        let fetcher = MockFetcher::new();
+        fetcher.keep_alias(OLD, NEW);
+        fetcher
+    };
+    workers::block_on(async {
+        let asked = Arc::new(Asked::default());
+        let runner = QueryRunner::new(fetcher(), vec![notes()]).with_read_validator(asked.clone());
+        let response = runner.execute(QueryRequest::new(query.clone())).await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(asked.0.pop(), Some(NEW.to_owned()));
+
+        let acp = Arc::new(acp::LocalDocumentACP::new(Arc::new(
+            acp::MemoryAcpStore::new(),
+        )));
+        let alice = identity::Did::new(ALICE).unwrap();
+        let bob = identity::Did::new(BOB).unwrap();
+        acp::DocumentACP::register_doc_object(acp.as_ref(), &alice, "policy", "notes", NEW, &[])
+            .await
+            .unwrap();
+        let mut protected = notes();
+        protected.policy = Some(schema::PolicyDescription::new("policy", "notes"));
+        let runner = QueryRunner::new(fetcher(), vec![protected]).with_acp(acp.clone());
+        let ask = |caller: identity::Did| {
+            runner.execute(QueryRequest::new(query.clone()).with_identity(Some(caller)))
+        };
+        // The mock fetcher cannot read conflicts, so a fetch answers with an
+        // error: a caller the document hides gets no rows and no fetch.
+        let response = ask(bob.clone()).await;
+        assert!(!response.has_errors(), "{:?}", response.errors);
+        assert_eq!(
+            response.data,
+            Some(serde_json::json!({ "_jsonConflicts": [] }))
+        );
+
+        // The owner, and a caller granted `reader`, get as far as the fetch.
+        let messages = |response: crate::QueryResponse| {
+            response
+                .errors
+                .into_iter()
+                .map(|error| error.message)
+                .collect::<Vec<_>>()
+        };
+        let unhidden = QueryRunner::new(fetcher(), vec![notes()]);
+        let unread = messages(unhidden.execute(QueryRequest::new(query.clone())).await);
+        assert!(!unread.is_empty());
+        assert_eq!(messages(ask(alice.clone()).await), unread);
+        acp::DocumentACP::add_actor_relationship(
+            acp.as_ref(),
+            &alice,
+            &bob,
+            "policy",
+            "notes",
+            NEW,
+            "reader",
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_eq!(messages(ask(bob).await), unread);
+    })
+    .unwrap()
+}

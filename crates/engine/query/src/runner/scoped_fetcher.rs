@@ -173,6 +173,10 @@ impl DocFetcher for ScopedFetcher {
         self.inner.blob_bytes(source, offset, len).await
     }
 
+    async fn canonical_doc_ids(&self, doc_ids: &[String]) -> Result<Option<Vec<String>>> {
+        self.inner.canonical_doc_ids(doc_ids).await
+    }
+
     async fn change_node_admin_relationship(
         &self,
         provider: Arc<dyn acp::DocumentACP>,

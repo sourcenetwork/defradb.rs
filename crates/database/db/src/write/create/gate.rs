@@ -76,6 +76,17 @@ pub(super) async fn create_gate(
     };
     let mut gate = crate::collection::create_gate::create_gate(schema, doc, policy.as_ref())
         .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
+    // The registration and `create` name each related document, not an alias
+    // of it (an older DocID a document migration kept).
+    for relationship in &mut gate.derived {
+        if let Some(canonical) =
+            crate::docid::map::alias_target(systemstore, &relationship.target_doc_id)
+                .await
+                .map_err(|error| query::error::QueryError::execution(error.to_string()))?
+        {
+            relationship.target_doc_id = canonical;
+        }
+    }
     if !gate.gated || context.dac_bypass() {
         return Ok(gate);
     }

@@ -25,6 +25,10 @@ impl DocFetcher for PreparationFetcher<'_> {
         self.base.blob_bytes(source, offset, len).await
     }
 
+    async fn canonical_doc_ids(&self, doc_ids: &[String]) -> Result<Option<Vec<String>>> {
+        self.base.canonical_doc_ids(doc_ids).await
+    }
+
     async fn get_all(&self, collection: &str) -> Result<Vec<Document>> {
         let mut docs = self.base.get_all(collection).await?;
         for (name, id, projected) in self.documents {

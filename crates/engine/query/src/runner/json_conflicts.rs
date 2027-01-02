@@ -28,6 +28,9 @@ impl QueryRunner {
             .get_collection(collection_name)
             .await?
             .ok_or_else(|| QueryError::collection_not_found(collection_name))?;
+        let doc_id = self
+            .decided_doc_id(doc_id, &collection, caller.as_ref(), fetcher)
+            .await?;
         if let Some(policy) = &collection.policy {
             let allowed = crate::txn::check_doc_read_access_as(
                 &self.context(),

@@ -113,6 +113,10 @@ impl DocFetcher for FetcherWrapper {
         self.get_fetcher().blob_bytes(source, offset, len).await
     }
 
+    async fn canonical_doc_ids(&self, doc_ids: &[String]) -> Result<Option<Vec<String>>> {
+        self.get_fetcher().canonical_doc_ids(doc_ids).await
+    }
+
     async fn get_all(&self, collection_name: &str) -> Result<Vec<Document>> {
         self.get_fetcher()
             .get_all(collection_name)

@@ -145,11 +145,13 @@ pub struct PreparedInputMemo {
     wanted: Arc<Wanted>,
 }
 
-/// The misses a pass recorded, and the relationship authorities prepared for
-/// the request. The map is allocated only when a relationship change uses it.
+/// The misses a pass recorded, and what else is kept for the request beside
+/// its answers. Each map is allocated only when a request uses it.
 struct Wanted {
     queue: SegQueue<PreparedInputRequest>,
     relationship_authorities: regolith::sync::OnceCell<RelationshipAuthorities>,
+    /// The alias the request named a document by, under its canonical DocID.
+    named_aliases: regolith::sync::OnceCell<HopscotchMap<String, String, RandomState>>,
 }
 
 type RelationshipAuthorities =
@@ -165,6 +167,7 @@ impl Default for PreparedInputMemo {
             wanted: Arc::new(Wanted {
                 queue: SegQueue::new(),
                 relationship_authorities: regolith::sync::OnceCell::new(),
+                named_aliases: regolith::sync::OnceCell::new(),
             }),
         }
     }
@@ -198,6 +201,27 @@ impl PreparedInputMemo {
             .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
             .get_or_insert(request, authority);
     }
+
+    /// Keeps that the request named document `canonical` by `alias`: an attempt
+    /// and the resolution of its inputs see the canonical DocID only.
+    pub(crate) fn keep_named_alias(&self, canonical: &str, alias: &str) {
+        self.wanted
+            .named_aliases
+            .get_or_init_racy(|| HopscotchMap::with_hasher(RandomState::default()))
+            .get_or_insert(canonical.to_owned(), alias.to_owned());
+    }
+
+    /// Each of `doc_ids` the request named by an alias, with that alias.
+    pub(crate) fn named_aliases(&self, doc_ids: &[String]) -> Vec<(String, String)> {
+        let Some(aliases) = self.wanted.named_aliases.get() else {
+            return Vec::new();
+        };
+        doc_ids
+            .iter()
+            .filter_map(|doc_id| Some((doc_id.clone(), aliases.get(doc_id)?)))
+            .collect()
+    }
+
     pub fn get(&self, request: &PreparedInputRequest) -> Option<Arc<[u8]>> {
         self.answers.get(request)
     }

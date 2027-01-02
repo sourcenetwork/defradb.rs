@@ -5,8 +5,11 @@
 //! holds the bidirectional mapping between short IDs and the public
 //! genesis-CID-derived DocIDs, plus a block-CID -> DocID ownership index.
 
+use std::borrow::Cow;
+
 use bytes::Bytes;
 use datastore::NamespaceView;
+use defra_core::doc_id::ParsedDocId;
 use kovan::Atom;
 use rapidhash::HashMapExt;
 use std::sync::Arc;
@@ -18,6 +21,7 @@ use storage::keys::doc_id_index::{
 use storage::keys::PieceOwnerKey;
 use storage::stores::Systemstore;
 
+use crate::database::DB;
 use crate::error::{Error, Result};
 
 const DOC_SHORT_ID_RESERVATION_SIZE: u64 = 1024;
@@ -322,6 +326,69 @@ pub async fn peek_doc_short_id(
     Ok(peek_doc_ref(systemstore, doc_id)
         .await?
         .and_then(|doc_ref| short_id_in(doc_ref, collection_short_id)))
+}
+
+/// The canonical DocID of the document `doc_id` names when `doc_id` is an
+/// alias of it: an older DocID a document migration kept. `None` when `doc_id`
+/// is canonical or names no document.
+///
+/// Two point reads, neither validated: only the migration writes an alias, so no
+/// concurrent transaction changes what one names, and a purge that removes it is
+/// seen by the write's own validated lookup.
+pub async fn alias_target(systemstore: &NamespaceView, doc_id: &str) -> Result<Option<String>> {
+    let Some(doc_ref) = peek_doc_ref(systemstore, doc_id).await? else {
+        return Ok(None);
+    };
+    let Some(bytes) = systemstore
+        .get_parts(
+            &DocShortIDToDocIDKey::new(doc_ref.doc_short_id).bytes(),
+            &[],
+        )
+        .await
+        .map_err(Error::from)?
+    else {
+        return Ok(None);
+    };
+    if bytes.as_ref() == doc_id.as_bytes() {
+        return Ok(None);
+    }
+    String::from_utf8(bytes.into())
+        .map(Some)
+        .map_err(|e| Error::InvalidDocument(format!("invalid utf-8 in doc-ID mapping: {e}")))
+}
+
+/// `doc_ids` with every alias replaced by its document's canonical DocID, or
+/// `None` when none is an alias ([`alias_target`]).
+pub async fn canonical_doc_ids(
+    systemstore: &NamespaceView,
+    doc_ids: &[String],
+) -> Result<Option<Vec<String>>> {
+    let mut resolved: Option<Vec<String>> = None;
+    for (index, doc_id) in doc_ids.iter().enumerate() {
+        if let Some(canonical) = alias_target(systemstore, doc_id).await? {
+            resolved.get_or_insert_with(|| doc_ids.to_vec())[index] = canonical;
+        }
+    }
+    Ok(resolved)
+}
+
+impl DB {
+    /// The canonical DocID of the document `doc_id` names, whether it is
+    /// written another way or is an alias: the DocID access is decided over.
+    /// For a caller with no transaction of the request's to read in.
+    pub async fn canonical_doc_id<'a>(&self, doc_id: &'a str) -> Result<Cow<'a, str>> {
+        let doc_id = ParsedDocId::canonical_text(doc_id);
+        let txn = self.new_txn(true).await?;
+        let found = match txn.systemstore() {
+            Ok(systemstore) => alias_target(&systemstore, &doc_id).await,
+            Err(error) => Err(error),
+        };
+        let _ = txn.discard();
+        Ok(match found? {
+            Some(canonical) => Cow::Owned(canonical),
+            None => doc_id,
+        })
+    }
 }
 
 /// Register an additional public DocID for an existing document, such as one

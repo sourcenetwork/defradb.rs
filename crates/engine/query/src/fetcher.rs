@@ -597,6 +597,17 @@ pub trait DocFetcher: MaybeSendSync {
         false
     }
 
+    /// `doc_ids` with every alias replaced by its document's canonical DocID,
+    /// or `None` when none is an alias. An alias is an older DocID a document
+    /// migration kept: reads and writes follow it to the document, but access
+    /// is decided over the canonical DocID only, so a caller that decides on a
+    /// DocID before it loads the document decides on these.
+    async fn canonical_doc_ids(&self, _doc_ids: &[String]) -> Result<Option<Vec<String>>> {
+        Err(crate::error::QueryError::execution(
+            "this fetcher cannot resolve a DocID alias",
+        ))
+    }
+
     /// Get documents by their IDs.
     ///
     /// Returns both the found documents and the IDs that were not found.
