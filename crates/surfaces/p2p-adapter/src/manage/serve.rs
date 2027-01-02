@@ -455,7 +455,7 @@ mod tests {
             _collection_name: &str,
             _doc_ids: Vec<String>,
             _timeout: Option<std::time::Duration>,
-        ) -> P2PResult<()> {
+        ) -> P2PResult<crate::DocSyncOutcome> {
             unimplemented!()
         }
         async fn sync_branchable_collection(&self, _collection_id: &str) -> P2PResult<()> {

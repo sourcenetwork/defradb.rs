@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::mock::update_vec;
 use crate::router::{
-    P2PError, P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest, ReplicatorInfo,
+    DocSyncOutcome, P2PError, P2POperations, P2PResult, P2pDocumentInfo, P2pDocumentRequest,
+    ReplicatorInfo,
 };
 
 /// Mock P2P operations for testing P2P handlers.
@@ -210,8 +211,8 @@ impl P2POperations for MockP2POperations {
         _collection_name: &str,
         _doc_ids: Vec<String>,
         _timeout: Option<std::time::Duration>,
-    ) -> P2PResult<()> {
-        Ok(())
+    ) -> P2PResult<DocSyncOutcome> {
+        Ok(DocSyncOutcome::default())
     }
 
     async fn sync_branchable_collection(&self, _collection_id: &str) -> P2PResult<()> {
@@ -320,7 +321,7 @@ impl P2POperations for FailingMockP2POperations {
         _collection_name: &str,
         _doc_ids: Vec<String>,
         _timeout: Option<std::time::Duration>,
-    ) -> P2PResult<()> {
+    ) -> P2PResult<DocSyncOutcome> {
         Err(P2PError::Internal(self.error.clone()))
     }
 

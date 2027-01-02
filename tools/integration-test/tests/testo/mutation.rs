@@ -97,8 +97,10 @@ mod update {
         mod size_constraint;
     }
     mod crdt {
+        mod counter_return;
         mod pcounter;
         mod pncounter;
+        mod restart;
     }
     mod embeddings {
         mod embedding;
@@ -121,6 +123,7 @@ mod update {
         mod int;
         mod json;
         mod one_to_many {
+            mod graphql_alias;
             mod simple;
             mod with_alias;
         }
@@ -145,6 +148,7 @@ mod update {
     mod with_null_input;
 }
 mod upsert {
+    mod after_soft_delete;
     mod counter_replication;
     mod date_time;
     mod simple;
