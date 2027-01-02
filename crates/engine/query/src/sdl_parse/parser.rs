@@ -62,6 +62,8 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) downsample_time_field: Option<String>,
     pub(super) downsample_retention: Option<String>,
     pub(super) retention_max_depth: Option<u64>,
+    /// `@docIDBitmap`: this node keeps the collection's DocID bitmap.
+    pub(super) docid_bitmap: bool,
     pub(super) is_dagless: bool,
     pub(super) is_branchable: bool,
     pub(super) policy: Option<PolicyConfig>,

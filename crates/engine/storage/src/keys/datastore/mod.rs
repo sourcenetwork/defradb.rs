@@ -8,6 +8,7 @@
 /// - View caching
 mod data_store_key;
 mod deferred_index_key;
+mod docid_bitmap;
 mod index_key;
 mod misc;
 mod vector_index_key;
@@ -17,6 +18,7 @@ mod tests;
 
 pub use data_store_key::*;
 pub use deferred_index_key::*;
+pub use docid_bitmap::*;
 pub use index_key::*;
 pub use misc::*;
 pub use vector_index_key::*;

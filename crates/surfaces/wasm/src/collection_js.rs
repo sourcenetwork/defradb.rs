@@ -55,6 +55,8 @@ pub struct CollectionJs<'a> {
     view_head_merge: schema::ViewHeadMerge,
     #[serde(rename = "ViewSourceRetention")]
     view_source_retention: schema::ViewSourceRetention,
+    #[serde(rename = "DocIDBitmap", skip_serializing_if = "std::ops::Not::not")]
+    docid_bitmap: bool,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
     #[serde(rename = "IsDagless", skip_serializing_if = "std::ops::Not::not")]
@@ -183,6 +185,7 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             view_storage: collection.view_storage,
             view_head_merge: collection.view_head_merge,
             view_source_retention: collection.view_source_retention,
+            docid_bitmap: collection.docid_bitmap,
             is_branchable: collection.is_branchable,
             is_dagless: collection.is_dagless,
             is_embedded_only: collection.is_embedded_only,

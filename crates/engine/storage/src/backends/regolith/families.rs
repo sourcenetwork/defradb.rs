@@ -248,6 +248,11 @@ static FAMILIES: [Family; 34] = [
         Class::Ordinary,
     ),
     family(b"/index/", &[Part::Uvarint, Part::Uvarint], Class::Ordinary),
+    // One collection's DocID bitmap, written only by blind merges and read
+    // without parts when a count decides nothing.
+    family(b"d/docid-bitmap/", &[Part::Uvarint], Class::Ordinary),
+    // The marker that says one collection's DocID bitmap was rebuilt at open.
+    family(b"d/docid-bitmap-built/", &[Part::Uvarint], Class::Ordinary),
     // A view item's position (`keys::ViewPositionKey`), scoped to its view
     // collection and generation. Before `d/`, or a generation's range delete
     // could reach document values.

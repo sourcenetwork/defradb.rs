@@ -217,6 +217,17 @@ pub struct CollectionVersion {
     )]
     pub retention_max_depth: Option<u64>,
 
+    /// Whether this collection keeps a DocID bitmap that answers its unfiltered
+    /// `COUNT`. Node-local: it decides storage this node keeps, so it stays out
+    /// of the collection's identity (the CID) and out of replication, and it is
+    /// omitted from the stored collection JSON unless the collection opts in
+    /// (Go has no such field).
+    #[serde(
+        rename = "DocIDBitmap",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub docid_bitmap: bool,
     /// Whether `@dagless` keeps each document as its current value only: no
     /// commit blocks, history, signatures or replication.
     #[serde(
@@ -345,6 +356,7 @@ impl CollectionVersion {
             downsample_retention: None,
             downsample_source: None,
             retention_max_depth: None,
+            docid_bitmap: false,
             is_dagless: false,
             is_branchable: false,
             is_embedded_only: false,

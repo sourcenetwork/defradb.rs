@@ -218,6 +218,11 @@ impl DbMergeHandler {
             None => CollectionVersion::new(&collection_name, &version_id, &collection_id, fields),
         };
         schema.is_active = false;
+        // The bitmap is node-local and never replicated, so a synced version
+        // never takes the peer's setting: the overlay above carries this node's
+        // own value, because the bitmap is keyed by the root and every version
+        // of a root shares it. A new root starts without one. The value is read
+        // again in the write transaction below, which a patch may precede.
         // This block is a definition, whatever stood in for it before.
         schema.is_placeholder = false;
         // A type a view's output embeds is held as the node that added the
@@ -428,6 +433,17 @@ impl DbMergeHandler {
                     .filter(|previous| previous.source_collection_id == source.source_collection_id)
                     .and_then(|previous| previous.transform.clone());
             }
+            // The predecessor can disappear before this transaction, and a
+            // governed initial definition can join an existing root.
+            schema.docid_bitmap = crate::definition::loader::get_collections_by_collection_id(
+                &systemstore,
+                &collection_id,
+            )
+            .await
+            .map_err(MergeError::Database)?
+            .into_iter()
+            .find(|version| !version.is_placeholder)
+            .is_some_and(|version| version.docid_bitmap);
             if let Some(error) = self.chunk_parent_error(&systemstore, &schema).await? {
                 return Ok(definition_chunks::reject_chunk_settings(&schema, &error));
             }
