@@ -40,6 +40,8 @@
             // legacy whole-key position records during a drain or rebuild.
             { path: "crates/database/db/src/collection/ops/truncate/", source: "content", pattern: "*/deferred.rs" },
             { path: "crates/database/db/src/index/deferred/", source: "content", pattern: "*.rs" },
+            // A record arriving between an encrypted index's deletion and recreation.
+            { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/encrypted_index_client.rs" },
             // These DB tests cover arrival retention, marking and visibility.
             { path: "crates/database/db/tests/read/", source: "content", pattern: "arrival_transactions.rs" },
             { path: "crates/database/db/tests/read/update_visibility/", source: "content", pattern: "arrivals.rs" },

@@ -1,6 +1,7 @@
 mod add;
 mod caller_identity;
 mod delete;
+mod lifecycle;
 mod list;
 mod missing_collection;
 mod patch;
