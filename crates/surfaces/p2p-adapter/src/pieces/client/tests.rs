@@ -35,6 +35,8 @@ struct FakeLink {
 
 enum Behaviour {
     Serves(Arc<Harness>),
+    /// Serves the list, and zero bytes for every piece range.
+    LiesAboutPieces(Arc<Harness>),
     Refuses,
     Lies,
     Silent,
@@ -79,6 +81,10 @@ impl PeerLink for FakeLink {
             Some(Behaviour::Serves(harness)) => {
                 Ok(harness.server.answer(peer, request.clone()).await)
             }
+            Some(Behaviour::LiesAboutPieces(harness)) => Ok(match request.want {
+                Want::List => harness.server.answer(peer, request.clone()).await,
+                Want::Stored { start, end } => PieceReply::Bytes(vec![0u8; (end - start) as usize]),
+            }),
             Some(Behaviour::Refuses) | None => Ok(PieceReply::Refused("not yours".into())),
             Some(Behaviour::Lies) => Ok(match request.want {
                 Want::List => PieceReply::Bytes(b"junk".to_vec()),
@@ -406,6 +412,67 @@ async fn bad_bytes_are_not_stored_and_that_peer_is_not_asked_again() {
         .filter(|(asked, _)| *asked == liar)
         .count();
     assert_eq!(from_liar, 1, "the liar is asked once and not again");
+}
+
+#[nuclei::test]
+#[mantra_macros::req_test("defra.piece.fetch.verify")]
+async fn corrupt_piece_bytes_are_not_stored_and_another_peer_is_asked() {
+    let (harness, created) = served_and_created(SDL).await;
+    let root = root_of(&harness, &created).await;
+    let list = list_of(&harness, root).await;
+    let doc_id = created.doc_id.as_str();
+    let block = created.audio_block;
+    let liar = peer("peer-liar");
+    let serving = peer("peer-serving");
+
+    let alone = reader(
+        SDL,
+        vec![(liar.clone(), Behaviour::LiesAboutPieces(harness.clone()))],
+    )
+    .await;
+    let rx = alone
+        .start(vec![liar.clone()], vec![list_item(doc_id, block, root)])
+        .await;
+    whole(rx).await;
+    let rx = alone
+        .start(vec![liar.clone()], piece_items(&list, doc_id, block, root))
+        .await;
+    let end = timeout(PATIENCE * 20, rx.end()).await.unwrap().unwrap();
+    assert!(matches!(end, End::Unavailable(_)), "got {end:?}");
+    let store = alone.db.piece_store();
+    for entry in list.entries() {
+        assert!(
+            store.get(entry.hash()).await.unwrap().is_none(),
+            "the piece {} is not held",
+            entry.hash()
+        );
+    }
+
+    let reader = reader(
+        SDL,
+        vec![
+            (liar.clone(), Behaviour::LiesAboutPieces(harness.clone())),
+            (serving.clone(), Behaviour::Serves(harness.clone())),
+        ],
+    )
+    .await;
+    let peers = vec![liar, serving];
+    let rx = reader
+        .start(peers.clone(), vec![list_item(doc_id, block, root)])
+        .await;
+    whole(rx).await;
+    let rx = reader
+        .start(peers, piece_items(&list, doc_id, block, root))
+        .await;
+    whole(rx).await;
+    let store = reader.db.piece_store();
+    let held = store.get_list(root).await.unwrap().unwrap();
+    let all: Vec<std::ops::Range<u64>> = std::iter::once(0..held.total_len()).collect();
+    assert!(store
+        .unfetched(doc_id, &held, &all)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[nuclei::test]
