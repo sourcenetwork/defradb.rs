@@ -277,10 +277,13 @@ async fn readable<'a>(
     if owed {
         return Ok(None);
     }
-    let index = index_manager
+    let index = match index_manager
         .read_index(datastore, systemstore, lens_store, collection, index_name)
         .await
-        .map_err(|e| QueryError::execution(e.to_string()))?;
+    {
+        Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => return Ok(None),
+        result => result.map_err(|e| index_read_query_error(e, None))?,
+    };
     match (index, presence) {
         (Some(index), _) => Ok(Some(index)),
         (None, Presence::Optional) => Ok(None),

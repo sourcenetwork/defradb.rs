@@ -97,19 +97,17 @@ impl<'a> LiveDocs<'a> {
     /// `None` once it is deleted.
     pub(crate) async fn get(&mut self, doc_short_id: u64) -> Result<Option<Document>> {
         let other = |e: crate::error::Error| Error::Other(e.to_string());
-        if self.for_read && self.reads_as_stored().await? {
-            return self
-                .collection
-                .read_stored_hint(self.datastore, doc_short_id)
+        let doc = if self.for_read {
+            let with_version = !self.reads_as_stored().await?;
+            self.collection
+                .read_query_hint(self.datastore, doc_short_id, with_version)
                 .await
-                .map_err(other);
-        }
-        let Some(mut doc) = self
-            .collection
-            .read_hint(self.datastore, doc_short_id)
-            .await
-            .map_err(other)?
-        else {
+        } else {
+            self.collection
+                .read_hint(self.datastore, doc_short_id)
+                .await
+        };
+        let Some(mut doc) = doc.map_err(other)? else {
             return Ok(None);
         };
         let Some(lens_store) = self.lens_store else {

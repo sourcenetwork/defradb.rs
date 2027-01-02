@@ -1,15 +1,15 @@
 //! Index scan implementation for LensedDocFetcher.
 
 use rapidhash::{HashSetExt, RapidHashSet};
+use storage::index::IndexIterator;
 
 use defra_core::thread_bounds::MaybeBoxFuture;
 use query::planner::index_selection::{IndexScanParams, IndexScanType};
-use storage::index::IndexIterator;
 
 use crate::collection::loader::get_collection_with_lazy_load_query;
 use crate::error::index_read_query_error;
 use crate::index::IndexManager;
-use crate::read::seek::apply_cursor_seek_to_iterator;
+use crate::read::seek::{apply_cursor_seek_to_iterator, collect_with_limit};
 
 use super::LensedDocFetcher;
 
@@ -30,7 +30,7 @@ impl LensedDocFetcher {
             collection.crdts(),
         )
         .map_err(|e| query::error::QueryError::execution(format!("index manager error: {}", e)))?;
-        let Some(index) = index_manager
+        let index = match index_manager
             .read_index(
                 &datastore,
                 &systemstore,
@@ -39,9 +39,10 @@ impl LensedDocFetcher {
                 &params.index_name,
             )
             .await
-            .map_err(|e| index_read_query_error(e, None))?
-        else {
-            return Ok(None);
+        {
+            Ok(Some(index)) => index,
+            Ok(None) | Err(crate::Error::DeferredIndexOverlayOutgrown { .. }) => return Ok(None),
+            Err(error) => return Err(index_read_query_error(error, None)),
         };
         let count = crate::read::index_count::count_index_scan(
             &index,
@@ -172,12 +173,13 @@ impl LensedDocFetcher {
         })?;
 
         let index = index_manager
-            .read_index(
+            .read_index_for_scan(
                 &datastore,
                 &systemstore,
                 Some(&self.lens_store),
                 &collection,
                 &params.index_name,
+                params.cursor_seek.as_ref(),
             )
             .await
             .map_err(|e| index_read_query_error(e, None))?
@@ -190,56 +192,6 @@ impl LensedDocFetcher {
 
         let limit = params.limit;
         let offset = params.offset;
-
-        async fn collect_with_limit<I>(
-            iter: &mut I,
-            limit: Option<u64>,
-            offset: u64,
-            value_filter: Option<&query::planner::index_selection::ScanValueFilter>,
-            budget: &mut workers::Budget,
-        ) -> Result<(Vec<u64>, u64), query::error::QueryError>
-        where
-            I: IndexIterator,
-        {
-            let mut entries = Vec::new();
-            let mut skipped = 0u64;
-            let mut total_iterated = 0u64;
-
-            loop {
-                budget.spend(1).await;
-                let Some(entry) = iter
-                    .next()
-                    .await
-                    .map_err(|e| index_read_query_error(e.into(), Some("index iteration error")))?
-                else {
-                    break;
-                };
-                total_iterated += 1;
-
-                if let Some(filter) = value_filter {
-                    if let Some(first_value) = entry.values.first() {
-                        if !filter.matches_value(first_value) {
-                            continue;
-                        }
-                    }
-                }
-
-                if skipped < offset {
-                    skipped += 1;
-                    continue;
-                }
-
-                entries.push(entry.doc_short_id);
-
-                if let Some(lim) = limit {
-                    if entries.len() >= lim as usize {
-                        break;
-                    }
-                }
-            }
-
-            Ok((entries, total_iterated))
-        }
 
         let vf = params.value_filter.as_ref();
         let (raw_doc_short_ids, raw_fetches): (Vec<u64>, u64) = match &params.scan_type {

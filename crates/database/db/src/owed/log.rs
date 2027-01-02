@@ -2,7 +2,8 @@
 
 use datastore::NamespaceView;
 use rapidhash::{HashSetExt, RapidHashSet};
-use storage::corekv::{AppendLog, IterOptions};
+use std::ops::ControlFlow;
+use storage::corekv::{AppendLog, IterOptions, Writer};
 
 use super::{Error, Result};
 
@@ -52,11 +53,11 @@ pub(crate) async fn first_page(
     Ok(entries)
 }
 
-/// Every item `log` owes as `datastore` sees it, with those its own
-/// transaction appended, which have no position yet.
+/// Distinct owed items, stopping at the first witness of overflow.
 pub(crate) async fn waiting(
     datastore: &NamespaceView,
     log: &AppendLog,
+    limit: usize,
 ) -> Result<RapidHashSet<u64>> {
     let mut items = RapidHashSet::new();
     let mut iter = datastore
@@ -64,10 +65,29 @@ pub(crate) async fn waiting(
         .await?;
     while let Some(pair) = iter.next().await? {
         items.insert(item(&pair.value)?);
+        if items.len() > limit {
+            iter.close().await?;
+            return Ok(items);
+        }
     }
     iter.close().await?;
-    for entry in datastore.appended(log).await? {
-        items.insert(item(&entry)?);
-    }
+    let mut valid = Ok(());
+    datastore.visit_appended(log, &mut |entry| {
+        match item(entry) {
+            Ok(id) => {
+                items.insert(id);
+            }
+            Err(error) => {
+                valid = Err(error);
+                return ControlFlow::Break(());
+            }
+        }
+        if items.len() > limit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })?;
+    valid?;
     Ok(items)
 }

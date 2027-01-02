@@ -176,7 +176,9 @@ impl DB {
             let record = RootRecord::load(&datastore, root_id, query.short).await?;
             let fill = Fill::load(&datastore, root_id, query.short).await?;
             let log = sync_query_log(root_id, query.short);
-            let waiting = crate::owed::waiting(&datastore, &log).await?.len();
+            let waiting = crate::owed::waiting(&datastore, &log, usize::MAX)
+                .await?
+                .len();
             Ok::<_, Error>(Some(SyncQueryStatus {
                 id: query.id.clone(),
                 state: state(fill.is_some()),
