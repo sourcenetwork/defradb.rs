@@ -26,6 +26,13 @@ testo query::simple::with_similarity_hnsw_small_index::a_small_hnsw_index_finds_
 # Rust reports a GraphQL validation error for a collection added after the read-only transaction starts; Go reports "collection not found".
 testo txn::query_snapshot::read_only_transactions_hide_later_collection_definitions
 
+# Go counts one group instead of the visible author and the shared null after filtering.
+testo query::one_to_one::root_grouped_count::filtered_reverse_relation
+# Go counts one group for two distinct reverse _authorID values.
+testo query::one_to_one::root_grouped_count::reverse_id
+# Go projects two distinct author IDs but returns one group for COUNT by author.
+testo query::one_to_one::root_grouped_count::reverse_relation
+
 # A patch that fails on its missing migration module: Go keeps the patch's deletion of
 # the `Empty` version in the transaction, so the query after the commit fails with
 # "collection not found"; Rust rolls the whole failed statement back.

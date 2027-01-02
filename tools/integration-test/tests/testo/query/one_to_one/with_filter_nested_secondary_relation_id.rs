@@ -538,9 +538,7 @@ fn nested_selection_resolves_secondary_ids_before_filtering() {
     TestCase::from_actions(actions).execute();
 }
 
-#[test]
-#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
-fn inaccessible_secondary_relation_id_is_hidden() {
+fn private_publisher() -> Vec<Actions> {
     let policy = r#"
 description: a policy for private publishers
 name: private_publishers
@@ -563,7 +561,7 @@ resources:
     types:
     - actor
 "#;
-    TestCase::from_actions(vec![
+    vec![
         AddDACPolicy {
             policy: policy.into(),
             expected_data: json!({"policyID": m::nonempty_string()}),
@@ -606,6 +604,14 @@ resources:
             ..Default::default()
         }
         .into(),
+    ]
+}
+
+#[test]
+#[mantra_macros::req_test("defra.query.one_to_one.nested_relation_id")]
+fn inaccessible_secondary_relation_id_is_hidden() {
+    let mut actions = private_publisher();
+    actions.extend([
         Request {
             request: "query { Book { title _publisherID } }".into(),
             expected_data: json!({"Book": [{"title": "public", "_publisherID": null}]}),
@@ -624,6 +630,31 @@ resources:
             ..Default::default()
         }
         .into(),
-    ])
-    .execute();
+    ]);
+    TestCase::from_actions(actions).execute();
+}
+
+#[test]
+#[mantra_macros::req_test("go.query.simple.aggregate.count-group-by")]
+fn hidden_publisher_and_missing_publisher_share_a_group() {
+    let mut actions = private_publisher();
+    actions.push(
+        AddDoc {
+            collection: "Book".into(),
+            doc_map: Some(json!({"title": "unlinked"})),
+            ..Default::default()
+        }
+        .into(),
+    );
+    for field in ["publisher", "_publisherID"] {
+        actions.push(
+            Request {
+                request: format!("{{ COUNT(Book: {{groupBy: [{field}]}}) }}").into(),
+                expected_data: json!({"COUNT": 1}),
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+    TestCase::from_actions(actions).execute();
 }

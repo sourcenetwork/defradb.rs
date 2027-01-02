@@ -257,9 +257,10 @@ A bare `query { AVG }` (likewise `COUNT`, `SUM`, `MIN`, `MAX`) fails with `aggre
 # `go.query.simple.aggregate.count-group-by`: `COUNT` with `groupBy` counts groups
 
 - **Parents:** ["go.query.simple.aggregate"]
-- **Scenarios:** ["query.simple.with-count-with-group-by-all-same-group-value", "query.simple.with-count-with-group-by-and-filter", "query.simple.with-count-with-group-by-on-empty-collection", "query.simple.with-count-with-group-by-on-multiple-fields", "query.simple.with-count-with-group-by-on-single-field"]
+- **Scenarios:** ["query.simple.with-count-with-group-by-all-same-group-value", "query.simple.with-count-with-group-by-and-filter", "query.simple.with-count-with-group-by-on-empty-collection", "query.simple.with-count-with-group-by-on-multiple-fields", "query.simple.with-count-with-group-by-on-single-field", "query::one_to_one::root_grouped_count::reverse_relation", "query::one_to_one::root_grouped_count::reverse_id", "query::one_to_one::root_grouped_count::filtered_reverse_relation", "query::one_to_one::root_grouped_count::stored_relation", "query::one_to_one::with_filter_nested_secondary_relation_id::hidden_publisher_and_missing_publisher_share_a_group"]
 
 `COUNT(Users: {groupBy: [Age]})` returns the number of distinct groups (distinct value tuples for `[Age, Name]`), 0 on an empty collection, 1 when all documents share a value, and applies `filter` before grouping.
+For a one-to-one relation, `COUNT(Book: {groupBy: [author]})` and `COUNT(Book: {groupBy: [_authorID]})` count distinct author IDs even when `Author` holds the link. Books with no visible author share one null group.
 
 # `go.query.simple.aggregate.sum`: `SUM`
 

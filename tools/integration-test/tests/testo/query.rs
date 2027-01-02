@@ -190,6 +190,7 @@ mod one_to_many_to_one {
     mod with_sum_order_limit;
 }
 mod one_to_one {
+    mod root_grouped_count;
     mod simple;
     mod with_clashing_id_field;
     mod with_count_filter;

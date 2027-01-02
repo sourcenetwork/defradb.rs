@@ -287,6 +287,11 @@ theorems use `[propext]`; both `*_preserves_revocations` theorems use no axioms.
 Explicit admission (`PincExplicitAdmission`): `confirmation_requires_response`
 uses `[propext]`; the other two theorems use no axioms.
 
+Root grouped counts (`RootGroupedCount`):
+
+- `RootGroupedCount.projected`, `hidden`: `[propext]`. Both reverse spellings use the visible ID; a hidden link shares the missing key.
+- `RootGroupedCount.primary`: *(no axioms)*. A stored link needs no reverse lookup.
+
 Explain plan shape (`ExplainPlanShape`):
 
 - `keep_wrapper`, `scan_reachable`, `ignore_attribute`: `[propext]`.
