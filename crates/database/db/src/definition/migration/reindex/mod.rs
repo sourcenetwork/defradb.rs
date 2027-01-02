@@ -47,7 +47,7 @@ use crate::index::pages::PAGE_ITEMS;
 use crate::DB;
 
 pub use owed::ReindexReport;
-pub(crate) use owed::{owe_reindex, owed_failure, owed_status, reindex_owed};
+pub(crate) use owed::{owe_reindex, owed_failure, owed_status, reindex_owed, reindex_rebuilds};
 use page::{ReindexPage, Step};
 
 impl DB {

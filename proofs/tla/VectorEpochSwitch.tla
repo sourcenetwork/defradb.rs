@@ -9,6 +9,8 @@
 \* VectorIndex::cleanup_page and VectorIndex::save; crates/database/db/src/collection/ops/truncate/deferred.rs
 \* DB::truncate_deferred_indexes and VectorEpochStartPage;
 \* crates/database/db/src/index/vector/epoch_cleanup.rs begin, cleanup and CleanupPage.
+\* A clear of a reindex or a drop under way across the switch, and a merge
+\* under way beside such a clear, are DiskAnnMergeClear.tla.
 \* This family describes one switch. VectorEpochIdentity.tla additionally
 \* covers two switches, an aborted preparation, restart, drop and cache identity.
 EXTENDS Integers, FiniteSets

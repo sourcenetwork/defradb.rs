@@ -32,6 +32,14 @@ A `CREATE TABLE` with an `AS` query is unsupported. Both inferred columns and an
 
 In a single-table `SELECT`, `UPDATE` or `DELETE`, or a `SELECT` with a join, a `WHERE` predicate using `LIKE` or `ILIKE` with an explicit `ESCAPE` clause fails with SQLSTATE `42601` and `unsupported SQL: ESCAPE on LIKE or ILIKE`. This includes `NOT LIKE` and `NOT ILIKE`. A rejected mutation leaves the rows unchanged.
 
+# `defra.pg_compat.distinct_instant`: Timestamp DISTINCT compares instants
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["pg_compat::distinct_instant::distinct_uses_instants_only_for_timestamp_columns", "handler::query_distinct::tests::distinct_preserves_the_representative_and_rejects_invalid_timestamps"]
+- **Scope:** "`crates/database/pg-compat/src/handler/query_distinct.rs` exercises malformed stored timestamps and explicit versus absent cells that a SQL insert cannot distinguish."
+
+For a simple `SELECT DISTINCT`, compare timestamp columns by instant and text columns by exact spelling. Keep one original result row per projected tuple, including one representative for repeated nulls. Two offset spellings of the same instant compare equal only in the timestamp column. A non-null timestamp that cannot be read reports `22007` and `invalid timestamp in DISTINCT key` rather than returning partial rows.
+
 # `defra.pg_compat.signed_literals`: Unary signs on SQL literals
 
 - **Parents:** ["defra"]
@@ -108,6 +116,14 @@ Any other aggregate argument that is not a column, `*` for `COUNT`, or a `COUNT`
 
 - **Parents:** ["defra"]
 
+# `defra.pg_compat.table_route`: New table names must route to user documents
+
+- **Parents:** ["defra.pg_compat.catalog"]
+- **Scenarios:** ["pg_compat::table_route::table_names_must_not_select_introspection", "wire::introspection_tables_never_reach_the_schema_manager"]
+- **Scope:** "`crates/database/pg-compat/tests/wire.rs` records schema manager calls. The Testo node cannot observe attempts to create a collection that its schema validator would reject."
+
+`CREATE TABLE` refuses `__schema`, `__type` and `__typename`, including quoted names, before creating a collection or publishing keys. The listener reports `42601` with `unsupported SQL: table name is reserved for GraphQL introspection`. Other names remain available for document queries.
+
 # `defra.pg_compat.catalog.routing`: A catalog statement runs only when all its operations are supported
 
 - **Parents:** ["defra.pg_compat.catalog"]
@@ -168,6 +184,14 @@ A numeric predicate accepts a unary plus on its operand, including `+$1`. In a t
 Parentheses around a literal or signed parameter preserve its value. Mixed unary signs apply equally to numeric literals and bound numbers. With `-50` bound to `$1`, `-$1` and `(+ -$1)` both mean `50`. Both `+ -42` and `- +42` compare as `-42` on numeric columns and as the text `-42` on text columns.
 
 In ordinary single-quoted patterns, `%` is a wildcard and `"` is literal. Explicit `ESCAPE`, any backslash (including `\b`, `\%` and `\_`) and the single-character wildcard `_` fail with `42601`. This includes `_` in numeric operands such as `1_0` and `CAST(1_0 AS TEXT)`. Escape strings (`E'…'`), dollar-quoted strings and Unicode escape strings (`U&'…'`) are outside this pattern contract.
+
+# `defra.pg_compat.page_range`: Oversized page bounds are numeric errors
+
+- **Parents:** ["defra.pg_compat.parameters"]
+- **Scenarios:** ["pg_compat::page_range::page_overflow_never_becomes_an_open_window", "bridge::tests::page_bounds_fit_a_signed_bigint_before_dispatch"]
+- **Scope:** "`crates/database/pg-compat/src/bridge/tests.rs` checks translated query text and join plan bounds before execution. Testo sees rows and errors but not the actual page size passed to the engine."
+
+An uncast nonnegative integer above `9223372036854775807` in `LIMIT` or `OFFSET` fails with SQLSTATE `22003` and `LIMIT/OFFSET value is out of range for bigint` before a plain or joined table query runs. This includes quoted integers and bound parameters. The maximum itself is valid. `NULL` omits only its own bound; zero remains a real bound. Explicit JOIN casts keep their separate `42601` cast checks.
 
 # `defra.pg_compat.null_window`: A NULL page bound is omitted independently
 

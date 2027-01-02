@@ -52,6 +52,37 @@ fn complete_through() -> DateTime<FixedOffset> {
 }
 
 #[test]
+fn window_start_can_underflow_before_the_timestamp_does() {
+    let db = database();
+    let plan = plan();
+    let mut reading = sample(0, 1, 7);
+    reading.time = document::parse_rfc3339("1677-09-21T00:12:43.145224193Z").unwrap();
+    assert_eq!(timestamp_nanos(&reading.time).unwrap(), i64::MIN + 1);
+    let error = db
+        .aggregate_samples_into_windows(&plan, vec![reading], complete_through())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("downsample window start is outside the signed nanosecond range"),
+        "{error}"
+    );
+    // An exact endpoint still fits. A fractional negative timestamp floors, not truncates.
+    for (stamp, width, start) in [
+        (i64::MIN, 1, i64::MIN),
+        (
+            -9_223_372_036_000_000_000,
+            1_000_000_000,
+            -9_223_372_036_000_000_000,
+        ),
+        (-1, 1_000_000_000, -1_000_000_000),
+        (0, 1_000_000_000, 0),
+    ] {
+        let time = datetime_from_nanos(stamp).unwrap();
+        assert_eq!(bucket_start_nanos(&time, width).unwrap(), start);
+    }
+}
+#[test]
 fn a_cutoff_cannot_hide_an_earlier_unprocessed_commit() {
     let db = database();
     let reading = |millis, height, value| {

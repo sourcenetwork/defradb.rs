@@ -25,13 +25,20 @@ pub fn encode_response(
     requested_fields: &[String],
 ) -> PgWireResult<Response> {
     let fields = resolve_fields(collection, requested_fields);
-    let field_infos = build_field_infos(&fields);
+    encode_rows(data.iter(), &fields)
+}
+
+pub(crate) fn encode_rows<'a>(
+    data: impl ExactSizeIterator<Item = &'a JsonValue>,
+    fields: &[(String, Type)],
+) -> PgWireResult<Response> {
+    let field_infos = build_field_infos(fields);
     let schema = Arc::new(field_infos);
 
     let mut rows = Vec::with_capacity(data.len());
     for doc in data {
         let mut encoder = DataRowEncoder::new(schema.clone());
-        for (name, pg_type) in &fields {
+        for (name, pg_type) in fields {
             let value = doc.get(name);
             encode_value(&mut encoder, value, pg_type)?;
         }
@@ -331,7 +338,10 @@ fn text_field(name: &str) -> FieldInfo {
 }
 
 /// Resolve which fields to include, returning (name, pg_type) pairs.
-fn resolve_fields(collection: &CollectionVersion, requested: &[String]) -> Vec<(String, Type)> {
+pub(crate) fn resolve_fields(
+    collection: &CollectionVersion,
+    requested: &[String],
+) -> Vec<(String, Type)> {
     let use_all = requested.is_empty() || requested.iter().any(|f| f == "*");
 
     if use_all {

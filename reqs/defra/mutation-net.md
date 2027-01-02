@@ -55,6 +55,16 @@ For `numbers: [Int!] @constraints(size: 2)`, creating or updating with a two-ele
 
 `UTC_NOW` as an add, update or upsert input value, or as `@default(value: UTC_NOW)`, stores the current UTC timestamp. Every `UTC_NOW` within one request resolves to the same timestamp, so two aliased mutations in one request return equal `created` values.
 
+# `defra.mutation.counter_result`: An update returns the new counter total
+
+- **Parents:** ["go.mutation.crdt", "go.mutation.update"]
+- **Scenarios:** ["mutation::update::crdt::counter_return::a_filtered_counter_update_returns_the_new_total"]
+
+When a filtered update adds to or subtracts from an integer PN counter, the
+returned row has the matching document's ID and its new total, not the amount
+added or subtracted. A separate read gives the same total and shows that the
+other documents kept their values.
+
 # `go.mutation.field_kinds.other_scalars`: Boolean, String, Blob and DateTime scalars round-trip
 
 - **Parents:** ["go.mutation.field_kinds"]
@@ -148,6 +158,17 @@ A query by document ID returns `null`, `[]` or `[null]` according to which value
 
 With no document matching `filter`, `upsert_Users` creates one from `add` and returns it; with exactly one match it applies `update` to that document (including changing the filtered field, `name` "Bob" to "John") and returns the updated document.
 
+# `defra.mutation.upsert.deleted`: A filtered upsert ignores a deleted match
+
+- **Parents:** ["go.mutation.upsert"]
+- **Scenarios:** ["mutation::upsert::after_soft_delete::a_filtered_upsert_creates_beside_a_tombstone_then_updates_only_the_live_row"]
+
+A deleted row does not count as a live match. If `add` would recreate its
+identity, the upsert refuses with `a document with the given ID has been
+deleted` and names that ID. No live row appears. Different content creates
+a new row under a different ID. A later upsert updates that live row and
+leaves the original tombstone and its values unchanged.
+
 # `go.mutation.upsert.errors`: Upsert rejects ambiguous or missing arguments
 
 - **Parents:** ["go.mutation.upsert"]
@@ -228,6 +249,16 @@ and the deleted document still has only the create and delete commits.
 - **Scenarios:** ["mutation.delete.without-sub-selection", "mutation.delete.without-sub-selection-fields", "mutation.special.test-mutation-invalid-mutation"]
 
 An unknown mutation field fails with `Cannot query field "dostuff_User" on type "Mutation".`; `delete_User` without a selection set fails with `Field "delete_User" of type "[User]" must have a sub selection.`; an empty selection set fails with a `Syntax Error GraphQL` error.
+
+# `defra.mutation.relation.update_alias`: A malformed author ID leaves the book linked to its author
+
+- **Parents:** ["go.mutation.relation"]
+- **Scenarios:** ["mutation::update::field_kinds::one_to_many::graphql_alias::an_invalid_graphql_author_update_preserves_the_existing_relation"]
+
+A GraphQL `update_Book` that supplies a malformed document ID in `input.author`
+returns the invalid-ID error. Both `_authorID` and `author` still point to the
+original author. Supplying a valid ID through the same field changes both on
+the same book.
 
 # `go.mutation.relation.one_to_many_link`: Linking a one-to-many from the many side
 
@@ -475,6 +506,15 @@ Replacing a `[DateTime!]` or `[DateTime]` element with the same instant at a dif
 
 Scope: `whole_document_put_preserves_only_untouched_legacy_registers` seeds a legacy document directly and checks that saving an unrelated field preserves untouched register bytes and priorities.
 
+# `defra.crdt.edit_after_restart`: Text and JSON edits survive a restart and can continue
+
+- **Parents:** ["defra"]
+- **Scenarios:** ["mutation::update::crdt::restart::text_and_json_remain_editable_after_restart"]
+
+After a node restarts, the same document keeps its edited text and JSON.
+Deleting part of that text and changing a different JSON member preserves
+the remaining text and the first member’s value, even after another restart.
+
 # `defra.crdt.text_convergence`: Concurrent text edits converge with both kept
 
 - **Parents:** ["defra"]
@@ -595,11 +635,11 @@ A node holding none of a document with 31 updates hears of five new heads of it 
 # `defra.net.sync.documents_complete`: A document sync returns once every asked document merged
 
 - **Parents:** ["go.net.sync.documents"]
-- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged"]
+- **Scenarios:** ["net::sync::documents_complete::a_document_sync_returns_once_every_asked_document_merged", "net::sync::documents_complete::a_partial_document_sync_reports_the_missing_ids", "net::sync::documents_complete::a_rate_limited_sync_reports_the_requested_document_missing"]
 
 `SyncDocuments` on a node, asking one peer over pinc for six documents the node lacks, returns only after all six have merged: a query on the node right after the call returns all six. A merge reported more than once does not stand in for another document, and once every asked document has merged the call does not wait for more reports. A composite terminally refused without being applied is not reported as merged, so it cannot complete the sync early.
 
-The wait is per document, not per head, and in that it differs from Go. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync returns once each asked document has merged at least one head, so when two peers hold different heads of one document it can return after the first merges, with the second still on its way. A sync that ends on its timeout returns `Ok` with documents still missing, as before.
+The wait is per document, not per head. Go's `SyncDocuments` merges every head every peer advertises before it returns. This sync can return after the first head of each requested document merges. At timeout, `DocSyncOutcome::missing` lists each requested ID without a merge report once, in request order, including when a peer refused the request. Reports queued when the subscription closes count. If the subscription dropped reports and any requested ID remains unconfirmed, the sync fails with `merge reports dropped while syncing documents` rather than guessing which IDs are missing. The HTTP, CLI and C APIs keep their existing reply shapes.
 
 # `defra.net.sync.documents_remerge_collection`: A DocSync re-merge names the stable collection
 
