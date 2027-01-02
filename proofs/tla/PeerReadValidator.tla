@@ -33,7 +33,8 @@
 \*     the groups it belongs to when the node answers;
 \*   - the peer is answered with nothing for a document or a block it may
 \*     receive, by the groups it belongs to when the node answers, unless the
-\*     reply's budget was spent before that document is asked about;
+\*     validator gave no answer about it, or the reply's budget was spent
+\*     before that document is asked about;
 \*   - a block of a collection the check does not govern is refused: the check
 \*     only narrows what the node serves;
 \*   - a reply asks the validator after its budget is spent, asks it about one
@@ -271,11 +272,18 @@ RefusesWithoutAsking ==
 
 \* Whether the reply remembers an answer for `d` and uses it instead of asking.
 KeptAnswer(d) == AnswerKept = "PerReply" /\ reply.answer[d] # "none"
-\* The outcome of an answer that served the document, refused it, or refused it
-\* because the reply's budget was spent before it was asked.
+\* The outcome of an answer that served the document, refused it, refused it
+\* because the reply's budget was spent before it was asked, or refused it
+\* because the validator gave no answer.
 OutcomeServed == "serve"
 OutcomeRefused == "refuse"
 OutcomeSpent == "spent"
+OutcomeSilent == "silent"
+\* The outcome of an answer the reply remembers for a document.
+KeptOutcome(answer) ==
+  CASE answer = "yes" -> OutcomeServed      \* the check said yes
+    [] answer = "silent" -> OutcomeSilent   \* the check never answered
+    [] OTHER -> OutcomeRefused              \* the check said no
 \* One item of a doc sync reply asking for a governed document's heads.
 ReplyAsk(d) == [path |-> "doc_sync", collection |-> "governed", item |-> d]
 \* The answer the node gave about one item `d` of the reply, for the invariants.
@@ -317,16 +325,16 @@ Ask(r) ==
 
 \* The validator gives no answer in time, which frees its place on the node and
 \* serves nothing. The SlowAnswer switch decides the answer: "Refuse" serves the
-\* request nothing, as the check refuses a document it cannot clear, and
-\* "Serve" serves it anyway. Modelled for a request the rule refuses: a slow
-\* question the peer may receive is not this bug.
+\* request nothing, also when the peer may receive it, because the node can't
+\* tell, and "Serve" serves it anyway. Only a request the validator is asked
+\* about can meet its silence, so never one of a collection it does not govern.
 SlowAsk(r) ==
   /\ r \in Requests
-  /\ ~Allowed(r, groups)
+  /\ r.collection # "ungoverned"
   /\ last' = [given |-> TRUE,
                request |-> r,
-               served |-> IF SlowAnswer = "Serve" THEN OutcomeServed ELSE OutcomeRefused,
-               allowedThen |-> FALSE,
+               served |-> IF SlowAnswer = "Serve" THEN OutcomeServed ELSE OutcomeSilent,
+               allowedThen |-> Allowed(r, groups),
                spentBefore |-> FALSE]
   /\ UNCHANGED <<groups, kept, reply>>
 
@@ -346,7 +354,7 @@ ReplyDoc(d) ==
   /\ \/ \* the answer this reply already has for the document is used
         KeptAnswer(d)
         /\ reply' = [reply EXCEPT !.at = @ + 1]
-        /\ last' = ReplyLast(d, IF reply.answer[d] = "yes" THEN OutcomeServed ELSE OutcomeRefused, FALSE)
+        /\ last' = ReplyLast(d, KeptOutcome(reply.answer[d]), FALSE)
      \/ \* the budget is spent: the document is refused without asking
         ~KeptAnswer(d) /\ RefusesWithoutAsking
         /\ reply' = [reply EXCEPT !.at = @ + 1]
@@ -358,15 +366,15 @@ ReplyDoc(d) ==
                                !.asks[d] = @ + 1,
                                !.late = @ \/ reply.spent >= ReplyLimit]
         /\ last' = ReplyLast(d, IF serves THEN OutcomeServed ELSE OutcomeRefused, FALSE)
-     \/ \* the check never answers: the document is refused and one unit is spent;
-        \* modelled for a document the rule refuses, as SlowAsk is
-        ~KeptAnswer(d) /\ ~RefusesWithoutAsking /\ ~Allowed(ask, groups)
+     \/ \* the check never answers: the document is refused, whether the peer may
+        \* receive it or not, and one unit is spent
+        ~KeptAnswer(d) /\ ~RefusesWithoutAsking
         /\ reply' = [reply EXCEPT !.at = @ + 1,
-                               !.answer[d] = "no",
+                               !.answer[d] = "silent",
                                !.asks[d] = @ + 1,
                                !.spent = @ + 1,
                                !.late = @ \/ reply.spent >= ReplyLimit]
-        /\ last' = ReplyLast(d, OutcomeRefused, FALSE)
+        /\ last' = ReplyLast(d, OutcomeSilent, FALSE)
   /\ UNCHANGED <<groups, kept>>
 
 \* The reply answers its next item, a document of a collection the check does
@@ -419,10 +427,12 @@ INV_NoRefusedDocumentServed ==
   last.given => (last.served = OutcomeServed => last.allowedThen)
 
 \* Invariant: every answer serves a document or a block the peer may receive,
-\* by the groups it belonged to when the node answered, unless the reply's
-\* budget was spent before that document was asked about.
+\* by the groups it belonged to when the node answered, unless the validator
+\* gave no answer about it, or the reply's budget was spent before that document
+\* was asked about.
 INV_AllowedStillServed ==
-  last.given => (last.allowedThen /\ ~last.spentBefore => last.served = OutcomeServed)
+  last.given =>
+    (last.allowedThen /\ ~last.spentBefore /\ last.served # OutcomeSilent => last.served = OutcomeServed)
 
 \* Invariant: a block of a collection the check does not govern is served,
 \* whatever the reply spent on another collection.
