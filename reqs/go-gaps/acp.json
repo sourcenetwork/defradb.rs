@@ -640,7 +640,7 @@
       "tools/integration-test/tests/testo/acp/nac/add_p2p_replicator.rs::nac_gates_add_p2_p_replicator_wrong_identity_not_authorized_error"
     ],
     "evidence": "Every testo port of the leaf's Go tests runs on pinc nodes and passes in-process (#3755).",
-    "note": "The add-replicator wrong-identity port fails under the CLI client, whose HTTP server serves the route differently from Go (#2708)."
+    "note": "The add-replicator wrong-identity port fails under the CLI client, which reads the local peer info before adding a replicator, so an identity without that permission is refused on get-p2p-peer-info instead of add-p2p-replicator (#5938)."
   },
   {
     "id": "go.acp.nac.gates.p2p-collections",
