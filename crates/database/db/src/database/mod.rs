@@ -5,6 +5,9 @@
 /// access to collections.
 use crate::error::{Error, Result};
 use crate::index::backfill::BACKFILL_BATCH_DOCS;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::index::vector::merge_workers::MergeThreads;
+use crate::index::vector::merge_workers::VectorMergeWorkers;
 pub use crate::search::EmbeddingClientConfig;
 use crate::txn::{DbTxn, ViewAcpCleanupClaim};
 use crate::NacManagerApi;
@@ -38,6 +41,17 @@ pub mod storage_stats;
 pub(crate) mod stored_crdts;
 
 pub use storage::corekv::DEFAULT_MAX_TXN_RETRIES;
+
+/// How long a close, or a drop of the database, waits for the DiskANN merge
+/// threads it told to stop. One stops at its next insert, patch or
+/// consolidated node, or once a read or commit it is in ends. A thread still
+/// running after this is left behind. A close then goes on to the store's
+/// own close, which waits for the merge's transaction up to its own timeout
+/// and fails while it is open; that close can be run again. The store's
+/// directory stays locked until the thread has let the store go, so opening
+/// it again before then is refused.
+#[cfg(not(target_arch = "wasm32"))]
+const MERGE_THREADS_STOP: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Database options.
 #[derive(Clone, Default)]
@@ -114,6 +128,9 @@ pub struct DbOptions {
     /// The bytes one DiskANN merge transaction may stage. `None` is
     /// [`MERGE_TXN_BYTES`](crate::index::vector::engine::diskann::MERGE_TXN_BYTES).
     pub vector_merge_budget: Option<u64>,
+    /// The threads one DiskANN merge runs on; what it commits does not depend
+    /// on it.
+    pub vector_merge_workers: VectorMergeWorkers,
     /// Development mode, the node's `development` option: only then does the
     /// database serve a dump, a backup import, or a lens read from a file on
     /// the node's disk, whatever the caller. A backup export needs it unless
@@ -163,6 +180,7 @@ impl std::fmt::Debug for DbOptions {
             .field("max_merge_depth", &self.max_merge_depth)
             .field("cutters", &self.cutters)
             .field("vector_merge_budget", &self.vector_merge_budget)
+            .field("vector_merge_workers", &self.vector_merge_workers)
             .field("development", &self.development);
         #[cfg(not(target_arch = "wasm32"))]
         debug.field("store_backups", &self.store_backups.is_some());
@@ -216,6 +234,12 @@ impl DbOptions {
     /// so a test can make a small backlog take several merges.
     pub fn with_vector_merge_budget(mut self, bytes: u64) -> Self {
         self.vector_merge_budget = Some(bytes);
+        self
+    }
+
+    /// Sets the threads one DiskANN merge runs on.
+    pub fn with_vector_merge_workers(mut self, workers: VectorMergeWorkers) -> Self {
+        self.vector_merge_workers = workers;
         self
     }
 
@@ -451,6 +475,10 @@ pub struct DB {
     close_state: AtomicU8,
     /// Told when a close ends or a dropped one releases ownership.
     close_changed: regolith::sync::Notify,
+    /// The DiskANN merges running on threads of their own, which a close
+    /// stops and waits for before it closes the store.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) merge_threads: Arc<MergeThreads>,
     /// Commits whose caller stopped waiting, fenced until they land: every
     /// new transaction waits for them.
     commit_fences: Arc<crate::txn::fence::CommitFences>,
@@ -733,6 +761,8 @@ impl DB {
             closing: regolith::sync::Event::new(),
             close_state: AtomicU8::new(0),
             close_changed: regolith::sync::Notify::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            merge_threads: Arc::default(),
             commit_fences: Arc::default(),
             owed: Default::default(),
             import_turns: Default::default(),
@@ -1163,6 +1193,21 @@ impl DB {
         self.new_txn_except(readonly, Some(token)).await
     }
 
+    /// A write transaction whose reads and commit block the calling thread,
+    /// for a merge on a thread of its own.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn new_blocking_txn(&self) -> Result<DbTxn> {
+        self.ready_to_begin().await?;
+        let id = self.next_txn_id();
+        let txn = self
+            .store
+            .new_blocking_txn()
+            .await
+            .map_err(Error::Storage)?;
+        let basic_txn = BasicTxn::from_txn(txn, id, false, self.store.crdts().clone());
+        Ok(self.new_db_txn(basic_txn).on_store(Arc::clone(&self.store)))
+    }
+
     async fn new_txn_except(
         &self,
         readonly: bool,
@@ -1469,6 +1514,8 @@ impl DB {
     async fn close_with(&self, compact: bool) -> Result<()> {
         self.closed.store(true, Ordering::SeqCst);
         self.closing.set();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.merge_threads.close();
         loop {
             if self
                 .close_state
@@ -1510,6 +1557,12 @@ impl DB {
                 }
             }
         }
+        // A merge thread holds the store until it ends, and the store's close
+        // waits only for its transaction.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.merge_threads_ended().await {
+            tracing::warn!("a DiskANN merge thread did not stop before the store closed");
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if compact {
             self.compact_on_close().await;
@@ -1517,6 +1570,51 @@ impl DB {
         #[cfg(target_arch = "wasm32")]
         let _ = compact;
         self.store.close().await.map_err(Error::Storage)
+    }
+
+    /// Whether every merge thread has ended, waiting [`MERGE_THREADS_STOP`]
+    /// at most. The database's pool is stopped by now, and a pool timer asked
+    /// for off a worker would start the process's default pool, so a thread
+    /// of its own keeps the deadline.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn merge_threads_ended(&self) -> bool {
+        if !self.merge_threads.running() {
+            return true;
+        }
+        let threads = Arc::clone(&self.merge_threads);
+        let (report, ended) = futures::channel::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("diskann-close".into())
+            .spawn(move || {
+                let ended = workers::block_on_timeout(threads.ended(), MERGE_THREADS_STOP);
+                let _ = report.send(ended.is_ok());
+            });
+        if spawned.is_ok() {
+            return ended.await.unwrap_or(false);
+        }
+        // With no thread to be had, a worker keeps the deadline on its own
+        // queue, and any other caller under it itself.
+        if workers::on_worker() {
+            workers::timeout(MERGE_THREADS_STOP, self.merge_threads.ended())
+                .await
+                .is_ok()
+        } else {
+            workers::block_on_timeout(self.merge_threads.ended(), MERGE_THREADS_STOP).is_ok()
+        }
+    }
+
+    /// The threads a DiskANN merge runs on, and the pool that places them:
+    /// `None` when it runs on the sweep's own worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn merge_pool(&self) -> Option<(usize, workers::Pool)> {
+        let pool = self.resolve_pool().ok()?;
+        let threads = self.options.vector_merge_workers.threads(pool.workers());
+        (threads > 1).then_some((threads, pool))
+    }
+
+    /// The threads a DiskANN merge is set to run on.
+    pub fn vector_merge_workers(&self) -> VectorMergeWorkers {
+        self.options.vector_merge_workers
     }
 
     /// The pool this database's work runs on, when it was given one.
@@ -1650,6 +1748,28 @@ impl DB {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod close_tests;
+
+/// A merge thread whose sweep was dropped still holds the store. A database
+/// dropped without a close tells it to stop and waits for it, as long as a
+/// close waits at most, so the store opens again once the drop returns, as it
+/// does after a merge on the sweep's worker. A drop on a pool worker may not
+/// wait: its store opens once the thread has stopped.
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DB {
+    fn drop(&mut self) {
+        if !self.merge_threads.running() {
+            return;
+        }
+        self.merge_threads.close();
+        if workers::on_worker() {
+            return;
+        }
+        let ended = workers::block_on_timeout(self.merge_threads.ended(), MERGE_THREADS_STOP);
+        if ended.is_err() {
+            tracing::warn!("a DiskANN merge thread did not stop before the database was dropped");
+        }
+    }
+}
 
 /// Releases a close's ownership when its future is dropped before finishing.
 struct EndsClose<'a> {

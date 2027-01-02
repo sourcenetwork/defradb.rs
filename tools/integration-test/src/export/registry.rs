@@ -191,6 +191,7 @@ registry! {
     SetActiveCollectionVersion => [v("collection.setActiveVersion")],
     Start => [v("node.startNAC")],
     StorageStats => [v("storage.stats")],
+    AwaitVectorMerge => [v("storage.awaitVectorMerge")],
     CreateStoreBackup => [v("storage.backupCreate")],
     ListStoreBackups => [v("storage.backupList")],
     PurgeStoreBackups => [v("storage.backupPurge")],

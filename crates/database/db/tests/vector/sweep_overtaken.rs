@@ -84,8 +84,13 @@ async fn merge(db: &DB, collection: &Collection) -> Option<&'static str> {
         .unwrap()
         .over_collection(collection)
         .with_code_caches(db.vector_codes());
-    db.merge_diskann(collection.name(), collection, desc, &index)
-        .await
+    db.merge_diskann(
+        collection.name(),
+        collection,
+        desc,
+        &std::sync::Arc::new(index),
+    )
+    .await
 }
 
 #[test]

@@ -11,6 +11,7 @@ pub mod documents;
 pub mod engine;
 pub(crate) mod epoch_cleanup;
 pub mod index;
+pub mod merge_workers;
 pub mod params;
 pub mod pending;
 pub mod quantize;

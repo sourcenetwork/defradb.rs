@@ -36,6 +36,11 @@
             // Testo cannot put a page of a clear between a merge's reads and
             // its commit.
             { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_merge_clear.rs" },
+            // Testo cannot compare every key two merges of one store write.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_merge_parallel.rs" },
+            // Testo cannot hold a merge thread at a read or a discard, drop a
+            // sweep task, or fail or panic one of a merge's threads.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/sweep_threads.rs" },
             // Testo cannot order a reload or a publish of an earlier epoch
             // after one of a later epoch.
             { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_memory_budget.rs" },

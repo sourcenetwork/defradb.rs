@@ -49,6 +49,8 @@ mod cache;
 pub mod codec;
 mod graph;
 mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod parallel;
 mod params;
 mod pending_cache;
 mod reclamation;
@@ -58,6 +60,8 @@ mod reload;
 pub use cache::{CodeCache, Coded, Codes};
 pub use codec::{State, Version};
 pub use merge::{MergeOutcome, MergePlan};
+#[cfg(not(target_arch = "wasm32"))]
+pub use parallel::MergeCrew;
 pub use params::{
     DiskAnnParams, CLUSTER_BYTES, CLUSTER_CANDIDATES, CONSOLIDATE_MIN_DELETED, MAX_ALPHA_PERCENT,
     MAX_L, MAX_M, MAX_PLAN_DELETED, MAX_PLAN_PENDING, MAX_R, MERGE_MIN_BATCH, MERGE_TXN_BYTES,
@@ -111,6 +115,9 @@ pub struct DiskAnn<S> {
     merge_budget: u64,
     /// What the merge running reads codes under; empty outside one.
     merging: MergeCodes,
+    /// The threads a merge runs on; `None` is the caller's alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    crew: Option<MergeCrew>,
 }
 
 impl<S> DiskAnn<S>
@@ -135,6 +142,8 @@ where
             staged: 0,
             merge_budget: MERGE_TXN_BYTES,
             merging: MergeCodes::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            crew: None,
         })
     }
 
@@ -149,6 +158,14 @@ where
     /// insert's writes still links one insert a round.
     pub fn with_merge_budget(mut self, bytes: u64) -> Self {
         self.merge_budget = bytes;
+        self
+    }
+
+    /// Runs merges on `crew`'s threads. What a merge commits does not change;
+    /// a merge called on a pool worker runs on that worker alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_merge_crew(mut self, crew: MergeCrew) -> Self {
+        self.crew = Some(crew);
         self
     }
 

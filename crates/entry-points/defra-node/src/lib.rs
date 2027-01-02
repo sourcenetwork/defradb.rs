@@ -166,6 +166,8 @@ pub use db::backup::{ExportGate, ExportStep};
 pub use db::compiled_queries::{CompiledQueryGate, CompiledQueryGateWait, QueryGateStop};
 /// The hook [`NodeBuilder::with_index_build_gate`] takes.
 pub use db::index::build_gate::{GateWait, IndexBuildGate};
+/// What [`NodeBuilder::with_vector_merge_workers`] takes.
+pub use db::index::vector::merge_workers::VectorMergeWorkers;
 pub use db::merge::{ReplicaOwnership, ReplicaRegistration};
 /// The hook [`NodeBuilder::with_action_start_gate`] takes.
 pub use db::{ActionStartGate, ActionStartWait};

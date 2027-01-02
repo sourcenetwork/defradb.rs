@@ -60,6 +60,9 @@ pub enum ThreadClass {
     Edge,
     /// Threads that run periodic jobs outside the workers.
     Periodic,
+    /// The threads of a background index merge: on any CPU the pool holds,
+    /// the workers' among them, under the workers' priority.
+    IndexMerge,
     /// regolith's compaction threads, placed through the pool's `Env`.
     Compaction,
     /// The blocking pool's threads.
@@ -68,10 +71,11 @@ pub enum ThreadClass {
 
 impl ThreadClass {
     /// Every class, highest priority first.
-    pub const ALL: [ThreadClass; 5] = [
+    pub const ALL: [ThreadClass; 6] = [
         ThreadClass::Worker,
         ThreadClass::Edge,
         ThreadClass::Periodic,
+        ThreadClass::IndexMerge,
         ThreadClass::Compaction,
         ThreadClass::Blocking,
     ];
@@ -82,6 +86,7 @@ impl ThreadClass {
             ThreadClass::Worker => "worker",
             ThreadClass::Edge => "edge",
             ThreadClass::Periodic => "periodic",
+            ThreadClass::IndexMerge => "index-merge",
             ThreadClass::Compaction => "compaction",
             ThreadClass::Blocking => "blocking",
         }
@@ -97,6 +102,9 @@ pub struct Priorities {
     pub edge: Priority,
     /// Periodic jobs outside the workers: lower.
     pub periodic: Priority,
+    /// A background index merge's threads: below periodic jobs, and never
+    /// idle-only, so a loaded node's merge still advances.
+    pub index_merge: Priority,
     /// regolith's compaction threads: lower.
     pub compaction: Priority,
     /// The blocking pool: lowest.
@@ -110,6 +118,7 @@ impl Priorities {
             workers: Priority::Inherit,
             edge: Priority::Inherit,
             periodic: Priority::Inherit,
+            index_merge: Priority::Inherit,
             compaction: Priority::Inherit,
             blocking: Priority::Inherit,
         }
@@ -121,6 +130,7 @@ impl Priorities {
             ThreadClass::Worker => self.workers,
             ThreadClass::Edge => self.edge,
             ThreadClass::Periodic => self.periodic,
+            ThreadClass::IndexMerge => self.index_merge,
             ThreadClass::Compaction => self.compaction,
             ThreadClass::Blocking => self.blocking,
         }
@@ -137,6 +147,7 @@ impl Default for Priorities {
             },
             edge: Priority::Nice(-10),
             periodic: Priority::Nice(5),
+            index_merge: Priority::Nice(10),
             compaction: Priority::Nice(10),
             blocking: Priority::Nice(19),
         }
@@ -148,6 +159,8 @@ impl Default for Priorities {
             workers: Priority::Qos(QosClass::UserInteractive),
             edge: Priority::Qos(QosClass::UserInitiated),
             periodic: Priority::Qos(QosClass::Utility),
+            // Background is the next class down, and near idle-only.
+            index_merge: Priority::Qos(QosClass::Utility),
             compaction: Priority::Qos(QosClass::Utility),
             blocking: Priority::Qos(QosClass::Background),
         }

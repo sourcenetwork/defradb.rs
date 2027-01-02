@@ -150,6 +150,8 @@ pub struct NodeSpec {
     /// The bytes the node's vector indexes may keep in memory between
     /// searches, if not the default.
     pub vector_memory_budget: Option<u64>,
+    /// The threads the node's DiskANN merges run on, if not the default.
+    pub vector_merge_workers: Option<defra_node::VectorMergeWorkers>,
     /// The node's own searchable-encryption key, as Go's harness gives each
     /// node one under `EnableSearchableEncryption`.
     pub se_key: Option<[u8; 32]>,
@@ -838,6 +840,9 @@ fn build(spec: &NodeSpec, listen: &str, http: Option<HttpConfig>) -> crate::Resu
     }
     if let Some(bytes) = spec.vector_memory_budget {
         builder = builder.with_vector_memory_budget(bytes);
+    }
+    if let Some(workers) = spec.vector_merge_workers {
+        builder = builder.with_vector_merge_workers(workers);
     }
     if let Some(timeout) = spec.query_timeout {
         builder = builder.with_query_timeout(timeout);

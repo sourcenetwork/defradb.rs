@@ -205,6 +205,14 @@ impl Store for Blockstore {
         }))
     }
 
+    async fn new_blocking_txn(&self) -> Result<Box<dyn Txn>> {
+        let txn = self.store.new_blocking_txn().await?;
+        Ok(Box::new(BlockstoreTxn {
+            txn,
+            is_p2p: self.is_p2p,
+        }))
+    }
+
     async fn transact_retry(
         &self,
         options: crate::corekv::RetryOptions,

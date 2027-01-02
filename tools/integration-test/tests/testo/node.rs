@@ -24,5 +24,6 @@ mod store_compaction;
 mod truncate_validator;
 mod vector_cache_reclamation;
 mod vector_memory_budget;
+mod vector_merge_workers;
 mod version;
 mod worker_placement;

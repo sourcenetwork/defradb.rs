@@ -2,7 +2,8 @@
 //! means the node it now runs on), set its priority; and checking later that
 //! nothing outside moved it, pinning it again if something did.
 //!
-//! Workers take the plan's seats. Every other class (edge, periodic,
+//! Workers take the plan's seats. An index merge's threads take all the
+//! pool's CPUs, pinned to none of them. Every other class (edge, periodic,
 //! compaction, blocking) takes the background CPUs, one node per thread in
 //! turn. The placer keeps the pool's hold on its CPUs: they go back to the
 //! ledger once the pool, its blocking threads and every env placing threads
@@ -45,9 +46,9 @@ pub(crate) struct Placer {
     priorities: Priorities,
     memory_policy: MemoryPolicy,
     /// Threads placed so far per class, for the round robin over nodes.
-    placed: [AtomicUsize; 5],
+    placed: [AtomicUsize; ThreadClass::ALL.len()],
     /// Whether a class's fallback was warned about already.
-    warned: [AtomicBool; 5],
+    warned: [AtomicBool; ThreadClass::ALL.len()],
     /// The CPUs the plan holds in the process's ledger, given back once
     /// nothing places threads through this placer any more.
     #[cfg(not(target_family = "wasm"))]
@@ -101,11 +102,16 @@ impl Placer {
     }
 
     /// Places the calling thread as the next thread of `class`, on one node's
-    /// background CPUs at the class's priority, and warns once per class if
-    /// anything fell back.
+    /// background CPUs (an index merge's: all the pool's CPUs the process may
+    /// use) at the class's priority, and warns once per class if anything fell
+    /// back.
     pub(crate) fn place(&self, class: ThreadClass) -> ThreadPlacement {
         let n = self.placed[slot(class)].fetch_add(1, Ordering::Relaxed);
-        let (_, cpus) = self.plan.background_for(n);
+        let cpus = match class {
+            ThreadClass::IndexMerge if self.allowed.is_empty() => self.plan.cpus(),
+            ThreadClass::IndexMerge => self.plan.cpus().intersection(&self.allowed),
+            _ => self.plan.background_for(n).1,
+        };
         let placed = self.apply(os::system(), &cpus, 0, class);
         let report = placed.report;
         let fell_back = [&report.pinning, &report.memory_policy, &report.priority]

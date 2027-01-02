@@ -512,6 +512,9 @@ pub struct NodeConfig {
     /// Bytes vector indexes may keep in memory between searches, across
     /// every index on the node; `None` keeps the database default.
     pub vector_memory_budget: Option<u64>,
+    /// The threads one DiskANN background merge runs on; `None` keeps the
+    /// database default, `auto`.
+    pub vector_merge_workers: Option<db::index::vector::merge_workers::VectorMergeWorkers>,
     /// Enable node access control at startup, owned by the node identity
     /// unless `node_acp_owner` names another.
     pub node_acp_enabled: bool,

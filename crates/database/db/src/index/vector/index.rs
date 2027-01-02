@@ -13,6 +13,8 @@ use storage::keys::datastore::vector_live_epoch_key;
 
 use super::documents::VectorField;
 use super::engine::ann::{Admit, EngineKind, Neighbor, VectorIndexEngine};
+#[cfg(not(target_arch = "wasm32"))]
+use super::engine::diskann::MergeCrew;
 use super::engine::diskann::{
     CodeCache, CodeCaches, DiskAnn, DiskAnnParams, MergeOutcome, MergePlan,
 };
@@ -457,6 +459,19 @@ impl VectorIndex {
     /// the merge budget; the outcome says how far it got.
     pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<MergeOutcome> {
         self.budgeted_diskann(txn).await?.merge(plan).await
+    }
+
+    /// [`merge`](Self::merge) on `crew`'s threads. What it commits does not
+    /// change.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn merge_with_crew(
+        &self,
+        txn: &mut dyn ReaderWriter,
+        plan: MergePlan,
+        crew: MergeCrew,
+    ) -> Result<MergeOutcome> {
+        let engine = self.budgeted_diskann(txn).await?;
+        engine.with_merge_crew(crew).merge(plan).await
     }
 
     /// Gives back the shared codes that `merged` made old

@@ -60,7 +60,7 @@ pub use parallel::Parallel;
 pub use peer::*;
 pub use query::*;
 pub use replicator::*;
-pub use storage_stats::StorageStats;
+pub use storage_stats::{AwaitVectorMerge, StorageStats};
 pub use stream::{
     AllowStreamPeer, DenyStreamPeer, NewStreamNode, OpenStream, ReadKeptStream,
     UnblockStreamHandlers,
@@ -237,6 +237,7 @@ client_actions! {
         WaitForCliHubCarriers,
         ArmCommitFault,
         StorageStats,
+        AwaitVectorMerge,
         CreateStoreBackup,
         ListStoreBackups,
         PurgeStoreBackups,

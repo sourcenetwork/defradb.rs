@@ -93,6 +93,24 @@ impl<'txn> KvNodeStore<'txn> {
         Ok(field.decode(&bytes)?.unwrap_or_default())
     }
 
+    /// `node` with its vector filled in from the document, where its stored
+    /// value holds none.
+    async fn with_vector(&self, id: NodeId, node: Option<Node>) -> Result<Option<Node>> {
+        let Some(mut node) = node else {
+            return Ok(None);
+        };
+        // A tombstone is never ranked, so its document is never read.
+        if node.deleted || self.vector_field.is_none() || !node.vector.is_empty() {
+            return Ok(Some(node));
+        }
+        node.vector = self.document_vector(id).await?;
+        if node.vector.is_empty() {
+            // No document holds a vector for it any more: a tombstone.
+            node.deleted = true;
+        }
+        Ok(Some(node))
+    }
+
     /// Adds one to `reads` for every entry this store reads from the
     /// transaction: a point read, or an entry a scan yields. Writes and this
     /// transaction's own unflushed appends are not reads.
@@ -321,19 +339,13 @@ impl VectorNodeStore for KvNodeStore<'_> {
     /// A node with its vector filled in from the document it indexes when its
     /// stored value holds none, which is the trained layout.
     async fn get_node(&self, id: NodeId) -> Result<Option<Node>> {
-        let Some(mut node) = self.get_node_stored(id).await? else {
-            return Ok(None);
-        };
-        // A tombstone is never ranked, so its document is never read.
-        if node.deleted || self.vector_field.is_none() || !node.vector.is_empty() {
-            return Ok(Some(node));
-        }
-        node.vector = self.document_vector(id).await?;
-        if node.vector.is_empty() {
-            // No document holds a vector for it any more: a tombstone.
-            node.deleted = true;
-        }
-        Ok(Some(node))
+        let node = self.get_node_stored(id).await?;
+        self.with_vector(id, node).await
+    }
+
+    async fn peek_node(&self, id: NodeId) -> Result<Option<Node>> {
+        let node = self.get_node_advisory(id).await?;
+        self.with_vector(id, node).await
     }
 
     async fn get_meta(&self) -> Result<Option<Meta>> {

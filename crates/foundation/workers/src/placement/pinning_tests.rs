@@ -195,3 +195,34 @@ fn the_rule_matches_the_lean_model() {
         );
     }
 }
+
+/// What an index merge's threads may run on: every CPU the plan pins to, the
+/// workers' and the background ones, on every node.
+#[test]
+fn the_pool_s_cpus_are_its_workers_and_background_ones_on_every_node() {
+    let two_nodes = machine(2, 1, 4, 1);
+    let reserved = reserve(
+        &two_nodes,
+        &config(Workers::Count(4), Placement::Spread),
+        ledger(),
+    );
+    let plan = &reserved.plan;
+    let mut expected = pinned(plan);
+    plan.background
+        .iter()
+        .for_each(|(_, free)| expected.union_with(free));
+    assert_eq!(plan.cpus(), expected);
+    for node in &two_nodes.nodes {
+        assert!(
+            node.cores
+                .iter()
+                .any(|core| !core.cpus.intersection(&plan.cpus()).is_empty()),
+            "node {} is left out",
+            node.id
+        );
+    }
+    assert!(
+        plan.cpus().len() > plan.seats.len(),
+        "the background CPUs are among them"
+    );
+}

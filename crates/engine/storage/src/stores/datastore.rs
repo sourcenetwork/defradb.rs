@@ -59,6 +59,11 @@ impl Store for Datastore {
         Ok(Box::new(DatastoreTxn { txn }))
     }
 
+    async fn new_blocking_txn(&self) -> Result<Box<dyn Txn>> {
+        let txn = self.store.new_blocking_txn().await?;
+        Ok(Box::new(DatastoreTxn { txn }))
+    }
+
     async fn transact_retry(
         &self,
         options: crate::corekv::RetryOptions,

@@ -8,6 +8,13 @@ use crate::index::error::Result;
 use crate::index::vector::quantize::{ProductQuantizer, Quantizer};
 use crate::index::vector::store::{NodeId, VectorNodeStore};
 
+/// A record a slice's back-edges rewrite, and where it goes.
+pub(super) struct Patch {
+    target: NodeId,
+    cluster: Option<u32>,
+    bytes: Vec<u8>,
+}
+
 /// Where a resident-codes node's code was found.
 enum Presence {
     /// In the shared code cache, left there uncopied.
@@ -29,45 +36,76 @@ where
         target: NodeId,
         edges: Vec<(NodeId, Vec<u8>)>,
     ) -> Result<()> {
+        match self.plan_back_edges(pq, target, edges).await? {
+            Some(patch) => self.stage_patch(patch).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Writes the record [`plan_back_edges`](Self::plan_back_edges) built.
+    pub(super) async fn stage_patch(&mut self, patch: Patch) -> Result<()> {
+        let key = codec::graph_key(patch.target, patch.cluster);
+        self.stage_put(codec::GRAPH, &key, &patch.bytes).await
+    }
+
+    /// [`add_back_edges`](Self::add_back_edges) without the write. It reads
+    /// `target`'s record and codes no patch writes, so the patches of one
+    /// slice can be built in any order.
+    pub(super) async fn plan_back_edges(
+        &self,
+        pq: &ProductQuantizer,
+        target: NodeId,
+        edges: Vec<(NodeId, Vec<u8>)>,
+    ) -> Result<Option<Patch>> {
         if self.params.resident_codes {
-            return self.add_resident_back_edges(pq, target, edges).await;
+            return self.plan_resident_back_edges(pq, target, edges).await;
         }
         let m = pq.code_len();
         // Most back-edges leave the record under its slack, and decoding
         // it to add one edge copies every neighbour's code.
         let key = codec::record_key(target);
         let Some(bytes) = self.store().get_aux(codec::GRAPH, &key).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let mut bytes = bytes.to_vec();
-        if codec::add_edges(&mut bytes, m, target, &edges)? <= self.params.slack_limit() {
-            return self.stage_put(codec::GRAPH, &key, &bytes).await;
+        if codec::add_edges(&mut bytes, m, target, &edges)? > self.params.slack_limit() {
+            let mut record = codec::decode_record(&bytes, m)?;
+            let base = decode(pq, &record.code);
+            record.neighbors = self.prune(pq, &base, std::mem::take(&mut record.neighbors));
+            bytes = self.record_bytes(&record);
         }
-        let mut record = codec::decode_record(&bytes, m)?;
-        let base = decode(pq, &record.code);
-        record.neighbors = self.prune(pq, &base, std::mem::take(&mut record.neighbors));
-        self.put_record(target, None, &record).await
+        Ok(Some(Patch {
+            target,
+            cluster: None,
+            bytes,
+        }))
     }
 
-    /// [`add_back_edges`](Self::add_back_edges) on an ids-only record. A
+    /// [`plan_back_edges`](Self::plan_back_edges) on an ids-only record. A
     /// neighbour whose code is gone was consolidated away and is dropped, as
     /// [`record`](Self::record) drops it, but only a record past the slack
     /// has its neighbours' codes copied, to prune
     /// (`proofs/lean/ResidentBackEdges.lean` `resident_eq_decoded`).
-    async fn add_resident_back_edges(
-        &mut self,
+    async fn plan_resident_back_edges(
+        &self,
         pq: &ProductQuantizer,
         target: NodeId,
         edges: Vec<(NodeId, Vec<u8>)>,
-    ) -> Result<()> {
+    ) -> Result<Option<Patch>> {
         let m = pq.code_len();
         let Some(located) = self.locate(m, target).await? else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(code) = located.code else {
-            return Ok(());
+            return Ok(None);
         };
-        let key = codec::graph_key(target, located.cluster);
+        let patch = |bytes| {
+            Some(Patch {
+                target,
+                cluster: located.cluster,
+                bytes,
+            })
+        };
         let ids = codec::decode_ids(&located.bytes)?;
         let mut kept = Vec::with_capacity(ids.len());
         for &id in &ids {
@@ -82,7 +120,7 @@ where
             codec::encode_id_list(&ids)
         };
         if codec::add_ids(&mut bytes, target, &edges)? <= self.params.slack_limit() {
-            return self.stage_put(codec::GRAPH, &key, &bytes).await;
+            return Ok(patch(bytes));
         }
 
         let mut neighbors = Vec::with_capacity(kept.len() + edges.len());
@@ -102,8 +140,8 @@ where
         }
         let base = decode(pq, &code);
         let neighbors = self.prune(pq, &base, neighbors);
-        self.put_record(target, located.cluster, &codec::Record { code, neighbors })
-            .await
+        let record = codec::Record { code, neighbors };
+        Ok(patch(self.record_bytes(&record)))
     }
 
     /// Whether `id` has a code where [`code`](Self::code) would find it,

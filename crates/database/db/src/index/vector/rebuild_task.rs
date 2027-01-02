@@ -1,7 +1,6 @@
 //! The background pass that rebuilds HNSW graphs when their waste says so,
 //! and merges DiskANN indexes' pending inserts and tombstones into their graphs.
 
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 use crate::collection::Collection;
@@ -10,6 +9,9 @@ use crate::index::vector::engine::diskann::{MergeOutcome, MAX_PLAN_PENDING};
 use crate::index::vector::index::VectorIndex;
 use crate::txn::DbTxn;
 use schema::{IndexDescription, VectorAlgorithm};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod threads;
 
 /// How often the sweep looks for due rebuilds when no interval is
 /// configured. A due check is one meta read per HNSW index, so a short
@@ -259,7 +261,8 @@ impl DB {
                     if let Some(bytes) = self.options().vector_merge_budget {
                         index = index.with_merge_budget(bytes);
                     }
-                    self.merge_diskann(&name, &collection, desc, &index).await;
+                    self.merge_diskann(&name, &collection, desc, &Arc::new(index))
+                        .await;
                     continue;
                 }
                 let txn = match self.new_txn(false).await {
@@ -357,7 +360,7 @@ impl DB {
         name: &str,
         collection: &Collection,
         desc: &IndexDescription,
-        index: &VectorIndex,
+        index: &Arc<VectorIndex>,
     ) -> Option<&'static str> {
         let mut sweep = SweepWork::default();
         while sweep.due() {
@@ -386,13 +389,17 @@ impl DB {
 
     /// Plans on a read-only snapshot and applies the plan on a write
     /// transaction, so writers appending to the pending set meanwhile neither
-    /// abort the merge nor are aborted by it. `None` when nothing was due. The
-    /// codes a committed merge made old leave the node's memory with it.
+    /// abort the merge nor are aborted by it. `None` when nothing was due, or
+    /// the merge was stopped because the database is closing. The codes a
+    /// committed merge made old leave the node's memory with it.
+    ///
+    /// A merge given more than one thread runs on threads of its own, and the
+    /// sweep's task only waits for it (`threads.rs`).
     async fn merge_diskann_once(
         &self,
         collection_id: &str,
         index_id: u32,
-        index: &VectorIndex,
+        index: &Arc<VectorIndex>,
     ) -> Result<Option<MergeOutcome>, FailedMerge> {
         let snapshot = self.new_txn(true).await?;
         let plan: crate::Result<_> = match snapshot.datastore() {
@@ -408,6 +415,15 @@ impl DB {
         let _ = snapshot.discard();
         let Some(plan) = plan else {
             return Ok(None);
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let plan = match self
+            .merge_on_threads(collection_id, index_id, index, plan)
+            .await
+        {
+            threads::Ran::Merged(merged) => return merged,
+            threads::Ran::Here(plan) => plan,
         };
 
         let txn = self.new_txn(false).await?;
@@ -475,3 +491,7 @@ mod sweep_overtaken_tests;
 #[cfg(test)]
 #[path = "../../../tests/vector/sweep_release.rs"]
 mod sweep_release_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../../tests/vector/sweep_threads.rs"]
+mod sweep_threads_tests;

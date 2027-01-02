@@ -1032,3 +1032,91 @@ fn unnamed_submissions_attribute_panics_to_the_caller_file() {
 
     pool.shutdown_blocking().unwrap();
 }
+
+/// A thread a real-time worker starts has its policy; placed at a nice
+/// priority it must leave it, or it runs at the workers' own priority.
+/// Needs the right to set real time (root or `CAP_SYS_NICE`).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_a_real_time_worker_starts_is_placed_off_real_time() {
+    use crate::os::Scheduling;
+
+    let pool = Pool::start(small(1)).unwrap();
+    let granted = pool.report().workers[0].placement.priority.granted.clone();
+    if !granted.starts_with("SCHED_RR") {
+        println!("SKIPPED: real time is not granted here (worker runs at {granted})");
+        return;
+    }
+    for (class, nice) in [(ThreadClass::Periodic, 5), (ThreadClass::IndexMerge, 10)] {
+        let placing = pool.clone();
+        let started = pool
+            .submit_and_wait(Target::Worker(0), move || async move {
+                std::thread::spawn(move || {
+                    let before = crate::os::system().scheduling().unwrap();
+                    placing.place_current_thread(class);
+                    (before, crate::os::system().scheduling().unwrap())
+                })
+            })
+            .unwrap();
+        let (before, after) = started.join().unwrap();
+        assert!(matches!(before, Scheduling::RealTime { .. }), "{before:?}");
+        assert_eq!(after, Scheduling::Nice(nice), "{class:?}");
+    }
+    pool.shutdown_blocking().unwrap();
+}
+
+/// A thread a pinned worker starts has the worker's one CPU. Placed for an
+/// index merge it takes all the pool's CPUs at nice 10; the other classes
+/// keep to the CPUs no worker sits on.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_index_merge_thread_takes_every_cpu_of_the_pool() {
+    use crate::os::Scheduling;
+
+    let pool = Pool::start(Config {
+        placement: Placement::Spread,
+        ..small(2)
+    })
+    .unwrap();
+    let mut workers = CpuSet::new();
+    for worker in &pool.report().workers {
+        let granted = worker.placement.pinning.granted.clone();
+        match CpuSet::parse(granted.trim_start_matches("CPUs ")) {
+            Ok(cpus) => workers.union_with(&cpus),
+            Err(_) => {
+                println!("SKIPPED: the workers are not pinned here ({granted})");
+                return;
+            }
+        }
+    }
+    let placed = |class| {
+        let placing = pool.clone();
+        let started = pool
+            .submit_and_wait(Target::Worker(0), move || async move {
+                std::thread::spawn(move || {
+                    placing.place_current_thread(class);
+                    let os = crate::os::system();
+                    (os.thread_affinity().unwrap(), os.scheduling().unwrap())
+                })
+            })
+            .unwrap();
+        started.join().unwrap()
+    };
+    // Periodic jobs take each NUMA node's spare CPUs in turn.
+    let mut periodic = CpuSet::new();
+    for _ in 0..crate::os::current_affinity().unwrap().len() {
+        let (spare, at) = placed(ThreadClass::Periodic);
+        assert_eq!(at, Scheduling::Nice(5));
+        periodic.union_with(&spare);
+    }
+    let (merge, merge_at) = placed(ThreadClass::IndexMerge);
+    if !periodic.intersection(&workers).is_empty() {
+        println!("SKIPPED: no CPU is spare here ({periodic} beside workers on {workers})");
+        return;
+    }
+    let mut held = workers.clone();
+    held.union_with(&periodic);
+    assert_eq!(merge, held);
+    assert_eq!(merge_at, Scheduling::Nice(10));
+    pool.shutdown_blocking().unwrap();
+}

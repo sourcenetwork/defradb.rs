@@ -2075,6 +2075,10 @@ impl Store for Peerstore {
         self.store.new_txn(readonly).await
     }
 
+    async fn new_blocking_txn(&self) -> Result<Box<dyn Txn>> {
+        self.store.new_blocking_txn().await
+    }
+
     async fn transact_retry(
         &self,
         options: crate::corekv::RetryOptions,
