@@ -130,6 +130,13 @@ pub trait Client: MaybeSendSync {
     #[cfg(not(target_arch = "wasm32"))]
     async fn abort_blob_upload(&self, context: &RequestContext, upload: &str) -> crate::Result<()>;
 
+    /// Removes the Blob pieces no stored version names.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn sweep_pieces(
+        &self,
+        context: &RequestContext,
+    ) -> crate::Result<crate::write::piece_sweep::SweptPieces>;
+
     /// A reader of the value `handle` names.
     #[cfg(not(target_arch = "wasm32"))]
     fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> crate::Result<BlobReader>;

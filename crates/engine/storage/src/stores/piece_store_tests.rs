@@ -11,7 +11,7 @@ use regolith::{Statistics, Ticker};
 use super::{PieceError, PieceStore, COMMIT_BYTES};
 use crate::backends::{RegolithStore, RegolithStoreOptions};
 use crate::corekv::{engine_retry_options, IterOptions, Store};
-use crate::keys::{BlobUploadKey, PieceHeldKey};
+use crate::keys::{BlobUploadKey, PieceHeldKey, PieceUseKey};
 use crate::stores::piece_keys::{list_key, piece_key, piece_part_key, seal_key};
 use crate::stores::piece_layout::{
     cid_bytes, decode_header, encode_whole, place, Header, LayoutError, Placement, CAP,
@@ -1261,6 +1261,92 @@ fn a_stored_key_whose_id_is_not_the_one_asked_for_is_refused() {
                 .await,
             Err(crate::Error::Piece(_))
         ));
+    })
+    .unwrap();
+}
+
+/// The records whose key starts with `prefix`, as text after it.
+async fn records(store: &RegolithStore, prefix: Vec<u8>) -> Vec<String> {
+    let prefix = held(prefix);
+    let txn = store.new_txn(true).await.unwrap();
+    let mut iter = txn
+        .iterator(IterOptions::new().with_prefix(prefix.clone()))
+        .await
+        .unwrap();
+    let mut found = Vec::new();
+    while let Some(pair) = iter.next().await.unwrap() {
+        found.push(String::from_utf8(pair.key[prefix.len()..].to_vec()).unwrap());
+    }
+    iter.close().await.unwrap();
+    txn.discard();
+    found
+}
+
+fn cut_of(bytes: &[u8]) -> (Vec<pieces::Piece>, PieceList) {
+    let mut writer =
+        PieceWriter::with_sizes(PieceSizes::new(4096, 4096, 4096).unwrap(), Vec::new()).unwrap();
+    writer.write(bytes).unwrap();
+    let (_, _, list, cut) = writer.finish_with_sink().unwrap();
+    (cut, list)
+}
+
+#[test]
+fn a_writer_holds_the_pieces_it_finds_already_stored() {
+    workers::block_on(async {
+        let store = store();
+        let all = pieces(store.clone());
+        let (cut, list) = cut_of(&value(8192, 7));
+        all.put_cut(&cut, &list).await.unwrap();
+        let writer = all.for_writer();
+
+        writer.put_cut(&cut, &list).await.unwrap();
+
+        let targets = cut.iter().map(|piece| piece.hash().to_cid());
+        for target in targets.chain([list.root_cid()]) {
+            let holds = records(&store, PieceUseKey::holds_of(&target.to_string())).await;
+            assert_eq!(holds.len(), 1, "holds on {target}");
+            assert!(all.writers().runs(&holds[0]));
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_writer_runs_until_its_last_hold_is_dropped() {
+    workers::block_on(async {
+        let store = store();
+        let all = pieces(store.clone());
+        let (cut, list) = cut_of(&value(4096, 9));
+        let writer = all.for_writer();
+        writer.put_cut(&cut, &list).await.unwrap();
+        let holds = records(&store, PieceUseKey::holds_of(&list.root_cid().to_string())).await;
+        let kept = writer.hold();
+
+        drop(writer);
+        assert!(all.writers().runs(&holds[0]));
+
+        drop(kept);
+        assert!(!all.writers().runs(&holds[0]));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_list_records_each_piece_it_names() {
+    workers::block_on(async {
+        let store = store();
+        let (cut, list) = cut_of(&value(8192, 11));
+
+        pieces(store.clone()).put_cut(&cut, &list).await.unwrap();
+
+        for piece in &cut {
+            let lists = records(
+                &store,
+                PieceUseKey::lists_of(&piece.hash().to_cid().to_string()),
+            )
+            .await;
+            assert_eq!(lists, [list.root_cid().to_string()]);
+        }
     })
     .unwrap();
 }

@@ -93,6 +93,7 @@ pub(crate) async fn write_blocks(
 ) -> query::error::Result<Updated> {
     let collection = target.collection;
     register_piece_owners(stores.systemstore, cut_roots, target.doc_id).await?;
+    crate::write::blob_cut::hold_until_commit(stores.systemstore, doc).await?;
     if collection.schema().is_dagless {
         if context
             .encryption()
@@ -143,6 +144,14 @@ pub(crate) async fn write_blocks(
         ))
     })?;
     register_block_doc_id_mappings(stores.systemstore, &built.block_result, target.doc_id).await?;
+    crate::write::blob_cut::record_named(
+        stores.systemstore,
+        stores.blockstore,
+        doc,
+        &built.block_result.field_cids,
+    )
+    .await
+    .map_err(|error| query::error::QueryError::execution(error.to_string()))?;
     crate::event::updates::record(
         stores.systemstore,
         collection.resolved_root_id(),

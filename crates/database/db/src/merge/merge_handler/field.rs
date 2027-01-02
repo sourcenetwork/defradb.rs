@@ -213,7 +213,7 @@ impl DbMergeHandler {
                 }
             };
             if declared.is_some_and(|field| field.kind.is_blob()) {
-                super::blob_seal::record_seal(datastore, field_delta.data).await?;
+                super::blob_seal::record_named(datastore, cid, field_delta.data).await?;
             }
             return self
                 .merge_field_state(

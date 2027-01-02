@@ -17,6 +17,12 @@ use crate::{DocID, FieldOp, FieldValue, NormalValue};
 
 trait FieldValueSource: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
+/// Something a write keeps alive until its transaction ends.
+pub trait CutHold: std::fmt::Debug + Send + Sync {
+    /// The document that names the value is stored.
+    fn stored(&self) {}
+}
+
 impl<F> FieldValueSource for F where F: FnOnce(&schema::FieldKind) -> Result<NormalValue> {}
 
 /// A document in DefraDB.
@@ -83,6 +89,10 @@ pub struct Document {
     /// synced value has a root too, but its pieces may not be here.
     #[serde(skip)]
     cut_roots: Vec<defra_core::ListRoot>,
+
+    /// What keeps the pieces of `cut_roots` from a sweep until a version names them.
+    #[serde(skip)]
+    cut_holds: Vec<Arc<dyn CutHold>>,
 }
 
 impl Document {
@@ -105,6 +115,15 @@ impl Document {
         if !self.cut_roots.contains(&root) {
             self.cut_roots.push(root);
         }
+    }
+
+    /// Keep `hold` for as long as this write may still be stored.
+    pub fn hold_cut(&mut self, hold: Arc<dyn CutHold>) {
+        self.cut_holds.push(hold);
+    }
+
+    pub fn cut_holds(&self) -> &[Arc<dyn CutHold>] {
+        &self.cut_holds
     }
 
     /// The roots of every Blob list this write cut.
@@ -131,6 +150,7 @@ impl Document {
             write_preparation: None,
             unread_fields: 0,
             cut_roots: Vec::new(),
+            cut_holds: Vec::new(),
         }
     }
 

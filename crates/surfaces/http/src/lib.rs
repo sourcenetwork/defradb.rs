@@ -77,6 +77,7 @@
 //! - `GET /api/v1/blobs/{upload}` - How far a Blob value upload got
 //! - `POST /api/v1/blobs/{upload}/commit` - End a Blob value upload
 //! - `DELETE /api/v1/blobs/{upload}` - Forget a Blob value upload
+//! - `POST /api/v1/pieces/gc` - Remove the Blob pieces no stored version names
 //!
 //! ## Backup (requires the node's `db::Client`)
 //! - `POST /api/v1/backup/export` - Export a block backup, streamed

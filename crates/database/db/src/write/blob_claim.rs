@@ -94,6 +94,10 @@ async fn claim_named(
 
     for (field, id, root) in looked {
         let hash = id.to_cid().to_string();
+        // From here on the write keeps the value, not the upload it came from.
+        let Some(claimed) = blob_cut::Cut::hold(db, root).await? else {
+            return Err(QueryError::BlobNotHeld { hash });
+        };
         let size = id.size();
         let list =
             db.piece_store().require_list(root).await.map_err(|error| {
@@ -119,17 +123,25 @@ async fn claim_named(
         } else {
             let sizes = blob_cut::sizes(settings)?;
             if list.spec() == &pieces::CutSpec::fastcdc_v1(sizes) {
-                (BlobBody::Pieces(root), Some(root))
+                (BlobBody::Pieces(root), None)
             } else {
-                let root = cut_again(db, list, size, sizes).await?;
-                (BlobBody::Pieces(root), Some(root))
+                let cut = cut_again(db, list, size, sizes).await?;
+                (BlobBody::Pieces(cut.root), Some(cut))
             }
         };
         let value = BlobValue::with_body(id, body)
             .map_err(|error| QueryError::execution(format!("claim blob: {error}")))?;
-        if let Some(root) = cut {
-            doc.record_cut(root);
+        match cut {
+            Some(cut) => cut.record_in(doc),
+            None if matches!(value.body(), BlobBody::Pieces(_)) => doc.record_cut(root),
+            None => {}
         }
+        let upload = blob_cut::ClaimedUpload {
+            kept: db.blob_uploads().kept(),
+            uploader: who.to_owned(),
+            id,
+        };
+        claimed.hold_in(doc, Some(upload));
         doc.set(field.to_string(), NormalValue::Blob(value))
             .map_err(|error| QueryError::execution(error.to_string()))?;
     }
@@ -148,7 +160,7 @@ async fn cut_again(
     list: PieceList,
     size: u64,
     sizes: pieces::PieceSizes,
-) -> Result<ListRoot> {
+) -> Result<blob_cut::Cut> {
     let store = db.piece_store().clone();
     let range = ValueRange::new(store.clone(), list);
     let mut writer = BlobWriter::in_memory(store, sizes).map_err(blob_cut::cut_error)?;
@@ -162,5 +174,5 @@ async fn cut_again(
     {
         writer.write(&chunk).await.map_err(blob_cut::cut_error)?;
     }
-    Ok(writer.finish().await.map_err(blob_cut::cut_error)?.root)
+    blob_cut::Cut::finish(writer).await
 }

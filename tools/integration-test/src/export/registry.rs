@@ -193,6 +193,7 @@ registry! {
     StorageStats => [v("storage.stats")],
     BlobGet => [v("blob.get")],
     BlobUpload => [v("blob.upload")],
+    PieceGc => [v("blob.pieceGc")],
     CreateStoreBackup => [v("storage.backupCreate")],
     ListStoreBackups => [v("storage.backupList")],
     PurgeStoreBackups => [v("storage.backupPurge")],

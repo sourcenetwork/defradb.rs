@@ -31,7 +31,7 @@
 \* under one part key cannot be checked until every part of the piece is in
 \* hand: a window over a part trusts that part's length and nothing else, and
 \* only a read that holds the whole piece checks the name. Nothing deletes a
-\* piece here: reclamation is a later requirement (defra.piece.gc), so a key
+\* piece here: PieceSweep.tla is about the sweep that does. So here a key
 \* that is written stays written and a part is missing only when a put never
 \* wrote it or a restore from a damaged backup lost it. A piece's bytes are
 \* tokens here rather than values, because each property is about which bytes

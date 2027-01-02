@@ -41,6 +41,8 @@ pub enum UploadStep {
     Progress {
         identity_seed: Option<u64>,
     },
+    /// Removes the pieces nothing uses, while the upload is open.
+    Sweep,
     Commit,
     Abort,
 }
@@ -53,6 +55,7 @@ enum Sent {
         bytes: Vec<u8>,
     },
     Progress,
+    Sweep,
     Commit,
     Abort,
 }
@@ -114,6 +117,7 @@ impl BlobUpload {
                 UploadStep::Progress { identity_seed } => {
                     (Sent::Progress, identity_seed.or(identity))
                 }
+                UploadStep::Sweep => (Sent::Sweep, identity),
                 UploadStep::Commit => (Sent::Commit, identity),
                 UploadStep::Abort => (Sent::Abort, identity),
             };
@@ -159,6 +163,7 @@ impl BlobUpload {
                             .header("Content-Range", format!("bytes {first}-{last}/*"))
                             .body(bytes),
                         Sent::Progress => client.get(&upload_url),
+                        Sent::Sweep => client.post(format!("{base}/api/v0/pieces/gc")),
                         Sent::Commit => client.post(format!("{upload_url}/commit")),
                         Sent::Abort => client.delete(&upload_url),
                     };

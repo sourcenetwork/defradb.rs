@@ -140,6 +140,15 @@ fn streams_a_blob_part(request: &axum::extract::Request) -> bool {
     })
 }
 
+/// Whether `request` sweeps unused pieces, which takes as long as the store has pieces.
+fn sweeps_pieces(request: &axum::extract::Request) -> bool {
+    let path = request.uri().path().trim_end_matches('/');
+    request.method() == Method::POST
+        && crate::go_paths::API_PREFIXES
+            .iter()
+            .any(|prefix| path.strip_prefix(prefix) == Some("/pieces/gc"))
+}
+
 /// A store backup's create or purge, which takes as long as the store and
 /// the backup directory call for (`defra.backup.store.create`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -760,7 +769,8 @@ impl Server {
                     Some(limit)
                         if run.is_none()
                             && !streams_a_backup(request.uri().path())
-                            && !streams_a_blob_part(&request) =>
+                            && !streams_a_blob_part(&request)
+                            && !sweeps_pieces(&request) =>
                     {
                         nuclei::time::timeout(limit, next.run(request))
                             .await

@@ -913,6 +913,10 @@ fn another_owner_is_isolated_across_schema_and_document_ops() {
             h.db.prune_history_as(&acting(ALICE), "BobSecret").await,
             "get-collection",
         );
+        assert_refused(
+            h.db.sweep_pieces_as(&acting(ALICE)).await,
+            "truncate-collection",
+        );
         let parsed_bob_doc = document::DocID::from_string(&bob_doc_id).unwrap();
         assert_refused(
             h.db.purge_by_doc_ids_as(&acting(ALICE), "BobSecret", &[parsed_bob_doc])

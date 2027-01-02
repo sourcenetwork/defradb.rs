@@ -149,6 +149,10 @@ pub enum Error {
     #[error("history prune cannot run in a transaction")]
     HistoryPruneInTransaction,
 
+    /// A sweep removes each piece in a transaction of its own.
+    #[error("piece sweep cannot run in a transaction")]
+    PieceSweepInTransaction,
+
     /// A versioned read reached a commit a history prune deleted, so the
     /// version cannot be rebuilt.
     #[error(

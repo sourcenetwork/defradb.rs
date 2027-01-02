@@ -14,6 +14,7 @@ use crate::database::DB;
 use crate::error::Result;
 use crate::write::blob_claim::uploader;
 use crate::write::blob_cut;
+use crate::write::blob_kept::KeptUploads;
 use crate::write::blob_writer::{BlobWriter, WrittenBlob};
 
 /// The most uploads open at once; each holds up to one piece in memory.
@@ -150,6 +151,7 @@ impl Upload {
 pub struct BlobUploads {
     uploads: HopscotchMap<String, Arc<Upload>, RandomState>,
     open: Arc<AtomicUsize>,
+    kept: Arc<KeptUploads>,
     idle_age: Option<Duration>,
     started: Instant,
     /// Milliseconds from `started` to the last sweep.
@@ -161,6 +163,7 @@ impl Default for BlobUploads {
         Self {
             uploads: HopscotchMap::with_hasher(RandomState::default()),
             open: Arc::default(),
+            kept: Arc::default(),
             idle_age: Some(IDLE_AGE),
             started: Instant::now(),
             swept: AtomicU64::new(0),
@@ -307,7 +310,9 @@ impl BlobUploads {
             committed: false,
         };
         let Open { writer, _slot } = open;
+        let hold = writer.pieces_hold();
         let written = writer.finish_upload(&found.uploader).await?;
+        self.kept.keep(&found.uploader, written.id, hold);
         found.touch();
         found.committed.store(true, Ordering::Release);
         ending.committed = true;
@@ -332,6 +337,11 @@ impl BlobUploads {
             .ok_or_else(|| BlobUploadError::NotFound(upload.to_owned()))?;
         found.touch();
         Ok(found)
+    }
+
+    /// The finished uploads no document names yet.
+    pub(crate) fn kept(&self) -> Arc<KeptUploads> {
+        Arc::clone(&self.kept)
     }
 
     fn slot(&self) -> Result<Slot> {
@@ -362,7 +372,9 @@ impl BlobUploads {
             .map(|_| Slot(Arc::clone(&self.open)))
     }
 
-    fn sweep(&self) {
+    /// Ends every idle upload, and lets go of the finished ones that grew old.
+    pub(crate) fn sweep(&self) {
+        self.kept.end_older(self.idle_age.unwrap_or(IDLE_AGE));
         for (id, upload) in self.uploads.iter() {
             self.end_idle(&id, &upload);
         }

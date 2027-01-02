@@ -92,6 +92,9 @@
             // prove a cut refuses a bad hash where a testo client cannot toggle one.
             { path: "crates/database/db/tests/chunk/", source: "content", pattern: "*/follow.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/chunk_delete.rs" },
+            // A receiver that fetched a value sweeps: the fetch is stored by hand,
+            // where a testo client cannot tell a kept piece from one fetched again.
+            { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/blob_sealed_merge.rs" },
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/builder_write_priority_tests.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_history_control.rs" },
             { path: "crates/database/db/tests/merge/", source: "content", pattern: "*/collection_block_links.rs" },

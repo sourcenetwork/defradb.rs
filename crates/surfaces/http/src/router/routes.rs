@@ -363,6 +363,7 @@ pub(crate) fn create_router_with_state_and_body_limits(
             "/blobs/{upload}/commit",
             post(handlers::blob_uploads::commit),
         )
+        .route("/pieces/gc", post(handlers::piece_gc::sweep))
         .route("/node/options", get(handlers::utility::get_node_options))
         .route("/node/identity", get(handlers::utility::get_node_identity))
         .with_state(state);

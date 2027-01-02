@@ -639,12 +639,13 @@ fn a_backup_import_is_bound_by_the_request_timeout_between_pieces() {
     });
 }
 
-/// A store backup's create and purge take as long as the store calls for:
-/// the request timeout, which still ends any other request, leaves both out.
+/// A store backup's create and purge and a sweep of pieces take as long as the
+/// store calls for: the request timeout leaves them out.
 #[test]
 #[mantra_macros::req_test("defra.backup.store.create")]
-fn a_store_backup_is_not_bound_by_the_request_timeout() {
+fn a_store_backup_and_a_sweep_are_not_bound_by_the_request_timeout() {
     for (uri, body) in [
+        ("/api/v0/pieces/gc", &b""[..]),
         ("/api/v1/storage/backups", &b""[..]),
         ("/api/v0/storage/backups/purge", &br#"{"keep": 1}"#[..]),
     ] {

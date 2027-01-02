@@ -6,18 +6,22 @@
 //! A Blob field whose block will be encrypted is cut over sealed bytes, so the
 //! pieces never hold the plain value; the value's id stays over the plain bytes.
 
+use std::sync::Arc;
+
 use defra_core::blob::PieceKey;
 use defra_core::{BlobBody, BlobValue, RequestContext, SealRef};
-use document::{Document, NormalValue};
+use document::{CutHold, Document, NormalValue};
 use pieces::PieceSizes;
 use query::fetcher::{BlobHeld, BlobSource};
 use query::prepared::{PreparedInputKind, PreparedInputMemo, PreparedInputRequest};
 use rapidhash::RapidHashSet;
 use schema::PieceSettings;
+use storage::stores::piece_holds::PieceHold;
 
 use crate::block::builder::DocRef;
 use crate::collection::Collection;
 use crate::database::DB;
+use crate::write::blob_kept::KeptUploads;
 use crate::write::blob_writer::BlobWriter;
 
 /// Whether `written` brings the bytes of a value `doc_id` has no pieces of its own
@@ -172,11 +176,11 @@ async fn cut_fields(
                 let settings = field.pieces.as_ref();
                 if sealed.contains(&field.name) {
                     let slot = seals.slot(collection, doc, &field.name, id)?;
-                    let (body, root) = seal_and_cut(db, settings, bytes, slot).await?;
-                    (body, Some(root))
+                    let (body, cut) = seal_and_cut(db, settings, bytes, slot).await?;
+                    (body, Some(cut))
                 } else {
-                    let root = cut(db, settings, bytes).await?;
-                    (BlobBody::Pieces(root), Some(root))
+                    let cut = cut(db, settings, bytes).await?;
+                    (BlobBody::Pieces(cut.root), Some(cut))
                 }
             }
             BlobBody::Pieces(root) if sealed.contains(&field.name) => {
@@ -212,15 +216,15 @@ async fn cut_fields(
                     }
                 };
                 let slot = seals.slot(collection, doc, &field.name, id)?;
-                let (body, root) = seal_and_cut(db, field.pieces.as_ref(), &bytes, slot).await?;
-                (body, Some(root))
+                let (body, cut) = seal_and_cut(db, field.pieces.as_ref(), &bytes, slot).await?;
+                (body, Some(cut))
             }
             _ => continue,
         };
         let value = BlobValue::with_body(id, body)
             .map_err(|error| query::error::QueryError::execution(format!("cut blob: {error}")))?;
-        if let Some(root) = written {
-            doc.record_cut(root);
+        if let Some(cut) = written {
+            cut.record_in(doc);
         }
         doc.set(field.name.clone(), NormalValue::Blob(value))?;
     }
@@ -293,14 +297,18 @@ async fn seal_and_cut(
     settings: Option<&PieceSettings>,
     bytes: &[u8],
     slot: Option<SealSlot<'_>>,
-) -> query::error::Result<(BlobBody, pieces::ListRoot)> {
-    if let Some(made) = slot.as_ref().and_then(SealSlot::get) {
-        return Ok(made);
+) -> query::error::Result<(BlobBody, Cut)> {
+    if let Some((body, root)) = slot.as_ref().and_then(SealSlot::get) {
+        // The run that made it may have ended, and its hold with it.
+        if let Some(cut) = Cut::hold(db, root).await? {
+            return Ok((body, cut));
+        }
     }
     let key = fresh_key()?;
     let sealed = storage::stores::sealed_range::seal_blocks(bytes, &key)
         .map_err(|error| crate::error::storage_query_error(error.into(), "seal blob"))?;
-    let root = cut(db, settings, &sealed).await?;
+    let cut = cut(db, settings, &sealed).await?;
+    let root = cut.root;
     db.piece_store()
         .put_seal(root, &key)
         .await
@@ -308,7 +316,7 @@ async fn seal_and_cut(
     if let Some(slot) = slot {
         slot.keep(root, &key);
     }
-    Ok((BlobBody::sealed(root, key), root))
+    Ok((BlobBody::sealed(root, key), cut))
 }
 
 /// The large inline Blob fields of `doc`, and those in `modified` already cut
@@ -477,16 +485,136 @@ fn fresh_key() -> query::error::Result<PieceKey> {
     Ok(PieceKey::new(bytes))
 }
 
-/// Store `bytes` cut to `settings` and answer the list root.
-async fn cut(
-    db: &DB,
-    settings: Option<&PieceSettings>,
-    bytes: &[u8],
-) -> query::error::Result<pieces::ListRoot> {
+/// Keeps the pieces a write uses, and ends the upload they came from once the
+/// write is stored.
+#[derive(Debug)]
+struct WriteHold {
+    _pieces: Option<Arc<PieceHold>>,
+    upload: Option<ClaimedUpload>,
+}
+
+impl CutHold for WriteHold {
+    fn stored(&self) {
+        if let Some(upload) = &self.upload {
+            upload.kept.named(&upload.uploader, upload.id);
+        }
+    }
+}
+
+/// The upload a write took its value from.
+#[derive(Debug)]
+pub(crate) struct ClaimedUpload {
+    pub(crate) kept: Arc<KeptUploads>,
+    pub(crate) uploader: String,
+    pub(crate) id: pieces::ValueId,
+}
+
+/// A stored list and what keeps it from a sweep until a version names it.
+pub(crate) struct Cut {
+    pub(crate) root: pieces::ListRoot,
+    hold: Option<Arc<PieceHold>>,
+}
+
+impl Cut {
+    /// Holds a list that is stored already, `None` when it is not.
+    pub(crate) async fn hold(
+        db: &DB,
+        root: pieces::ListRoot,
+    ) -> query::error::Result<Option<Self>> {
+        let store = db.piece_store().for_writer();
+        let stored = store
+            .hold_list(root)
+            .await
+            .map_err(|error| crate::error::storage_query_error(error.into(), "hold blob list"))?;
+        Ok(stored.then(|| Self {
+            root,
+            hold: store.hold(),
+        }))
+    }
+
+    pub(crate) async fn finish(writer: BlobWriter) -> query::error::Result<Self> {
+        let hold = writer.pieces_hold();
+        let root = writer.finish().await.map_err(cut_error)?.root;
+        Ok(Self { root, hold })
+    }
+
+    pub(crate) fn record_in(self, doc: &mut Document) {
+        doc.record_cut(self.root);
+        self.hold_in(doc, None);
+    }
+
+    pub(crate) fn hold_in(self, doc: &mut Document, upload: Option<ClaimedUpload>) {
+        doc.hold_cut(Arc::new(WriteHold {
+            _pieces: self.hold,
+            upload,
+        }));
+    }
+}
+
+/// Records which of the write's field blocks names each cut value of `doc`. The
+/// field's block and no other: a prune may keep another block of the write.
+pub(crate) async fn record_named(
+    systemstore: &datastore::NamespaceView,
+    blockstore: &datastore::NamespaceView,
+    doc: &Document,
+    field_cids: &[cid::Cid],
+) -> crate::error::Result<()> {
+    let named: Vec<(&str, pieces::ListRoot)> = doc
+        .field_names()
+        .filter_map(|name| match doc.get(name) {
+            Some(NormalValue::Blob(blob)) => Some((name, blob.pieces_root()?)),
+            _ => None,
+        })
+        .collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    for cid in field_cids {
+        let Some(block) = crate::block::cleanup::load_block(blockstore, cid).await? else {
+            continue;
+        };
+        for (field, root) in &named {
+            let holds = match &block.delta {
+                defra_core::CrdtDelta::Immutable(delta) => delta.fields.contains_key(*field),
+                delta => delta
+                    .field()
+                    .is_some_and(|delta| delta.field_name == *field),
+            };
+            if holds {
+                crate::docid::map::set_list_named(systemstore, root, cid).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Lets a sweep at the pieces `doc` cut only once this transaction has ended.
+pub(crate) async fn hold_until_commit(
+    systemstore: &datastore::NamespaceView,
+    doc: &Document,
+) -> query::error::Result<()> {
+    let holds = doc.cut_holds().to_vec();
+    if holds.is_empty() {
+        return Ok(());
+    }
+    // An aborted transaction drops the callback, and the holds in it.
+    let release = storage::corekv::OnCommit::Sync(Box::new(move || {
+        for hold in &holds {
+            hold.stored();
+        }
+    }));
+    systemstore
+        .on_commit(release)
+        .await
+        .map_err(|error| query::error::QueryError::execution(error.to_string()))
+}
+
+/// Stores `bytes` cut to `settings`.
+async fn cut(db: &DB, settings: Option<&PieceSettings>, bytes: &[u8]) -> query::error::Result<Cut> {
     let mut writer =
         BlobWriter::in_memory(db.piece_store().clone(), sizes(settings)?).map_err(cut_error)?;
     writer.write(bytes).await.map_err(cut_error)?;
-    Ok(writer.finish().await.map_err(cut_error)?.root)
+    Cut::finish(writer).await
 }
 
 /// The cutter error is already a query error; a store error takes the put's context.

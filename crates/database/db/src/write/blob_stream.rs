@@ -1,10 +1,13 @@
 //! The writer an embedding program feeds a `Blob` value to.
 
+use std::sync::Arc;
+
 use defra_core::RequestContext;
 
 use crate::database::DB;
 use crate::error::{Error, Result};
 use crate::write::blob_claim::uploader;
+use crate::write::blob_kept::KeptUploads;
 use crate::write::blob_upload;
 use crate::write::blob_writer::{BlobWriter, WrittenBlob};
 
@@ -14,6 +17,7 @@ pub struct BlobStream {
     pool: Option<workers::Pool>,
     writer: Option<BlobWriter>,
     uploader: String,
+    kept: Arc<KeptUploads>,
 }
 
 impl DB {
@@ -30,6 +34,7 @@ impl DB {
             pool: self.pool().cloned(),
             writer: Some(writer),
             uploader: uploader(context).to_owned(),
+            kept: self.blob_uploads().kept(),
         })
     }
 }
@@ -61,8 +66,12 @@ impl BlobStream {
             return Err(Error::BlobWriterClosed);
         };
         let uploader = self.uploader.clone();
+        let kept = Arc::clone(&self.kept);
         crate::database::spawn::spawn_reported(self.pool.as_ref(), "db::blob_stream", async move {
-            writer.finish_upload(&uploader).await
+            let hold = writer.pieces_hold();
+            let written = writer.finish_upload(&uploader).await?;
+            kept.keep(&uploader, written.id, hold);
+            Ok(written)
         })
         .await
         .map_err(|_| Error::other("the blob writer ended without reporting"))?

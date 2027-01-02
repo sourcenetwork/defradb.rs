@@ -81,7 +81,7 @@ pub use systemstore::{
     BlobUploadKey, CollectionID, CollectionIDSequenceKey, CollectionKey, CollectionNameKey,
     CollectionVersionKey, FieldID, FieldIDSequenceKey, IndexIDSequenceKey, NodeACPKey,
     P2PCollectionKey, P2PDocumentKey, P2PPendingDagKey, P2PQuarantinedDagKey, ParkedCrdtBlockKey,
-    PieceHeldKey, PieceOwnerKey, StoredCrdtTypeKey, ViewAcpRegistrationKey,
+    PieceHeldKey, PieceOwnerKey, PieceUseKey, StoredCrdtTypeKey, ViewAcpRegistrationKey,
 };
 pub use utils::{InstanceType, SEPARATOR};
 pub use view::{

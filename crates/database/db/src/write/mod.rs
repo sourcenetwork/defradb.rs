@@ -2,6 +2,7 @@
 pub mod autocommit;
 pub(crate) mod blob_claim;
 pub(crate) mod blob_cut;
+pub(crate) mod blob_kept;
 pub mod blob_stream;
 pub mod blob_upload;
 pub mod blob_writer;
@@ -9,6 +10,7 @@ pub(crate) mod create;
 pub(crate) mod dagless;
 pub mod doc;
 pub(crate) mod genesis_reader;
+pub mod piece_sweep;
 pub(crate) mod prepare;
 mod prepare_create;
 pub(crate) mod update;

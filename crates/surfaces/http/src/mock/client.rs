@@ -293,6 +293,15 @@ impl db::Client for MockClient {
         Err(not_found(upload))
     }
 
+    async fn sweep_pieces(
+        &self,
+        context: &RequestContext,
+    ) -> Result<db::write::piece_sweep::SweptPieces> {
+        self.record("sweep_pieces", context, &[]);
+        self.hold_store_backup().await;
+        Ok(db::write::piece_sweep::SweptPieces::default())
+    }
+
     fn blob_reader(&self, handle: query::blob_handle::BlobHandle) -> Result<db::BlobReader> {
         self.record(
             "blob_reader",

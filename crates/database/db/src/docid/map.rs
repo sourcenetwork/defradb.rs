@@ -15,7 +15,7 @@ use storage::keys::doc_id_index::{
     BlockCIDToDocIDKey, DocIDToDocRefKey, DocRef, DocShortIDSequenceKey, DocShortIDToDocIDAliasKey,
     DocShortIDToDocIDKey,
 };
-use storage::keys::PieceOwnerKey;
+use storage::keys::{PieceOwnerKey, PieceUseKey};
 use storage::stores::Systemstore;
 
 use crate::error::{Error, Result};
@@ -466,6 +466,17 @@ pub async fn set_piece_owner(
         )
         .await
         .map_err(Error::from)
+}
+
+/// Record that the field block `block` names the Blob list `root`. The record
+/// outlives the block: a sweep asks whether the block is still stored.
+pub async fn set_list_named(
+    systemstore: &NamespaceView,
+    root: &defra_core::ListRoot,
+    block: &cid::Cid,
+) -> Result<()> {
+    let key = PieceUseKey::named_by(&root.to_cid().to_string(), &block.to_string());
+    systemstore.set(&key, &[]).await.map_err(Error::from)
 }
 
 /// Whether `doc_id` owns the pieces of the Blob list `root` here.
