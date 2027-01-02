@@ -74,6 +74,101 @@ fn unary_plus_in_numeric_predicates_preserves_the_value() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.literal_casts")]
+fn literal_casts_check_the_target_before_the_destination() {
+    let mut types = FieldTypeMap::new();
+    types.insert("score".into(), ScalarKind::NillableFloat64);
+    types.insert("age".into(), ScalarKind::NillableInt);
+    types.insert("name".into(), ScalarKind::NillableString);
+    types.insert("active".into(), ScalarKind::NillableBool);
+    let select = |predicate: &str| {
+        sql_to_graphql_typed(
+            &format!("SELECT name FROM t WHERE {predicate}"),
+            Some(&types),
+        )
+    };
+    for (predicate, expected) in [
+        ("score = +CAST(2 AS INTEGER)", "score = 2"),
+        ("score = CAST(2 AS DOUBLE PRECISION)", "score = 2"),
+        ("score = 2::float8", "score = 2"),
+        ("score = 0::float8", "score = 0"),
+        ("score = 1.9::float8", "score = 1.9"),
+        ("score = '-1.25'::float8", "score = -1.25"),
+        ("score = 2.5::float(53)", "score = 2.5"),
+        ("score = -0.0e-900::float8", "score = -0.0e-900"),
+        (
+            "score = 9007199254740992::float8",
+            "score = 9007199254740992",
+        ),
+        (
+            "score = 9007199254740994::float8",
+            "score = 9007199254740994",
+        ),
+        ("score = NULL::float8", "score = NULL"),
+        ("name = 'x'::varchar(10)", "name = 'x'"),
+        ("name = 'é水'::varchar(2)", "name = 'é水'"),
+        ("name = 'é'::character varying(1)", "name = 'é'"),
+        ("name = NULL::varchar(2)", "name = NULL"),
+        ("score = (-32768)::int2", "score = -32768"),
+        ("score = 32767::smallint", "score = 32767"),
+        ("age = (-2147483648)::integer", "age = -2147483648"),
+        ("age = 2147483647::int4", "age = 2147483647"),
+        (
+            "age = (-9223372036854775808)::bigint",
+            "age = -9223372036854775808",
+        ),
+        (
+            "age = 9223372036854775807::int8",
+            "age = 9223372036854775807",
+        ),
+        ("age = '007'::int", "age = 7"),
+        ("name = '007'::text", "name = '007'"),
+        ("active = true::boolean", "active = true"),
+        ("age = NULL::int", "age = NULL"),
+    ] {
+        assert_eq!(
+            select(predicate).unwrap(),
+            select(expected).unwrap(),
+            "{predicate}"
+        );
+    }
+    for predicate in [
+        "score = CAST(1.9 AS INTEGER)",
+        "score = (-1.9)::integer",
+        "score = 1e2::int",
+        "score = ((1.9)::int)::bigint",
+        "score = 32768::smallint",
+        "score = -32768::int2",
+        "score = -((-32768)::smallint)",
+        "age = 2147483648::integer",
+        "age = (-2147483649)::int",
+        "age = 9223372036854775808::bigint",
+        "age = (-9223372036854775809)::int8",
+        "age = '32768'::int2",
+        "name = '007'::int",
+        "name = 'long'::varchar(2)",
+        "name = 'é水'::varchar(1)",
+        "name = 'x'::varchar(0)",
+        "name = 'x'::varchar(10485761)",
+        "score = 9007199254740993::float8",
+        "score = 18446744073709551615::float8",
+        "score = 1e400::double precision",
+        "score = 1e-400::float8",
+        "score = '-1e-400'::float8",
+        "score = '+9007199254740993'::float8",
+        "score = 1.9::float(24)",
+        "age = 1.9::float8",
+        "score = 1.9::numeric(2,0)",
+    ] {
+        assert!(
+            matches!(select(predicate), Err(PgCompatError::UnsupportedSql(msg))
+            if msg == "unsupported literal cast"),
+            "{predicate}"
+        );
+    }
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.signed_literals")]
 fn signs_require_numeric_literals() {
     for sql in [

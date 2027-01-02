@@ -395,6 +395,7 @@ Field instantiations:
 - `FloatJsonBoundary.signed_range`, `FloatJsonBoundary.outside_range`: `[propext, Quot.sound]`
 - `FloatJsonBoundary.exact_boundary`, `FloatJsonBoundary.saturating_boundary_loses_value`: `[propext]`
 - `FloatJsonBoundary.signed_zero`, `FloatJsonBoundary.casting_zero_loses_sign`: *(no axioms)*
+- `PgLiteralCast.refuses_conversion`, `PgLiteralCast.unicode_fits`: *(no axioms)*; `PgLiteralCast.admits_exactly`: `[propext, Classical.choice, Quot.sound]`; `PgLiteralCast.never_rewrites`, `PgLiteralCast.width_preserves`: `[propext]`
 - `GroupedSumJsonBoundary.signed_range`, `GroupedSumJsonBoundary.outside_range`, `GroupedSumJsonBoundary.upper_boundary`: `[propext, Quot.sound]`
 - `GroupedSumJsonBoundary.observed_float_stays_float`, `GroupedSumJsonBoundary.sagax_whole_ignores_observed_float`, `GroupedSumJsonBoundary.observed_positive_zero_tokens`, `GroupedSumJsonBoundary.rounded_int_max_stays_signed`: *(no axioms)*
 - `GroupedSumJsonBoundary.inclusive_upper_bound_loses_value`, `GroupedSumJsonBoundary.omitting_lower_bound_loses_value`, `GroupedSumJsonBoundary.ignoring_observed_float_loses_volcano_spelling`, `GroupedSumJsonBoundary.ignoring_source_kind_loses_signed_max`: *(no axioms)*

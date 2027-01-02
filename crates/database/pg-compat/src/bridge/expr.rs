@@ -4,7 +4,9 @@ use std::io::{self, Write};
 use base64::Engine;
 use schema::ScalarKind;
 use serde_json::Value as JsonValue;
-use sqlparser::ast::{BinaryOperator, Expr, OrderByExpr, SelectItem, Value};
+use sqlparser::ast::{
+    BinaryOperator, CastKind, CharacterLength, DataType, Expr, OrderByExpr, SelectItem, Value,
+};
 
 use crate::error::PgCompatError;
 
@@ -509,6 +511,89 @@ pub(crate) fn typed_graphql_value(
     Ok(typed_literal(expr, type_hint)?.render())
 }
 
+// The double destination already reads decimal literals as f64. An integer
+// token, however, may be bound exactly: dropping its cast must not undo
+// rounding. Ignore trailing zero bits when measuring the significand.
+fn fits_double(text: &str) -> bool {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if is_integer_token(digits) {
+        return digits.parse::<u64>().is_ok_and(|n| {
+            n == 0 || u64::BITS - n.leading_zeros() - n.trailing_zeros() <= f64::MANTISSA_DIGITS
+        });
+    }
+    digits.parse::<f64>().is_ok_and(|n| {
+        n.is_finite()
+            && (n != 0.0
+                || digits
+                    .bytes()
+                    .take_while(|b| !matches!(b, b'e' | b'E'))
+                    .all(|b| b == b'0' || b == b'.'))
+    })
+}
+
+// Only erase a cast when the value bound for the destination already has
+// the requested representation. In particular, never round via f64 here.
+fn preserves_literal(
+    target: &DataType,
+    filter: &Filter<'_>,
+    outer_minus: bool,
+    kind: Option<ScalarKind>,
+    literal: &Value,
+) -> bool {
+    let max = match target {
+        DataType::SmallInt(None) | DataType::Int2(None) => i64::from(i16::MAX),
+        DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => i64::from(i32::MAX),
+        DataType::BigInt(None) | DataType::Int8(None) => i64::MAX,
+        DataType::DoublePrecision | DataType::Float8 | DataType::Float(None | Some(25..=53)) => {
+            if filter.is_null() {
+                return true;
+            }
+            if !matches!(kind, None | Some(ScalarKind::NillableFloat64)) {
+                return false;
+            }
+            // Check the original spelling, before binding a quoted number
+            // could turn an underflow into zero or round a large integer.
+            return match literal {
+                Value::Number(digits, _) => fits_double(digits),
+                Value::SingleQuotedString(text) | Value::DoubleQuotedString(text) => {
+                    matches!(filter, Filter::Number(_)) && fits_double(text)
+                }
+                _ => false,
+            };
+        }
+        DataType::Text => return filter.is_null() || matches!(filter, Filter::Text(_)),
+        DataType::Varchar(size)
+        | DataType::CharVarying(size)
+        | DataType::CharacterVarying(size) => {
+            let bound = match size {
+                None => return filter.is_null() || matches!(filter, Filter::Text(_)),
+                // PostgreSQL limits VARCHAR widths to 10 Mi characters, not bytes.
+                Some(CharacterLength::IntegerLength {
+                    length: n @ 1..=10_485_760,
+                    unit: None,
+                }) => *n as usize,
+                _ => return false,
+            };
+            return filter.is_null()
+                || matches!(filter, Filter::Text(text) if text.chars().nth(bound).is_none());
+        }
+        DataType::Boolean => {
+            return matches!(filter, Filter::Raw(text) if matches!(text.as_ref(), "true" | "false" | "null"));
+        }
+        _ => return false,
+    };
+    // The minimum has one more unit of magnitude than the maximum.
+    // -32768::int2 would cast positive 32768 first; (-32768)::int2 fits.
+    let fits = |n: u64, negative| n <= max.unsigned_abs() + u64::from(negative && !outer_minus);
+    match filter {
+        Filter::Numeric { digits, sign, .. } => {
+            digits.parse::<u64>().is_ok_and(|n| fits(n, *sign == "-"))
+        }
+        Filter::Number(n) => n.as_i64().is_some_and(|v| fits(v.unsigned_abs(), v < 0)),
+        _ => filter.is_null(),
+    }
+}
+
 fn typed_literal<'a>(
     expr: &'a Expr,
     type_hint: Option<&ScalarKind>,
@@ -516,9 +601,22 @@ fn typed_literal<'a>(
     let mut literal = expr;
     let mut minus_count = 0usize;
     let mut signed = false;
+    let mut cast = None;
+    let unsupported_cast = || PgCompatError::UnsupportedSql("unsupported literal cast".into());
     let value = loop {
         match literal {
-            Expr::Cast { expr, .. } | Expr::Nested(expr) => literal = expr,
+            Expr::Nested(expr) => literal = expr,
+            Expr::Cast {
+                kind: CastKind::Cast | CastKind::DoubleColon,
+                expr,
+                data_type,
+                format: None,
+                ..
+            } if cast.is_none() => {
+                cast = Some((data_type, minus_count != 0));
+                literal = expr;
+            }
+            Expr::Cast { .. } => return Err(unsupported_cast()),
             Expr::UnaryOp {
                 op: sqlparser::ast::UnaryOperator::Plus,
                 expr,
@@ -543,7 +641,7 @@ fn typed_literal<'a>(
         }
     };
     let kind = type_hint.map(|kind| kind.base_kind());
-    match value {
+    let filter = match value {
         Value::Number(number, _) => {
             let is_string_field = matches!(
                 kind,
@@ -629,7 +727,13 @@ fn typed_literal<'a>(
         _ => Err(PgCompatError::UnsupportedSql(format!(
             "unsupported value: {value}"
         ))),
+    }?;
+    if cast.is_some_and(|(target, outer_minus)| {
+        !preserves_literal(target, &filter, outer_minus, kind, value)
+    }) {
+        return Err(unsupported_cast());
     }
+    Ok(filter)
 }
 
 pub(crate) fn translate_order(exprs: &[OrderByExpr]) -> Result<String, PgCompatError> {

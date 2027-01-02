@@ -11,6 +11,7 @@ use testo::prelude::*;
 mod abort;
 mod bytea;
 mod cascade;
+mod casts;
 mod catalog;
 mod conflict_target;
 mod create_table;

@@ -263,8 +263,45 @@ pub(crate) fn describe_plan(sql: &str) -> crate::Result<Option<JoinPlan>> {
     }
 }
 
+// A numeric stand-in is valid under unary signs but not for a cast to
+// text or boolean. Keep the cast so Describe still validates its target.
+struct DescribeValues;
+
+impl sqlparser::ast::VisitorMut for DescribeValues {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        let mut inner = match expr {
+            Expr::Cast {
+                data_type:
+                    DataType::Text
+                    | DataType::Varchar(_)
+                    | DataType::CharacterVarying(_)
+                    | DataType::CharVarying(_)
+                    | DataType::Boolean,
+                expr,
+                ..
+            } => expr.as_mut(),
+            Expr::Value(value) if matches!(value.value, Value::Placeholder(_)) => {
+                value.value = Value::Number("0".into(), false);
+                return ControlFlow::Continue(());
+            }
+            _ => return ControlFlow::Continue(()),
+        };
+        while let Expr::Nested(expr) = inner {
+            inner = expr;
+        }
+        if let Expr::Value(value) = inner {
+            if matches!(value.value, Value::Placeholder(_)) {
+                value.value = Value::Null;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 /// Describe has no bound values. Use NULL for page parameters (even under
-/// unary minus) and a numeric literal for filters, never edit SQL text.
+/// unary minus) and check filter shapes without editing SQL text.
 pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan>> {
     if !involves_join(&query.body) {
         return Ok(None);
@@ -292,14 +329,7 @@ pub(super) fn describe_query(query: &mut Query) -> crate::Result<Option<JoinPlan
         };
         level = inner;
     }
-    let _ = visit_expressions_mut(query, |expr| {
-        if let Expr::Value(value) = expr {
-            if matches!(value.value, Value::Placeholder(_)) {
-                value.value = Value::Number("0".into(), false);
-            }
-        }
-        ControlFlow::<()>::Continue(())
-    });
+    let _ = sqlparser::ast::VisitMut::visit(query, &mut DescribeValues);
     match super::dml::translate_query(query, None)? {
         super::SqlStatement::Join(plan) => Ok(Some(plan)),
         super::SqlStatement::SetOperation {
