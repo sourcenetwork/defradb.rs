@@ -251,6 +251,7 @@ where
                 if !self.has_room(round, more) {
                     break 'slice;
                 }
+                crew.check()?;
                 dealt += 1;
                 // The read of the node the commit validates: the plan's own
                 // is not validated, so a plan the budget cuts off fails no
@@ -286,6 +287,7 @@ where
                 })
             };
             for patch in planned {
+                crew.check()?;
                 if let Some(patch) = patch? {
                     self.stage_patch(patch).await?;
                 }

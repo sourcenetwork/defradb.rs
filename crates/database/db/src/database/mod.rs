@@ -1560,10 +1560,7 @@ impl DB {
         // A merge thread holds the store until it ends, and the store's close
         // waits only for its transaction.
         #[cfg(not(target_arch = "wasm32"))]
-        if workers::timeout(MERGE_THREADS_STOP, self.merge_threads.ended())
-            .await
-            .is_err()
-        {
+        if !self.merge_threads_ended().await {
             tracing::warn!("a DiskANN merge thread did not stop before the store closed");
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1573,6 +1570,37 @@ impl DB {
         #[cfg(target_arch = "wasm32")]
         let _ = compact;
         self.store.close().await.map_err(Error::Storage)
+    }
+
+    /// Whether every merge thread has ended, waiting [`MERGE_THREADS_STOP`]
+    /// at most. The database's pool is stopped by now, and a pool timer asked
+    /// for off a worker would start the process's default pool, so a thread
+    /// of its own keeps the deadline.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn merge_threads_ended(&self) -> bool {
+        if !self.merge_threads.running() {
+            return true;
+        }
+        let threads = Arc::clone(&self.merge_threads);
+        let (report, ended) = futures::channel::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("diskann-close".into())
+            .spawn(move || {
+                let ended = workers::block_on_timeout(threads.ended(), MERGE_THREADS_STOP);
+                let _ = report.send(ended.is_ok());
+            });
+        if spawned.is_ok() {
+            return ended.await.unwrap_or(false);
+        }
+        // With no thread to be had, a worker keeps the deadline on its own
+        // queue, and any other caller under it itself.
+        if workers::on_worker() {
+            workers::timeout(MERGE_THREADS_STOP, self.merge_threads.ended())
+                .await
+                .is_ok()
+        } else {
+            workers::block_on_timeout(self.merge_threads.ended(), MERGE_THREADS_STOP).is_ok()
+        }
     }
 
     /// The threads a DiskANN merge runs on, and the pool that places them:
@@ -1722,17 +1750,20 @@ impl DB {
 mod close_tests;
 
 /// A merge thread whose sweep was dropped still holds the store. A database
-/// dropped without a close waits for it, as long as a close waits at most, so
-/// the store opens again once the drop returns, as it does after a merge on
-/// the sweep's worker. A drop on a
-/// pool worker may not wait: its store opens once the thread has stopped.
+/// dropped without a close tells it to stop and waits for it, as long as a
+/// close waits at most, so the store opens again once the drop returns, as it
+/// does after a merge on the sweep's worker. A drop on a pool worker may not
+/// wait: its store opens once the thread has stopped.
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for DB {
     fn drop(&mut self) {
-        if !self.merge_threads.running() || workers::on_worker() {
+        if !self.merge_threads.running() {
             return;
         }
         self.merge_threads.close();
+        if workers::on_worker() {
+            return;
+        }
         let ended = workers::block_on_timeout(self.merge_threads.ended(), MERGE_THREADS_STOP);
         if ended.is_err() {
             tracing::warn!("a DiskANN merge thread did not stop before the database was dropped");

@@ -14,17 +14,20 @@ use async_trait::async_trait;
 use defra_core::vector::Metric;
 use futures::future::{select, Either};
 use futures::FutureExt;
+use rapidhash::{RapidHashMap, RapidHashSet};
 use regolith::sync::Event;
 use storage::corekv::{
-    private::Sealed, AppendLog, BeforeCommit, IterOptions, Iterator, OnAbort, OnCommit, Reader,
-    Result, RetryAttempt, RetryAttemptError, RetryAttemptValue, RetryOptions, Store, Txn, Writer,
+    private::Sealed, AppendLog, BeforeCommit, IterOptions, Iterator, Key, OnAbort, OnCommit,
+    Reader, Result, RetryAttempt, RetryAttemptError, RetryAttemptValue, RetryOptions, Store, Txn,
+    Writer,
 };
+use storage::keys::datastore::{VectorAuxKey, VectorIndexKey};
 use storage::RegolithStore;
 
 use crate::collection::Collection;
 use crate::database::{DbOptions, DB};
 use crate::index::vector::engine::ann::VectorIndexEngine;
-use crate::index::vector::engine::diskann::DiskAnn;
+use crate::index::vector::engine::diskann::{codec, DiskAnn};
 use crate::index::vector::index::{VectorIndex, LIVE_EPOCH};
 use crate::index::vector::merge_workers::VectorMergeWorkers;
 use crate::index::vector::store::{KvNodeStore, NodeId};
@@ -34,8 +37,8 @@ const DEADLINE: Duration = Duration::from_secs(60);
 
 /// What the store does to a read of a merge's transaction.
 const PASS: u8 = 0;
-/// Holds each read from the [`Gate::hold_from`]th on until [`Gate::release`]
-/// or the database's closing, and counts the reads made once it is closing.
+/// Holds the reading thread until [`Gate::release`] or the database's
+/// closing.
 const HOLD: u8 = 1;
 const FAIL: u8 = 2;
 /// Fails the reads of the threads helping the merge's own thread, which waits
@@ -85,17 +88,17 @@ struct Gate {
     release: Event,
     /// The database's closing signal, which also releases a held read.
     closing: regolith::sync::OnceCell<Arc<Event>>,
-    /// The read [`HOLD`] holds from, counting from one; 0 is the first.
-    hold_from: AtomicUsize,
-    /// The reads of the merge's transaction so far.
-    read_count: AtomicUsize,
-    /// Those made once the database was closing.
+    /// The step to hold the merge at until the database is closing.
+    stop_at: regolith::sync::OnceCell<StopAt>,
+    /// The pending nodes whose vectors the merge has read.
+    planned: regolith::sync::Mutex<RapidHashSet<u64>>,
+    /// The steps the merge began once the database was closing.
     late: AtomicUsize,
     /// The merge's own thread, the first of the merge to read.
     owner: regolith::sync::Mutex<Option<ThreadId>>,
     helper_struck: Event,
     /// Where each thread that read under [`PLACED`] ran.
-    placed: regolith::sync::Mutex<std::collections::HashMap<ThreadId, Where>>,
+    placed: regolith::sync::Mutex<RapidHashMap<ThreadId, Where>>,
     /// Holds the next blocking transaction before it opens.
     hold_open: AtomicBool,
     opening: Event,
@@ -120,20 +123,14 @@ impl Gate {
         let what = self.reads.load(Ordering::SeqCst);
         match what {
             HOLD => {
-                let at = self.read_count.fetch_add(1, Ordering::SeqCst) + 1;
-                if at >= self.hold_from.load(Ordering::SeqCst) {
-                    self.reached.set();
-                    match self.closing.get() {
-                        Some(closing) => {
-                            let release = std::pin::pin!(self.release.wait());
-                            let closing = std::pin::pin!(closing.wait());
-                            select(release, closing).await;
-                        }
-                        None => self.release.wait().await,
+                self.reached.set();
+                match self.closing.get() {
+                    Some(closing) => {
+                        let release = std::pin::pin!(self.release.wait());
+                        let closing = std::pin::pin!(closing.wait());
+                        select(release, closing).await;
                     }
-                }
-                if self.closing.get().is_some_and(|closing| closing.is_set()) {
-                    self.late.fetch_add(1, Ordering::SeqCst);
+                    None => self.release.wait().await,
                 }
             }
             PLACED => {
@@ -160,6 +157,51 @@ impl Gate {
         Ok(())
     }
 
+    /// Counts a step of the merge begun once the database is closing, and
+    /// holds one the merge is to be stopped at until then.
+    async fn step(&self, held: bool) {
+        let closing = self.closing.get().expect("set before the step to stop at");
+        if closing.is_set() {
+            self.late.fetch_add(1, Ordering::SeqCst);
+        } else if held {
+            self.reached.set();
+            closing.wait().await;
+        }
+    }
+
+    /// The first read of a pending node's vector is the plan of its insert
+    /// beginning.
+    async fn node_read(&self, key: &[u8]) {
+        let Some(stop) = self.stop_at.get().filter(|stop| stop.step == Step::Plan) else {
+            return;
+        };
+        let Some((id, _)) = stop.pending.iter().find(|(_, node)| key.ends_with(node)) else {
+            return;
+        };
+        if self.planned.lock().await.insert(*id) {
+            self.step(true).await;
+        }
+    }
+
+    /// A write of a graph record is an insert being linked, for a pending
+    /// node's, else a patch.
+    async fn record_write(&self, key: &[u8]) {
+        let Some(stop) = self.stop_at.get() else {
+            return;
+        };
+        let graph = stop.graph.as_slice();
+        if !key.windows(graph.len()).any(|at| at == graph) {
+            return;
+        }
+        let id = u64::from_be_bytes(*key.last_chunk().unwrap());
+        let writes = if id > TRAINED {
+            Step::Insert
+        } else {
+            Step::Patch
+        };
+        self.step(stop.step == writes).await;
+    }
+
     /// A node read of a plan, which every thread of a merge makes.
     async fn planned_read(&self) -> Result<()> {
         let what = self.reads.load(Ordering::SeqCst);
@@ -171,6 +213,26 @@ impl Gate {
         }
         Ok(())
     }
+}
+
+/// A step of a merge a close can arrive at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// An insert's plan begins.
+    Plan,
+    /// An insert is linked.
+    Insert,
+    /// An existing node's record is patched.
+    Patch,
+}
+
+/// The step a gate holds a merge at, and the keys that show it.
+struct StopAt {
+    step: Step,
+    /// The store key of each pending node's vector, by id.
+    pending: Vec<(u64, Vec<u8>)>,
+    /// What a graph record's store key holds before its node's id.
+    graph: Vec<u8>,
 }
 
 struct SetOnDrop(Arc<Gate>);
@@ -256,11 +318,13 @@ impl Sealed for GateTxn {}
 #[async_trait]
 impl Reader for GateTxn {
     async fn get(&self, key: &[u8]) -> Result<Option<bytes::Bytes>> {
+        self.gate.node_read(key).await;
         self.gate.read().await?;
         self.inner.get(key).await
     }
 
     async fn get_parts(&self, key: &[u8], parts: &[u32]) -> Result<Option<bytes::Bytes>> {
+        self.gate.node_read(key).await;
         self.gate.planned_read().await?;
         self.inner.get_parts(key, parts).await
     }
@@ -306,6 +370,7 @@ impl Writer for GateTxn {
     }
 
     async fn set_shared(&self, key: &[u8], value: &[u8]) -> Result<()> {
+        self.gate.record_write(key).await;
         self.inner.set_shared(key, value).await
     }
 
@@ -385,7 +450,10 @@ struct Backlog {
 
 const COLLECTION: &str = "ThreadProbe";
 
-/// What is pending of a [`backlog`] beside its 300 trained nodes.
+/// The nodes a [`backlog`] trains and merges before what it leaves pending.
+const TRAINED: u64 = 300;
+
+/// What is pending of a [`backlog`] beside its [`TRAINED`] nodes.
 #[derive(Debug, Clone, Copy)]
 enum Pending {
     /// This many new inserts.
@@ -435,13 +503,13 @@ async fn backlog_of(
             LIVE_EPOCH,
         );
         let mut graph = DiskAnn::try_new(store, Metric::Cosine, index.diskann_params(), 7).unwrap();
-        for id in 1..=300 {
+        for id in 1..=TRAINED {
             graph.insert(NodeId(id), &vector(id)).await.unwrap();
         }
         graph.build().await.unwrap();
         match pending {
             Pending::Inserts(count) => {
-                for id in 301..=300 + count {
+                for id in TRAINED + 1..=TRAINED + count {
                     graph.insert(NodeId(id), &vector(id)).await.unwrap();
                 }
             }
@@ -597,29 +665,47 @@ fn a_dropped_sweep_stops_its_merge_threads() {
     .unwrap()
 }
 
-/// A close stops a running merge at its next insert, patch or consolidated
-/// node, not at its end: held half way through its reads, it makes few more
-/// once the database is closing.
+/// A close stops a running merge at its next step, on each of its paths: its
+/// threads begin no plan after the ones they are on, and it writes no graph
+/// record after the one it is writing.
 #[test]
 #[mantra_macros::req_test("defra.node.vector_merge_workers")]
-fn a_close_stops_a_running_merge_between_its_steps() {
+fn a_close_stops_a_running_merge_at_its_next_step() {
+    const THREADS: usize = 4;
+    const PENDING: u64 = 400;
     workers::block_on(async {
-        for pending in [Pending::Inserts(400), Pending::Deletes(80)] {
-            let whole = backlog_of(RegolithStore::in_memory().unwrap(), 4, None, pending).await;
-            whole.gate.hold_from.store(usize::MAX, Ordering::SeqCst);
-            whole.gate.reads.store(HOLD, Ordering::SeqCst);
-            assert_eq!(whole.merge().await, None);
-            let total = whole.gate.read_count.load(Ordering::SeqCst);
-
-            let held = backlog_of(RegolithStore::in_memory().unwrap(), 4, None, pending).await;
+        for (pending, step, most) in [
+            (Pending::Inserts(PENDING), Step::Plan, THREADS),
+            (Pending::Inserts(PENDING), Step::Insert, 0),
+            (Pending::Inserts(PENDING), Step::Patch, 0),
+            // Consolidation writes the records of the nodes that stay.
+            (Pending::Deletes(80), Step::Patch, 0),
+        ] {
+            let held =
+                backlog_of(RegolithStore::in_memory().unwrap(), THREADS, None, pending).await;
             let gate = held.gate.clone();
             assert!(gate.closing.set(held.db.merge_threads.closing()).is_ok());
-            gate.hold_from.store(total / 2, Ordering::SeqCst);
-            gate.reads.store(HOLD, Ordering::SeqCst);
+            let (collection, index) = (
+                held.collection.resolved_root_id(),
+                held.collection.get_indexes()[0].id,
+            );
+            let node = |id| VectorIndexKey::node(collection, index, LIVE_EPOCH, id).bytes();
+            let mut graph =
+                VectorAuxKey::new(collection, index, LIVE_EPOCH, codec::GRAPH, b"").bytes();
+            graph.push(b'/');
+            let stop_at = StopAt {
+                step,
+                pending: (TRAINED + 1..=TRAINED + PENDING)
+                    .map(|id| (id, node(id)))
+                    .collect(),
+                graph,
+            };
+            assert!(gate.stop_at.set(stop_at).is_ok());
+
             let merging = std::pin::pin!(held.merge());
             let reached = std::pin::pin!(gate.reached.wait());
             let Either::Left((_, merging)) = select(reached, merging).await else {
-                panic!("the merge ended before its read {}", total / 2);
+                panic!("{pending:?}: the merge ended before its {step:?}");
             };
             let closing = held.db.close_without_compaction();
             let (closed, merged) =
@@ -631,12 +717,76 @@ fn a_close_stops_a_running_merge_between_its_steps() {
             assert!(!gate.committed.load(Ordering::SeqCst));
             let late = gate.late.load(Ordering::SeqCst);
             assert!(
-                late <= total / 25,
-                "{pending:?}: {late} reads once closing, of a merge's {total}"
+                late <= most,
+                "{pending:?}: {late} steps begun once closing, held at a {step:?}"
             );
         }
     })
     .unwrap()
+}
+
+/// The names of the threads of the process's default pool, as Linux cuts them.
+#[cfg(target_os = "linux")]
+fn default_pool_threads() -> Vec<String> {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.starts_with("defra-default"))
+        .collect()
+}
+
+/// A database closes on the pool it was given, from off a worker, without
+/// starting the default pool, whether or not a merge is running: that pool
+/// would live as long as the process.
+#[test]
+#[cfg(target_os = "linux")]
+#[mantra_macros::req_test("defra.node.vector_merge_workers")]
+fn a_close_starts_no_pool_beside_the_database_s_own() {
+    // It runs in a process of its own: other tests start the default pool.
+    const ALONE: &str = "DEFRA_TEST_ALONE";
+    let test = concat!(
+        module_path!(),
+        "::a_close_starts_no_pool_beside_the_database_s_own"
+    );
+    if std::env::var_os(ALONE).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test.split_once("::").unwrap().1, "--exact", "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && output.contains("1 passed"),
+            "{output}{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    for running in [false, true] {
+        let pool = workers::Pool::start(workers::Config::unplaced(2)).unwrap();
+        let close = async {
+            let backlog = backlog(RegolithStore::in_memory().unwrap(), 4, Some(pool.clone())).await;
+            let gate = backlog.gate.clone();
+            assert_eq!(default_pool_threads(), [""; 0], "before the close");
+            if running {
+                assert!(gate.closing.set(backlog.db.merge_threads.closing()).is_ok());
+                gate.reads.store(HOLD, Ordering::SeqCst);
+                let merging = std::pin::pin!(backlog.merge());
+                let reached = std::pin::pin!(gate.reached.wait());
+                let Either::Left((_, merging)) = select(reached, merging).await else {
+                    panic!("the merge ended before it read");
+                };
+                let (closed, merged) = futures::future::join(backlog.db.close(), merging).await;
+                closed.unwrap();
+                assert_eq!(merged, None);
+            } else {
+                backlog.db.close().await.unwrap();
+            }
+            assert_eq!(default_pool_threads(), [""; 0], "merge running: {running}");
+        };
+        workers::block_on_timeout(close, DEADLINE).expect("the close never ended");
+        pool.shutdown_blocking().unwrap();
+    }
 }
 
 /// A database dropped without a close while a merge runs leaves its store free
@@ -783,17 +933,22 @@ fn merge_threads_run_on_every_cpu_of_the_pool_below_its_workers() {
     .unwrap();
     let report = pool.report();
     println!("workers: {report}");
-    // The pool's CPUs: its workers' and those its periodic jobs take.
-    let spare = {
+    // The pool's CPUs: its workers' and those its periodic jobs take, one
+    // NUMA node after another.
+    let mut held = {
         let pool = pool.clone();
+        let placements = allowed.len();
         std::thread::spawn(move || {
-            pool.place_current_thread(workers::ThreadClass::Periodic);
-            workers::current_affinity().unwrap()
+            let mut spare = workers::topology::CpuSet::new();
+            for _ in 0..placements {
+                pool.place_current_thread(workers::ThreadClass::Periodic);
+                spare.union_with(&workers::current_affinity().unwrap());
+            }
+            spare
         })
         .join()
         .unwrap()
     };
-    let mut held = spare;
     for worker in &report.workers {
         let granted = &worker.placement.pinning.granted;
         if let Ok(cpus) = workers::topology::CpuSet::parse(granted.trim_start_matches("CPUs ")) {

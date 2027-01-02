@@ -1102,7 +1102,13 @@ fn an_index_merge_thread_takes_every_cpu_of_the_pool() {
             .unwrap();
         started.join().unwrap()
     };
-    let (periodic, periodic_at) = placed(ThreadClass::Periodic);
+    // Periodic jobs take each NUMA node's spare CPUs in turn.
+    let mut periodic = CpuSet::new();
+    for _ in 0..crate::os::current_affinity().unwrap().len() {
+        let (spare, at) = placed(ThreadClass::Periodic);
+        assert_eq!(at, Scheduling::Nice(5));
+        periodic.union_with(&spare);
+    }
     let (merge, merge_at) = placed(ThreadClass::IndexMerge);
     if !periodic.intersection(&workers).is_empty() {
         println!("SKIPPED: no CPU is spare here ({periodic} beside workers on {workers})");
@@ -1111,7 +1117,6 @@ fn an_index_merge_thread_takes_every_cpu_of_the_pool() {
     let mut held = workers.clone();
     held.union_with(&periodic);
     assert_eq!(merge, held);
-    assert_eq!(periodic_at, Scheduling::Nice(5));
     assert_eq!(merge_at, Scheduling::Nice(10));
     pool.shutdown_blocking().unwrap();
 }
