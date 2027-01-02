@@ -12,6 +12,7 @@ mod delete_index;
 mod get_collections;
 mod http_commit_bound;
 mod index_nac;
+mod iterator_close;
 mod list_all_encrypted_indexes;
 mod list_encrypted_indexes;
 mod list_indexes;

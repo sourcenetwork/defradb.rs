@@ -96,8 +96,13 @@ enum Source {
     Empty,
 }
 
-/// A streaming scan over one key range.
+/// Closing drops the cursor, buffered entries and shared transaction together.
 pub(crate) struct RegolithIterator {
+    scan: Option<Scan>,
+}
+
+/// A streaming scan over one key range.
+struct Scan {
     source: Source,
     handle: Arc<Handle>,
     start: Option<Vec<u8>>,
@@ -114,7 +119,6 @@ pub(crate) struct RegolithIterator {
     validated: bool,
     /// The parts a scan's decision used; see [`IterOptions::with_parts`].
     parts: Option<Box<[u32]>>,
-    closed: bool,
     /// An entry `seek` pulled off to answer whether one exists, handed
     /// back by the next `next` rather than skipped.
     peeked: Option<KvPair>,
@@ -126,7 +130,7 @@ impl RegolithIterator {
         let prefix_range = opts.prefix().is_some_and(|prefix| {
             start.as_deref() == Some(prefix) && end == prefix_successor(prefix)
         });
-        let mut iter = Self {
+        let mut scan = Scan {
             source: Source::Empty,
             handle,
             start,
@@ -137,13 +141,20 @@ impl RegolithIterator {
             keys_only: opts.keys_only(),
             validated: opts.validated(),
             parts: opts.parts().map(Box::from),
-            closed: false,
             peeked: None,
         };
-        iter.position(Anchor::RangeStart);
-        Ok(iter)
+        scan.position(Anchor::RangeStart);
+        Ok(Self { scan: Some(scan) })
     }
 
+    fn reader(&mut self) -> Result<&mut Scan> {
+        self.scan
+            .as_mut()
+            .ok_or_else(|| Error::Iterator("iterator is closed".to_string()))
+    }
+}
+
+impl Scan {
     /// Point the scan at `anchor` and start again from there.
     fn position(&mut self, anchor: Anchor) {
         self.source = match self.handle.as_ref() {
@@ -398,13 +409,11 @@ fn prefix_successor(prefix: &[u8]) -> Option<Vec<u8>> {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl Iterator for RegolithIterator {
     async fn next(&mut self) -> Result<Option<KvPair>> {
-        if self.closed {
-            return Err(Error::Iterator("iterator is closed".to_string()));
-        }
-        if let Some(peeked) = self.peeked.take() {
+        let scan = self.reader()?;
+        if let Some(peeked) = scan.peeked.take() {
             return Ok(Some(peeked));
         }
-        self.next_in_range().await
+        scan.next_in_range().await
     }
 
     async fn next_page(
@@ -413,14 +422,12 @@ impl Iterator for RegolithIterator {
         max_bytes: usize,
         out: &mut Vec<KvPair>,
     ) -> Result<bool> {
-        if self.closed {
-            return Err(Error::Iterator("iterator is closed".to_string()));
-        }
+        let scan = self.reader()?;
         let mut bytes = 0usize;
         for _ in 0..max_entries {
-            let pair = match self.peeked.take() {
+            let pair = match scan.peeked.take() {
                 Some(pair) => pair,
-                None => match self.next_in_range().await? {
+                None => match scan.next_in_range().await? {
                     Some(pair) => pair,
                     None => return Ok(false),
                 },
@@ -435,33 +442,32 @@ impl Iterator for RegolithIterator {
     }
 
     async fn close(&mut self) -> Result<()> {
-        self.closed = true;
-        self.peeked = None;
+        self.scan = None;
         Ok(())
     }
 
     async fn seek(&mut self, key: &[u8]) -> Result<bool> {
-        if self.closed {
+        let Some(scan) = &mut self.scan else {
             return Err(Error::Iterator("seek on a closed iterator".to_string()));
-        }
-        self.position(Anchor::At(key.to_vec()));
+        };
+        scan.position(Anchor::At(key.to_vec()));
         // Pull the entry the seek landed on so the caller learns whether
         // one exists; `next` hands back that same entry.
-        self.peeked = self.next_in_range().await?;
-        Ok(self.peeked.is_some())
+        scan.peeked = scan.next_in_range().await?;
+        Ok(scan.peeked.is_some())
     }
 
     async fn reset(&mut self) -> Result<()> {
-        if self.closed {
+        let Some(scan) = &mut self.scan else {
             return Err(Error::Iterator("reset on a closed iterator".to_string()));
-        }
-        self.peeked = None;
-        self.position(Anchor::RangeStart);
+        };
+        scan.peeked = None;
+        scan.position(Anchor::RangeStart);
         Ok(())
     }
 
     fn is_valid(&self) -> bool {
-        !self.closed
+        self.scan.is_some()
     }
 }
 
