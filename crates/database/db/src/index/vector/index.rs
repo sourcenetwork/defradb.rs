@@ -26,6 +26,7 @@ use super::params::Params;
 use super::pending::{self, Backlog, PendingEntry, PendingOp};
 use super::store::KvNodeStore;
 use super::store::NodeId;
+use super::store::VectorNodeStore;
 use crate::collection::Collection;
 use crate::index::error::{Error, Result};
 use defra_core::vector::Element;
@@ -396,11 +397,7 @@ impl VectorIndex {
             )?),
             VectorAlgorithm::DiskAnn => {
                 let engine = DiskAnn::try_new(store, self.metric, self.diskann, self.seed)?;
-                Engine::DiskAnn(match (&self.codes, &self.shared) {
-                    (Some(codes), _) => engine.with_codes(codes.clone()),
-                    (None, Some(shared)) => engine.with_shared_quantizer(shared.clone()),
-                    (None, None) => engine,
-                })
+                Engine::DiskAnn(self.sharing_caches(engine))
             }
         })
     }
@@ -437,13 +434,22 @@ impl VectorIndex {
     ///
     /// Meant for a read-only snapshot: the plan is applied with
     /// [`merge`](Self::merge) on another transaction, which then reads only
-    /// the keys it names.
+    /// the keys it names. A plan whose merge reads enough codes to pay for it
+    /// also loads the node's shared codes of the snapshot's version
+    /// ([`DiskAnn::load_codes`]), if the index has them and they are not
+    /// loaded, so the merge reads them from memory. That load publishes what
+    /// it reads to every search, so `txn` must hold committed state only.
     pub async fn merge_plan(&self, txn: &mut dyn ReaderWriter) -> Result<Option<MergePlan>> {
         if self.vector.algorithm != VectorAlgorithm::DiskAnn {
             return Ok(None);
         }
-        let plan = self.budgeted_diskann(txn).await?.merge_plan().await?;
-        Ok((!plan.is_empty()).then_some(plan))
+        let engine = self.budgeted_diskann(txn).await?;
+        let plan = engine.merge_plan().await?;
+        if plan.is_empty() {
+            return Ok(None);
+        }
+        engine.load_codes(&plan).await?;
+        Ok(Some(plan))
     }
 
     /// Applies a plan from [`merge_plan`](Self::merge_plan) on `txn`. It may
@@ -451,6 +457,15 @@ impl VectorIndex {
     /// the merge budget; the outcome says how far it got.
     pub async fn merge(&self, txn: &mut dyn ReaderWriter, plan: MergePlan) -> Result<MergeOutcome> {
         self.budgeted_diskann(txn).await?.merge(plan).await
+    }
+
+    /// Gives back the shared codes that `merged` made old
+    /// ([`CodeCache::release_superseded`]). Call it only once the merge's
+    /// transaction has committed: a merge that does not commit made none old.
+    pub(crate) fn release_merged_codes(&self, merged: &MergeOutcome) {
+        if let (Some(codes), Some(version)) = (&self.codes, merged.version) {
+            codes.release_superseded(version);
+        }
     }
 
     /// The DiskANN engine on `txn`, holding the merge budget this index was
@@ -475,7 +490,22 @@ impl VectorIndex {
         // `store` rather than a fresh store: a trained index reads a node's
         // vector from its document, and a merge that encoded an empty one
         // would write edges no search could rank.
-        DiskAnn::try_new(self.store(txn).await?, self.metric, self.diskann, self.seed)
+        let engine =
+            DiskAnn::try_new(self.store(txn).await?, self.metric, self.diskann, self.seed)?;
+        Ok(self.sharing_caches(engine))
+    }
+
+    /// `engine` reading and filling this node's shared caches, if the index
+    /// was given them: its codes and quantizer, or the quantizer alone.
+    fn sharing_caches<S>(&self, engine: DiskAnn<S>) -> DiskAnn<S>
+    where
+        S: VectorNodeStore,
+    {
+        match (&self.codes, &self.shared) {
+            (Some(codes), _) => engine.with_codes(codes.clone()),
+            (None, Some(shared)) => engine.with_shared_quantizer(shared.clone()),
+            (None, None) => engine,
+        }
     }
 
     async fn live_epoch<T>(&self, txn: &T) -> Result<u32>

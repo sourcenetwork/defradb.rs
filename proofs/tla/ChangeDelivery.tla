@@ -36,7 +36,8 @@
 \* once_key), crates/database/db/src/event/gate.rs (Gate::admits),
 \* crates/database/db/src/merge/merge_handler/composite_persist.rs
 \* (persist_merged_document), crates/foundation/events/src/channel_bus.rs
-\* (ChannelBus::publish_raw, Subscriber::record_overflow),
+\* (ChannelBus::publish_raw), crates/foundation/events/src/subscription.rs
+\* (LossCounter::reserve),
 \* crates/foundation/events/src/document_changes.rs (ChangePublisher::publish)
 \* and crates/engine/query/src/runner/arrivals.rs (execute_arrivals_query).
 EXTENDS Integers, FiniteSets, Sequences
@@ -71,7 +72,7 @@ ASSUME Mode \in {"safe", "silent_loss", "read_before_subscribe",
 \* Channel state. subscribed: the subscriber has a live subscription.
 \* inbox: queued notices (row numbers). closed: the closing channel closed.
 \* counter: drops counted and not yet read. overflowing: notices dropped
-\* whose count is not recorded yet. wake: the coalescing wake bit.
+\* whose channel close is pending. wake: the coalescing wake bit.
 \* dropped, recorded: every drop and every count so far, never reset.
 \* Subscriber state. rphase: "down", "reading" (read, not yet subscribed:
 \* only Red_ReadBeforeSubscribe) or "up". needRead: a wake or loss asks
@@ -189,38 +190,36 @@ ReMerge(u) ==
 \* The node sends row p's notice. Nobody subscribed, or the channel closed:
 \* nobody hears it, and the next subscription's read covers it.
 \* Coalescing: the wake bit is set. Closing: the notice is queued, or, when
-\* the queue is full (try_send's Full), dropped; the drop is counted in a
-\* later step (record_overflow's fetch_add). Red_SilentLoss drops it with
+\* the queue is full (try_send's Full), dropped; the same step records the loss.
+\* Closing the channel wakes the reader in a later step. Red_SilentLoss drops it with
 \* nothing left to count it.
 Notify(p) ==
     /\ p \in toNotify
     /\ toNotify' = toNotify \ {p}
     \* Exactly one of the four cases below applies.
     /\ \/ /\ (~subscribed \/ closed)
-          /\ UNCHANGED <<inbox, wake, overflowing, dropped>>
+          /\ UNCHANGED <<inbox, wake, overflowing, dropped, recorded, counter>>
        \/ /\ subscribed /\ ~closed /\ Channel = "coalescing"
           /\ wake' = TRUE
-          /\ UNCHANGED <<inbox, overflowing, dropped>>
+          /\ UNCHANGED <<inbox, overflowing, dropped, recorded, counter>>
        \/ /\ subscribed /\ ~closed /\ Channel = "closing" /\ Len(inbox) < Cap
           /\ inbox' = Append(inbox, p)
-          /\ UNCHANGED <<wake, overflowing, dropped>>
+          /\ UNCHANGED <<wake, overflowing, dropped, recorded, counter>>
        \/ /\ subscribed /\ ~closed /\ Channel = "closing" /\ Len(inbox) >= Cap
           /\ dropped' = dropped + 1
-          \* The count is owed, unless the RED loses it.
+          \* The RED loses both the count and the wake.
+          /\ recorded' = IF Mode = "silent_loss" THEN recorded ELSE recorded + 1
+          /\ counter' = IF Mode \in {"silent_loss", "counter_no_wake"} THEN counter ELSE counter + 1
           /\ overflowing' = IF Mode = "silent_loss" THEN overflowing ELSE overflowing + 1
           /\ UNCHANGED <<inbox, wake>>
-    /\ UNCHANGED <<stage, cidx, remerged, log, commits, subscribed, closed,
-                   counter, recorded, reader, hidden>>
+    /\ UNCHANGED <<stage, cidx, remerged, log, commits, subscribed, closed, reader, hidden>>
 
-\* Subscriber::record_overflow: the drop is counted and the channel closes,
-\* which wakes a reader waiting on it. Red_CounterNoWake counts and does
-\* not close, as Node::subscribe's subscription does.
-RecordOverflow ==
+\* After counting the loss, close the channel unless testing the former delayed counter without a wake.
+FinishOverflow ==
     /\ overflowing > 0
     /\ overflowing' = overflowing - 1
-    /\ recorded' = recorded + 1
-    \* The count lands only on a subscription still alive.
-    /\ counter' = IF subscribed THEN counter + 1 ELSE counter
+    /\ counter' = IF Mode = "counter_no_wake" /\ subscribed THEN counter + 1 ELSE counter
+    /\ UNCHANGED recorded
     /\ closed' = IF subscribed /\ Mode # "counter_no_wake" THEN TRUE ELSE closed
     /\ UNCHANGED <<writer, subscribed, inbox, wake, dropped, reader, hidden>>
 
@@ -347,7 +346,7 @@ Unhide(u) ==
 \* One step of a writer, the node, the subscriber or an access change.
 Next == \/ \E u \in Updates : Commit(u) \/ Announce(u) \/ ReMerge(u)
         \/ \E p \in toNotify : Notify(p)
-        \/ RecordOverflow
+        \/ FinishOverflow
         \/ Start \/ SubscribeLate \/ Recv \/ Wake \/ Resubscribe \/ Read
         \/ Crash
         \/ \E u \in Updates : Hide(u) \/ Unhide(u)
@@ -356,7 +355,7 @@ Next == \/ \E u \in Updates : Commit(u) \/ Announce(u) \/ ReMerge(u)
 \* Writers need not write, the subscriber need not crash, and access need
 \* not change.
 Fairness == /\ WF_vars(\E p \in toNotify : Notify(p))
-            /\ WF_vars(RecordOverflow)
+            /\ WF_vars(FinishOverflow)
             /\ WF_vars(\E u \in Updates : stage[u] = "announced" /\ Commit(u))
             /\ WF_vars(Start) /\ WF_vars(SubscribeLate)
             /\ WF_vars(Recv) /\ WF_vars(Wake) /\ WF_vars(Resubscribe)
@@ -387,8 +386,8 @@ INV_CommitOrder == \A i, j \in 1..Len(obs) : i < j => cidx[obs[i]] < cidx[obs[j]
 \* No row is shown while it is hidden.
 INV_HiddenNotShown == leaked = {}
 
-\* Every drop is counted, or its count is on its way.
-INV_LossCounted == dropped = recorded + overflowing
+\* A full queue records the loss before the publisher can be interrupted.
+INV_LossCounted == dropped = recorded
 
 \* Every committed update is, in the end, observed, or skipped because it
 \* was hidden when the reader moved past it.

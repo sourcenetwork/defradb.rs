@@ -26,6 +26,30 @@
             { path: "crates/database/db/tests/block/", source: "content", pattern: "*/client_create_graph.rs" },
             { path: "crates/database/db/tests/stream/", source: "content", pattern: "*/signing_session.rs" },
             { path: "crates/entry-points/ffi/src/remote_signer/", source: "content", pattern: "*/registration_tests.rs" },
+            // A drop or a reindex overtaking a sweep's merge is a race no testo
+            // client can order, and none can leave an unreadable owed record:
+            // these tests write what the clear leaves.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/sweep_overtaken.rs" },
+            // Testo cannot see which copy a merge reads a code from, load a
+            // copy at another generation, or stop a merge at a chosen write.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_merge_codes.rs" },
+            // Testo cannot put a page of a clear between a merge's reads and
+            // its commit.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_merge_clear.rs" },
+            // Testo cannot order a reload or a publish of an earlier epoch
+            // after one of a later epoch.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_memory_budget.rs" },
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_pending_cache.rs" },
+            // Testo cannot release the codes of one version beside a reload
+            // under way, fail a sweep merge's commit, or read what the node's
+            // caches hold.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_code_release.rs" },
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/sweep_release.rs" },
+            // Testo cannot publish a pending-list copy of the training before
+            // late, or read what the node's caches hold.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/diskann_retrain.rs" },
+            // Testo cannot drop an index while a sweep is between its yields.
+            { path: "crates/database/db/tests/vector/", source: "content", pattern: "*/sweep_drop.rs" },
             // No testo client calls the C API's document read.
             { path: "crates/entry-points/ffi/src/document/", source: "content", pattern: "*/tests.rs" },
             // Testo covers an unrelated update and backfill lookup. The DB
