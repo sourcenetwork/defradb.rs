@@ -142,12 +142,10 @@ impl crate::database::DB {
         context: &RequestContext,
         sdl: &str,
         creator: Option<Did>,
+        join: Option<Arc<Join>>,
         if_exists: IfExists,
     ) -> Added {
         self.ready_to_begin().await.map_err(refused)?;
-        let join = Join::of(context, self.document_acp(), creator.as_ref())
-            .map_err(AddCollectionError::Join)?
-            .map(Arc::new);
         let mut evidence = Arc::new(JoinEvidence::default());
         let kept = match if_exists {
             IfExists::Refuse => KeptCollections::default(),

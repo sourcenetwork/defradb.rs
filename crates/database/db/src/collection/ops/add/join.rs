@@ -191,17 +191,34 @@ impl JoinRounds {
 }
 
 impl Join {
-    /// The join `context` asks for, when it asks for one: its owner must be
-    /// one DID, the node must run document access control, and somebody must
-    /// ask.
+    /// The join `context` asks for, when it asks for one, its arguments
+    /// checked in the requirement's order: its owner must be one DID, then
+    /// the node must run document access control, then somebody must ask. The
+    /// caller's identity is read only third, so a malformed or missing one
+    /// never hides a refused owner or a node without document access control.
     pub(crate) fn of(
         context: &RequestContext,
         acp: Option<&Arc<dyn DocumentACP>>,
-        caller: Option<&Did>,
-    ) -> Result<Option<Self>, JoinCollectionError> {
+    ) -> Result<Option<Self>, super::AddCollectionError> {
         let Some(owner) = context.join_expected_owner() else {
             return Ok(None);
         };
+        let refused = super::AddCollectionError::Join;
+        let expected_owner = Self::expected_owner(owner).map_err(refused)?;
+        let acp = acp.ok_or_else(|| refused(JoinCollectionError::NoDocumentAcp))?;
+        let caller = crate::database::DB::creator_of(context)?
+            .filter(|caller| !caller.is_wildcard())
+            .ok_or_else(|| refused(JoinCollectionError::NoIdentity))?;
+        Ok(Some(Self {
+            acp: acp::bound_to_request(acp, context),
+            bearer: context.bearer_token_for(caller.as_str()),
+            caller,
+            expected_owner,
+        }))
+    }
+
+    /// The one DID `owner` names.
+    fn expected_owner(owner: &str) -> Result<Did, JoinCollectionError> {
         let owner = owner.trim();
         if owner.is_empty() {
             return Err(JoinCollectionError::MissingOwner);
@@ -214,16 +231,7 @@ impl Join {
         if expected_owner.is_wildcard() {
             return Err(JoinCollectionError::WildcardOwner);
         }
-        let acp = acp.ok_or(JoinCollectionError::NoDocumentAcp)?;
-        let caller = caller
-            .filter(|caller| !caller.is_wildcard())
-            .ok_or(JoinCollectionError::NoIdentity)?;
-        Ok(Some(Self {
-            acp: acp::bound_to_request(acp, context),
-            caller: caller.clone(),
-            expected_owner,
-            bearer: context.bearer_token_for(caller.as_str()),
-        }))
+        Ok(expected_owner)
     }
 
     /// The collection objects to verify among `collections`: every one the

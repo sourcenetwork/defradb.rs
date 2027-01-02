@@ -13,11 +13,15 @@ node checks that this is true and writes nothing on the provider.
 The provider is asked what it holds for the object. It answers `live` with
 the owner it names (or with no owner it can name), `publicUnregistered`,
 `awaited` (a registration may still be on its way), `closed` (archived or
-retired), or it cannot be reached at all.
+retired), or it cannot be reached at all. Every answer also names the home
+that gave it: the deployment whose provider was asked. A policy is decided at
+one home at a time, and that home can change between the moment an answer is
+read and the moment the node decides on it.
 
 What must never happen: the default mode quietly accepts an object somebody
 else owns; a join registers anything; a join succeeds on an object that is
-not live under the expected owner; anything is registered on this node under
+not live under the expected owner; a join succeeds on an answer from a home
+that no longer decides the policy; anything is registered on this node under
 a policy another deployment owns; an answer read for one request is used for
 another; a request for several collections adds some of them and not others;
 a collection the node already holds is waved through without the check; or a
@@ -34,7 +38,8 @@ DocumentACP::observe_registration, DocumentACP::is_foreign_policy,
 DocumentACP::canonical_actor), crates/database/db/src/collection/acp.rs
 (collection_to_register_acp, the default mode),
 crates/database/db/src/collection/ops/add/join.rs (Join::targets and
-Join::verify_in, which decide every collection of a joining request),
+Join::verify_in, which decide every collection of a joining request, and
+Join::decide, which refuses an answer of another home than the policy's),
 crates/engine/query/src/txn/collection_evidence.rs (CollectionEvidenceKey,
 the request an answer was read for) and
 crates/database/db/src/collection/ops/add/existing.rs (Sorted, which tells
@@ -64,10 +69,10 @@ inductive DocRegState where
   | closed                     -- archived, retired, or absence is private
   deriving DecidableEq, Repr
 
--- What asking the provider gave back.
+-- What asking the provider gave back: `RegistrationObservation`.
 inductive ProviderRead where
-  | ok (state : DocRegState)  -- it answered with the object's state
-  | unavailable               -- it could not be reached or did not answer
+  | ok (home : Home) (state : DocRegState)  -- the home that answered, and the object's state there
+  | unavailable                             -- it could not be reached or did not answer
   deriving DecidableEq, Repr
 
 -- One collection of the request, with everything the decision looks at.
@@ -82,6 +87,7 @@ structure TargetSpec where
   resourceName : Nat      -- the resource of that policy
   collectionId : Nat      -- the collection ID, which is the object's ID
   caller : Did            -- who asks
+  policyHome : Home       -- the home the policy is decided at now (`DocumentACP::policy_home`)
   deriving DecidableEq, Repr
 
 -- Why a collection is refused. Each is its own error to the caller.
@@ -121,14 +127,14 @@ def decideRegister (t : TargetSpec) (read : ProviderRead) : Decision :=
   else
     match read with
     | .unavailable => .reject .unavailable     -- the provider did not answer
-    | .ok (.live (some owner)) =>              -- somebody holds it
+    | .ok _ (.live (some owner)) =>            -- somebody holds it
       if owner = t.caller then .acceptExisting -- the caller does: nothing to write
       else if t.isForeignPolicy then .reject .foreignPolicy  -- another home's object
       else .reject .differentOwner             -- somebody else does: refused
-    | .ok (.live none) =>                      -- held, by nobody the provider names
+    | .ok _ (.live none) =>                    -- held, by nobody the provider names
       if t.isForeignPolicy then .reject .foreignPolicy  -- another home's object
       else .reject .differentOwner             -- not the caller's: refused
-    | .ok _ =>                                 -- nobody holds it
+    | .ok _ _ =>                               -- nobody holds it
       if t.isForeignPolicy then .reject .foreignPolicy  -- never registered from here
       else .registerObject                     -- the caller registers it
 
@@ -140,20 +146,25 @@ def precondition (t : TargetSpec) : Option Refusal :=
   else if !t.hasPolicy then some .notEligible    -- no policy names one
   else none                                      -- it can be decided
 
--- The join. Kept or new, foreign or not, the rule is the same.
+-- The join. Kept or new, foreign or not, the rule is the same. The owner is
+-- looked at first (`decide_join`), then the home that answered
+-- (`Join::decide`): an answer of a home that no longer decides the policy
+-- verifies nothing, even when it names the expected owner.
 def decideJoin (expectedOwner : Did) (t : TargetSpec) (read : ProviderRead) : Decision :=
   match precondition t with
   | some why => .reject why                      -- not a collection a join can take
   | none =>
     match read with
     | .unavailable => .reject .unavailable       -- the provider did not answer
-    | .ok .awaited => .reject .retryLater        -- maybe soon: try again
-    | .ok (.live (some owner)) =>                -- somebody holds it
-      if owner = expectedOwner then .acceptExisting  -- the expected owner: joined
+    | .ok _ .awaited => .reject .retryLater      -- maybe soon: try again
+    | .ok home (.live (some owner)) =>           -- somebody holds it
+      if owner = expectedOwner then              -- the expected owner?
+        if home = t.policyHome then .acceptExisting  -- and the policy's home said so: joined
+        else .reject .notVerified                -- another home said so: the uniform refusal
       else .reject .notVerified                  -- somebody else: the uniform refusal
-    | .ok (.live none) => .reject .notVerified   -- no owner named: the uniform refusal
-    | .ok .publicUnregistered => .reject .notVerified  -- never registered: the same
-    | .ok .closed => .reject .notVerified        -- archived or retired: the same
+    | .ok _ (.live none) => .reject .notVerified -- no owner named: the uniform refusal
+    | .ok _ .publicUnregistered => .reject .notVerified  -- never registered: the same
+    | .ok _ .closed => .reject .notVerified      -- archived or retired: the same
 
 -- The restore: its own proof decides, and the provider's state is not asked here.
 def decideSentinel (certified : Bool) (t : TargetSpec) : Decision :=
@@ -172,7 +183,8 @@ def decide (mode : RegistrationMode) (t : TargetSpec) (read : ProviderRead) : De
 
 -- 1. The default mode uses an existing object only when the caller owns it.
 theorem register_never_adopts_foreign_owner (t : TargetSpec) (read : ProviderRead) :
-    decide .register t read = .acceptExisting → read = .ok (.live (some t.caller)) := by
+    decide .register t read = .acceptExisting →
+      ∃ home, read = .ok home (.live (some t.caller)) := by
   intro h                                        -- suppose it used the object as it is
   simp only [decide, decideRegister] at h        -- open the default mode's rule
   split at h                                     -- a kept collection?
@@ -190,17 +202,18 @@ theorem register_never_adopts_foreign_owner (t : TargetSpec) (read : ProviderRea
             · split at h                         -- live with an owner: is it the caller?
               · rename_i hOwner                  -- it is the caller
                 rw [hOwner]                      -- so the answer names the caller
+                exact ⟨_, rfl⟩                   -- from whichever home answered
               · split at h <;> cases h           -- it is not: a refusal either way
             · split at h <;> cases h             -- no owner named: a refusal either way
             · split at h <;> cases h             -- not live: a refusal or a registration
 
 -- The default mode never accepts an object it saw under another owner.
-theorem register_refuses_another_owner (t : TargetSpec) (owner : Did)
+theorem register_refuses_another_owner (t : TargetSpec) (home : Home) (owner : Did)
     (hOther : owner ≠ t.caller) :
-    decide .register t (.ok (.live (some owner))) ≠ .acceptExisting := by
+    decide .register t (.ok home (.live (some owner))) ≠ .acceptExisting := by
   intro h                                        -- suppose it did
-  have hRead := register_never_adopts_foreign_owner t _ h  -- then the owner is the caller
-  injection hRead with hState                    -- peel the answer
+  obtain ⟨_, hRead⟩ := register_never_adopts_foreign_owner t _ h  -- then the owner is the caller
+  injection hRead with _ hState                  -- peel the answer
   injection hState with hOwner                   -- peel the state
   injection hOwner with hSame                    -- peel the owner
   exact hOther hSame                             -- but it was somebody else
@@ -214,13 +227,14 @@ theorem precondition_none_iff (t : TargetSpec) :
     simp                                         -- sixteen cases, each read off
 
 -- 2. A join succeeds exactly when access control runs, the caller has an
--- identity, the collection is branchable with a policy, and the object is
--- live under the expected owner.
+-- identity, the collection is branchable with a policy, and the home the
+-- policy is decided at now answered that the object is live under the
+-- expected owner.
 theorem join_succeeds_iff_eligible_live_and_owner_matched
     (expectedOwner : Did) (t : TargetSpec) (read : ProviderRead) :
     decide (.joinExisting expectedOwner) t read = .acceptExisting ↔
       t.hasAcp = true ∧ t.hasAuthCaller = true ∧ t.isBranchable = true ∧ t.hasPolicy = true ∧
-        read = .ok (.live (some expectedOwner)) := by
+        read = .ok t.policyHome (.live (some expectedOwner)) := by
   simp only [decide, decideJoin]                 -- open the join's rule
   cases hPre : precondition t with               -- are the preconditions met?
   | some why =>                                  -- they are not: refused
@@ -237,7 +251,7 @@ theorem join_succeeds_iff_eligible_live_and_owner_matched
     obtain ⟨hAcp, hCaller, hBranch, hPolicy⟩ := (precondition_none_iff t).mp hPre
     cases read with                              -- what did the provider answer?
     | unavailable => simp                        -- nothing: refused, and not live
-    | ok state =>
+    | ok home state =>
       cases state with                           -- which state?
       | awaited => simp                          -- not yet: refused
       | publicUnregistered => simp               -- never registered: refused
@@ -247,7 +261,9 @@ theorem join_succeeds_iff_eligible_live_and_owner_matched
         | none => simp                           -- no: refused
         | some owner =>                          -- yes: it must be the expected one
           by_cases hSame : owner = expectedOwner
-          · simp [hSame, hAcp, hCaller, hBranch, hPolicy]  -- it is: joined
+          · by_cases hHome : home = t.policyHome -- it is: did the policy's home say so?
+            · simp [hSame, hHome, hAcp, hCaller, hBranch, hPolicy]  -- it did: joined
+            · simp [hSame, hHome]                -- another home did: refused
           · simp [hSame]                         -- it is not: refused
 
 -- 3. A join never registers anything, whatever the collection or the answer.
@@ -259,7 +275,7 @@ theorem join_never_registers (expectedOwner : Did) (t : TargetSpec) (read : Prov
   | none =>
     cases read with                              -- what did the provider answer?
     | unavailable => simp                        -- nothing: a refusal
-    | ok state =>
+    | ok home state =>
       cases state with                           -- which state?
       | awaited => simp                          -- a refusal
       | publicUnregistered => simp               -- a refusal, never a registration
@@ -267,7 +283,31 @@ theorem join_never_registers (expectedOwner : Did) (t : TargetSpec) (read : Prov
       | live owner =>
         cases owner with                         -- does it name an owner?
         | none => simp                           -- a refusal
-        | some owner => by_cases hSame : owner = expectedOwner <;> simp [hSame]  -- joined or refused
+        | some owner =>                          -- joined or refused, by owner and by home
+          by_cases hSame : owner = expectedOwner <;> by_cases hHome : home = t.policyHome <;>
+            simp [hSame, hHome]
+
+-- A join always decides its collection: it joins it or refuses it, and
+-- never treats it as having no object.
+theorem join_always_decides (expectedOwner : Did) (t : TargetSpec) (read : ProviderRead) :
+    decide (.joinExisting expectedOwner) t read ≠ .noObject := by
+  simp only [decide, decideJoin]                 -- open the join's rule
+  cases precondition t with                      -- are the preconditions met?
+  | some why => simp                             -- no: a refusal
+  | none =>
+    cases read with                              -- what did the provider answer?
+    | unavailable => simp                        -- nothing: a refusal
+    | ok home state =>
+      cases state with                           -- which state?
+      | awaited => simp                          -- a refusal
+      | publicUnregistered => simp               -- a refusal
+      | closed => simp                           -- a refusal
+      | live owner =>
+        cases owner with                         -- does it name an owner?
+        | none => simp                           -- a refusal
+        | some owner =>                          -- joined or refused, by owner and by home
+          by_cases hSame : owner = expectedOwner <;> by_cases hHome : home = t.policyHome <;>
+            simp [hSame, hHome]
 
 -- A restore never registers anything either.
 theorem sentinel_never_registers (certified : Bool) (t : TargetSpec) (read : ProviderRead) :
@@ -305,29 +345,49 @@ theorem foreign_policy_never_registers
               · simp at h                        -- not live: refused, being foreign
 
 -- 5. Whatever is not live is refused by a join, and so is an unreachable provider.
-theorem non_live_states_refused_by_join (expectedOwner : Did) (t : TargetSpec) :
-    (decide (.joinExisting expectedOwner) t (.ok .publicUnregistered)).isSuccess = false ∧
-    (decide (.joinExisting expectedOwner) t (.ok .awaited)).isSuccess = false ∧
-    (decide (.joinExisting expectedOwner) t (.ok .closed)).isSuccess = false ∧
+theorem non_live_states_refused_by_join (expectedOwner : Did) (t : TargetSpec) (home : Home) :
+    (decide (.joinExisting expectedOwner) t (.ok home .publicUnregistered)).isSuccess = false ∧
+    (decide (.joinExisting expectedOwner) t (.ok home .awaited)).isSuccess = false ∧
+    (decide (.joinExisting expectedOwner) t (.ok home .closed)).isSuccess = false ∧
     (decide (.joinExisting expectedOwner) t .unavailable).isSuccess = false := by
   simp only [decide, decideJoin]                 -- open the join's rule
   cases precondition t <;> simp [Decision.isSuccess]  -- refused before or after the answer
 
+-- An answer of a home other than the one the policy is decided at now never
+-- lets a join through, whatever that home says the object is.
+theorem join_answer_of_another_home_is_refused (expectedOwner : Did) (t : TargetSpec)
+    (home : Home) (state : DocRegState) (hHome : home ≠ t.policyHome) :
+    (decide (.joinExisting expectedOwner) t (.ok home state)).isSuccess = false := by
+  cases hDecision : decide (.joinExisting expectedOwner) t (.ok home state) with  -- what was decided?
+  | reject why => rfl                            -- a refusal: as claimed
+  | acceptExisting =>                            -- joined: then the policy's home answered
+    have hRead := ((join_succeeds_iff_eligible_live_and_owner_matched expectedOwner t _).mp
+      hDecision).2.2.2.2
+    injection hRead with hSameHome _             -- so the two homes are one
+    exact absurd hSameHome hHome                 -- but they were not
+  | registerObject => exact absurd hDecision (join_never_registers expectedOwner t _)  -- never
+  | noObject => exact absurd hDecision (join_always_decides expectedOwner t _)         -- never
+
 -- For a collection a join can take, every failed verification reads the
--- same: it does not tell a caller which of the four it was.
+-- same: it does not tell a caller which of the five it was. The fifth is the
+-- expected owner named by a home that no longer decides the policy.
 theorem join_failure_is_uniform (expectedOwner other : Did) (t : TargetSpec)
-    (hPre : precondition t = none) (hOther : other ≠ expectedOwner) :
-    decide (.joinExisting expectedOwner) t (.ok .publicUnregistered) = .reject .notVerified ∧
-    decide (.joinExisting expectedOwner) t (.ok .closed) = .reject .notVerified ∧
-    decide (.joinExisting expectedOwner) t (.ok (.live none)) = .reject .notVerified ∧
-    decide (.joinExisting expectedOwner) t (.ok (.live (some other))) = .reject .notVerified := by
-  simp [decide, decideJoin, hPre, hOther]        -- each of the four gives that one refusal
+    (home otherHome : Home)
+    (hPre : precondition t = none) (hOther : other ≠ expectedOwner)
+    (hHome : otherHome ≠ t.policyHome) :
+    decide (.joinExisting expectedOwner) t (.ok home .publicUnregistered) = .reject .notVerified ∧
+    decide (.joinExisting expectedOwner) t (.ok home .closed) = .reject .notVerified ∧
+    decide (.joinExisting expectedOwner) t (.ok home (.live none)) = .reject .notVerified ∧
+    decide (.joinExisting expectedOwner) t (.ok home (.live (some other))) = .reject .notVerified ∧
+    decide (.joinExisting expectedOwner) t (.ok otherHome (.live (some expectedOwner))) =
+      .reject .notVerified := by
+  simp [decide, decideJoin, hPre, hOther, hHome] -- each of the five gives that one refusal
 
 -- For such a collection, an awaited object is the refusal a caller may
 -- retry, and an unreachable provider stays "unavailable".
 theorem join_awaited_and_unavailable_keep_their_errors (expectedOwner : Did) (t : TargetSpec)
-    (hPre : precondition t = none) :
-    decide (.joinExisting expectedOwner) t (.ok .awaited) = .reject .retryLater ∧
+    (home : Home) (hPre : precondition t = none) :
+    decide (.joinExisting expectedOwner) t (.ok home .awaited) = .reject .retryLater ∧
     decide (.joinExisting expectedOwner) t .unavailable = .reject .unavailable := by
   simp [decide, decideJoin, hPre]                -- each keeps its own refusal
 
@@ -457,12 +517,12 @@ theorem batch_all_or_nothing_including_kept (mode : RegistrationMode) (asked : L
         cases hEach                              -- a contradiction
     simp [batchEffects, hBatch]                  -- so nothing changes
 
--- A kept collection is not skipped by a join: one that is not live under
--- the expected owner fails the whole request.
+-- A kept collection is not skipped by a join: one that the policy's home
+-- does not hold live under the expected owner fails the whole request.
 theorem kept_target_with_wrong_owner_fails_the_join (expectedOwner : Did)  -- a join naming this owner
     (asked : List Asked) (t : TargetSpec) (read : ProviderRead)  -- its collections, one of them, its answer
     (hKept : t.isKeptSame = true) (hMem : (t, read) ∈ asked)     -- that one is kept, and is in the request
-    (hWrong : read ≠ .ok (.live (some expectedOwner))) :         -- its answer is not "live under the owner"
+    (hWrong : read ≠ .ok t.policyHome (.live (some expectedOwner))) :  -- not "live under the owner" from the policy's home
     batchSucceeds (.joinExisting expectedOwner) asked = false ∧  -- then the request is refused
       batchEffects (.joinExisting expectedOwner) asked = [] := by  -- and writes nothing
   have _ := hKept                                -- being kept changes nothing below
@@ -474,17 +534,7 @@ theorem kept_target_with_wrong_owner_fails_the_join (expectedOwner : Did)  -- a 
         ((join_succeeds_iff_eligible_live_and_owner_matched expectedOwner t read).mp
           hDecision).2.2.2.2 hWrong
     | registerObject => exact absurd hDecision (join_never_registers expectedOwner t read)  -- never
-    | noObject =>                                -- a join has no such outcome
-      simp only [decide, decideJoin] at hDecision  -- open the join's rule
-      split at hDecision                         -- before the answer
-      · cases hDecision                          -- a refusal
-      · split at hDecision                       -- after the answer
-        · cases hDecision                        -- a refusal
-        · cases hDecision                        -- a refusal
-        · split at hDecision <;> cases hDecision -- joined or refused
-        · cases hDecision                        -- a refusal
-        · cases hDecision                        -- a refusal
-        · cases hDecision                        -- a refusal
+    | noObject => exact absurd hDecision (join_always_decides expectedOwner t read)  -- never
   have hAll := batch_all_or_nothing_including_kept (.joinExisting expectedOwner) asked
   have hBatch : batchSucceeds (.joinExisting expectedOwner) asked = false := by
     cases hSucceeds : batchSucceeds (.joinExisting expectedOwner) asked with  -- could it succeed?
@@ -512,17 +562,7 @@ theorem mixed_sdl_fails_the_join (expectedOwner : Did) (asked : List Asked)
     · rw [hAll.2.2.1] at h; cases h              -- it is branchable: a contradiction
     · rw [hAll.2.2.2.1] at h; cases h            -- it has a policy: a contradiction
   | registerObject => exact absurd hDecision (join_never_registers expectedOwner t read)  -- never
-  | noObject =>                                  -- a join has no such outcome
-    simp only [decide, decideJoin] at hDecision  -- open the join's rule
-    split at hDecision                           -- before the answer
-    · cases hDecision                            -- a refusal
-    · split at hDecision                         -- after the answer
-      · cases hDecision                          -- a refusal
-      · cases hDecision                          -- a refusal
-      · split at hDecision <;> cases hDecision   -- joined or refused
-      · cases hDecision                          -- a refusal
-      · cases hDecision                          -- a refusal
-      · cases hDecision                          -- a refusal
+  | noObject => exact absurd hDecision (join_always_decides expectedOwner t read)  -- never
 
 -- What the provider holds: who owns each object and who is granted what.
 -- A document and a collection are both objects, each with its own ID.

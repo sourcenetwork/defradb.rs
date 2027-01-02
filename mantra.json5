@@ -46,9 +46,10 @@
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "truncate_under_writers.rs" },
             // Which document a stored piece belongs to is not visible to a client.
             { path: "crates/database/db/tests/write/", source: "content", pattern: "*/piece_owner.rs" },
-            // A join is answered by the provider's registration state, and testo
-            // has no provider two identities share; these drive Local ACP and a
-            // scripted remote provider, and count the provider's reads and writes.
+            // Testo joins on a provider two nodes share, but cannot script what
+            // that provider answers (awaited, closed, given away between two
+            // reads, another home) or count its reads and writes; these drive
+            // Local ACP and a scripted remote provider.
             { path: "crates/database/db/tests/collection/", source: "content", pattern: "*/collection/join.rs" },
             { path: "crates/database/db/tests/collection/join/", source: "content", pattern: "*.rs" },
             // Testo sees BM25 scores, but not the postings or corpus statistics.

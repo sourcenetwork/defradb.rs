@@ -136,10 +136,12 @@ impl DbTransactionRegistry {
         if_exists: schema::IfExists,
     ) -> Result<Vec<schema::CollectionVersion>> {
         let to_error = Error::AddCollection;
-        let creator = DB::creator_of(context).map_err(to_error)?;
-        let join = Join::of(context, self.db.document_acp(), creator.as_ref())
-            .map_err(|refused| to_error(crate::AddCollectionError::Join(refused)))?
+        // A join's arguments first, its identity last among them: a
+        // malformed identity never hides a refused owner.
+        let join = Join::of(context, self.db.document_acp())
+            .map_err(to_error)?
             .map(Arc::new);
+        let creator = DB::creator_of(context).map_err(to_error)?;
         let mut evidence = JoinEvidence::default();
         // The first reading is no retry; a key that changed since is one.
         let mut rounds = JoinRounds::new(1, self.db.options().retry_options().max_attempts);

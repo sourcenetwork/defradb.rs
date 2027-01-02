@@ -21,10 +21,20 @@
 \* answers are read at the network edge before the transaction and are
 \* confirmed again at commit.
 \*
+\* Two actors read under a collection after the join. One is the expected
+\* owner itself, which reads what it owns. The other is a reader the owner
+\* shared with: it holds a grant on each object the owner holds live. The
+\* grant is a relationship on the object, not on its owner. It goes when the
+\* object is archived or its policy retired, and the owner can take it back
+\* while it keeps the object. It stays when the object is given to somebody
+\* else: a transfer replaces the owner and keeps every other relationship, so
+\* the reader still reads and the previous owner no longer does.
+\*
 \* While the request runs, the world moves: an object is archived, its
 \* policy is retired, its owner gives it to somebody else, an awaited
-\* registration lands, the caller's node permission is revoked, or the policy
-\* is routed to another home whose provider answers differently. A request
+\* registration lands, the reader's grant is taken back, the caller's node
+\* permission is revoked, or the policy is routed to another home whose
+\* provider answers differently. A request
 \* that fails can be tried again, and a statement of an explicit transaction
 \* can be rolled back to its savepoint.
 \*
@@ -47,13 +57,18 @@
 \*   9. another request sees a collection before it is durable -
 \*      INV_NoPrematurePublication;
 \*  10. a read after the join is allowed by what the join saw, not by what
-\*      the provider holds now - INV_AccessFollowsLiveAcp.
+\*      the provider grants its actor now: the object was archived, the
+\*      expected owner gave it away and still reads it, or the reader's
+\*      grant was taken back - INV_AccessFollowsLiveAcp.
+\* One more rule keeps the model's own bookkeeping honest: the reader holds
+\* a grant only on an object that is live, whoever owns it -
+\* INV_GrantNeedsLiveObject.
 \*
 \* What is allowed, on purpose: with a remote provider an object may be
 \* archived, retired or given away after Confirm. The provider is another
 \* system, so the node cannot hold it still until the local commit. The
 \* collection then stays on the node, and rule 10 is what keeps it safe:
-\* every later read is decided by the provider's state at that time.
+\* every later read is decided by what the provider grants at that time.
 \*
 \* The provider refusing to register an archived or awaited object is its
 \* own rule and is not modelled: the default mode here only shows what it
@@ -122,8 +137,12 @@
 \*                       and read. FALSE: it keeps them;
 \*   PublishAfterCommit  TRUE: collections are published after the commit.
 \*                       FALSE: they may be published once staged;
-\*   ServeFromLive       TRUE: a later read asks the provider. FALSE: it
-\*                       trusts the answer the join read.
+\*   ServeFromLive       TRUE: a later read asks the provider whether its
+\*                       actor is allowed now. FALSE: it trusts the answer
+\*                       the join read, so the expected owner still reads
+\*                       an object it gave away, the reader still reads
+\*                       after its grant was taken back, and both still
+\*                       read an archived object.
 
 EXTENDS Naturals, FiniteSets
 
@@ -148,6 +167,7 @@ CONSTANTS
 
 VARIABLES
   led,           \* led[t]: what the provider holds for collection t's object
+  granted,       \* the objects the reader holds a grant on
   home,          \* the home the policy is routed to: "h1" or "h2"
   nac,           \* whether the caller may add collections on this node
   envLeft,       \* how many more times the world may move
@@ -164,14 +184,16 @@ VARIABLES
   retries,       \* how many more tries are left
   confirmValid,  \* whether the answers still held when they were confirmed
   commitValid,   \* whether the decisions still held when they committed
-  leak           \* whether a read was allowed on an object no longer live
+  leak           \* whether a read was allowed that the provider does not grant now
 
-vars == <<led, home, nac, envLeft, mode, pc, obs, decision, staged, stageHome,
-          durable, published, registered, dirty, retries, confirmValid,
-          commitValid, leak>>                 \* every variable
+vars == <<led, granted, home, nac, envLeft, mode, pc, obs, decision, staged,
+          stageHome, durable, published, registered, dirty, retries,
+          confirmValid, commitValid, leak>>   \* every variable
 
 Pin == "alice"                                \* the owner a join expects
 Joiner == "joiner"                            \* the caller
+Reader == "reader"                            \* the actor the expected owner shared with
+Actors == {Pin, Reader}                       \* who reads under a collection after the join
 Owners == {"alice", "mallory", "joiner"}      \* who can own an object
 New == Targets \ Kept                         \* the collections to be added
 
@@ -190,6 +212,19 @@ Read(t) == IF home = "h2" THEN Live("mallory") ELSE led[t]
 
 \* That answer, with the home it came from.
 Fresh(t) == [reg |-> Read(t).reg, owner |-> Read(t).owner, home |-> home]
+
+\* The objects the expected owner holds live: the ones it can share.
+PinHeld == {t \in Targets : led[t] = Live(Pin)}
+
+\* Whether the provider lets `actor` read under t now. Only the first home
+\* holds these objects: the other home's object is mallory's, with no grant
+\* for anybody here. The expected owner reads exactly what it owns live. The
+\* reader reads a live object it holds a grant on, whoever owns the object.
+LiveAllowed(t, actor) ==
+  /\ home = "h1"                              \* the home that holds these objects
+  /\ IF actor = Pin                           \* the expected owner:
+     THEN led[t] = Live(Pin)                  \* it still owns the object, live
+     ELSE led[t].reg = "live" /\ t \in granted  \* the reader: live, and granted
 
 \* The decision for one collection from the answer e read for it.
 Decide(t, e) ==
@@ -216,6 +251,7 @@ Decided == {"staged", "confirmed", "committed", "published"}
 
 Init ==                                       \* at the start:
   /\ led \in [Targets -> InitStates]          \* each object is in some state
+  /\ granted = PinHeld                        \* the expected owner shares what it owns
   /\ home = "h1"                              \* the policy is routed to the first home
   /\ nac = TRUE                               \* the caller may add collections
   /\ envLeft = MaxEnv                         \* the world may still move
@@ -251,6 +287,7 @@ Archive(t) ==
   /\ envLeft > 0                              \* the world may still move
   /\ led[t].reg = "live"                      \* the object is live
   /\ led' = [led EXCEPT ![t] = Bare("closed")]  \* now it is closed
+  /\ granted' = granted \ {t}                 \* and nobody is granted on it
   /\ dirty' = Touched({t})                    \* a transaction that read it must conflict
   /\ envLeft' = envLeft - 1                   \* one move spent
   /\ UNCHANGED <<home, nac>>                  \* nothing else moves
@@ -262,19 +299,23 @@ Retire ==
   /\ \E t \in Targets : led[t].reg = "live"   \* something is live
   /\ led' = [t \in Targets |->                \* each live object closes
                IF led[t].reg = "live" THEN Bare("closed") ELSE led[t]]
+  /\ granted' = granted \ {t \in Targets : led[t].reg = "live"}  \* their grants go with them
   /\ dirty' = Touched({t \in Targets : led[t].reg = "live"})  \* all of them changed
   /\ envLeft' = envLeft - 1                   \* one move spent
   /\ UNCHANGED <<home, nac>>                  \* nothing else moves
   /\ WorldKeeps                               \* the request is not touched
 
-\* The expected owner gives t's object to somebody else.
+\* The expected owner gives t's object to somebody else. The object stays
+\* live, and every relationship on it but the owner's stays: the reader keeps
+\* its grant, and the expected owner reads the object no longer
+\* (transfer_owner in crates/engine/acp/src/zanzibar/acp/transfer.rs).
 Transfer(t) ==
   /\ envLeft > 0                              \* the world may still move
   /\ led[t] = Live(Pin)                       \* the pin owns it
   /\ led' = [led EXCEPT ![t] = Live("mallory")]  \* now mallory does
   /\ dirty' = Touched({t})                    \* a transaction that read it must conflict
   /\ envLeft' = envLeft - 1                   \* one move spent
-  /\ UNCHANGED <<home, nac>>                  \* nothing else moves
+  /\ UNCHANGED <<granted, home, nac>>         \* the reader's grant stays; nothing else moves
   /\ WorldKeeps                               \* the request is not touched
 
 \* The awaited registration of t's object lands: the pin owns it.
@@ -282,9 +323,21 @@ Certify(t) ==
   /\ envLeft > 0                              \* the world may still move
   /\ led[t].reg = "awaited"                   \* it was on its way
   /\ led' = [led EXCEPT ![t] = Live(Pin)]     \* now it is live
+  /\ granted' = granted \cup {t}              \* and its owner shares it with the reader
   /\ dirty' = Touched({t})                    \* a transaction that read it must conflict
   /\ envLeft' = envLeft - 1                   \* one move spent
   /\ UNCHANGED <<home, nac>>                  \* nothing else moves
+  /\ WorldKeeps                               \* the request is not touched
+
+\* The expected owner takes the reader's grant on t back and keeps the
+\* object. A join reads the object's state and owner, never a grant, so no
+\* open transaction has read what changes here.
+GrantRevoke(t) ==
+  /\ envLeft > 0                              \* the world may still move
+  /\ t \in granted                            \* the reader was granted on it
+  /\ granted' = granted \ {t}                 \* now it is not
+  /\ envLeft' = envLeft - 1                   \* one move spent
+  /\ UNCHANGED <<led, home, nac, dirty>>      \* the object itself is as it was
   /\ WorldKeeps                               \* the request is not touched
 
 \* The caller loses its permission to add collections on this node.
@@ -293,7 +346,7 @@ NacRevoke ==
   /\ nac                                      \* it still held the permission
   /\ nac' = FALSE                             \* now it does not
   /\ envLeft' = envLeft - 1                   \* one move spent
-  /\ UNCHANGED <<led, home, dirty>>           \* the provider is not touched
+  /\ UNCHANGED <<led, granted, home, dirty>>  \* the provider is not touched
   /\ WorldKeeps                               \* the request is not touched
 
 \* The policy is routed to another home. Only a remote provider has homes.
@@ -303,7 +356,7 @@ RouteChange ==
   /\ home = "h1"                              \* it was on the first home
   /\ home' = "h2"                             \* now it is on the other
   /\ envLeft' = envLeft - 1                   \* one move spent
-  /\ UNCHANGED <<led, nac, dirty>>            \* neither provider is touched
+  /\ UNCHANGED <<led, granted, nac, dirty>>   \* neither provider is touched
   /\ WorldKeeps                               \* the request is not touched
 
 \* ---- the request ----
@@ -311,12 +364,17 @@ RouteChange ==
 \* What every step of the request leaves alone.
 RequestKeeps == UNCHANGED <<home, nac, envLeft, mode, leak>>
 
+\* What every step of the request but a registering commit leaves alone on
+\* the provider.
+ProviderKeeps == UNCHANGED <<led, granted>>
+
 \* Prepare: the request starts, and node access is checked first.
 Prepare ==
   /\ pc = "idle"                              \* nothing has started
   /\ pc' = IF nac THEN "prepared" ELSE "failed"  \* no permission: refused at once
-  /\ UNCHANGED <<led, obs, decision, staged, stageHome, durable, published,
+  /\ UNCHANGED <<obs, decision, staged, stageHome, durable, published,
                  registered, dirty, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Observe: the provider is asked about every collection, kept ones too.
@@ -325,8 +383,9 @@ Observe ==
   /\ obs' = [t \in Targets |-> Fresh(t)]      \* each answer, with its home
   /\ dirty' = {}                              \* nothing has changed under these reads
   /\ pc' = "observed"                         \* the answers are at hand
-  /\ UNCHANGED <<led, decision, staged, stageHome, durable, published,
+  /\ UNCHANGED <<decision, staged, stageHome, durable, published,
                  registered, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Whether every answer at hand was read for the request as it is now.
@@ -339,8 +398,9 @@ Reobserve ==
   /\ ~KeysMatch                               \* one was read at another home
   /\ obs' = [t \in Targets |-> NoObs]         \* the answers are dropped
   /\ pc' = "prepared"                         \* and read again
-  /\ UNCHANGED <<led, decision, staged, stageHome, durable, published,
+  /\ UNCHANGED <<decision, staged, stageHome, durable, published,
                  registered, dirty, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Stage: every collection is decided; the new ones are staged if all pass.
@@ -361,8 +421,9 @@ Stage ==
            ELSE                                      \* one refusal:
              /\ staged' = {}                         \* nothing is staged
              /\ pc' = "failed"                       \* and the request fails
-  /\ UNCHANGED <<led, obs, durable, published, registered, dirty, retries,
+  /\ UNCHANGED <<obs, durable, published, registered, dirty, retries,
                  confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Whether every answer at hand is what the provider answers now.
@@ -379,8 +440,9 @@ Confirm ==
        /\ pc' = "confirmed"                   \* the request goes on
        /\ confirmValid' = StillHolds          \* whether the answers did hold
        /\ UNCHANGED staged                    \* the collections stay staged
-  /\ UNCHANGED <<led, obs, decision, stageHome, durable, published, registered,
+  /\ UNCHANGED <<obs, decision, stageHome, durable, published, registered,
                  dirty, retries, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* The objects the decisions register to the caller.
@@ -392,11 +454,11 @@ Commit ==
   /\ IF ~nac THEN                             \* the permission was revoked:
        /\ pc' = "failed"                      \* the commit is refused
        /\ staged' = {}                        \* and nothing stays staged
-       /\ UNCHANGED <<led, durable, registered, commitValid>>
+       /\ UNCHANGED <<led, granted, durable, registered, commitValid>>
      ELSE IF ~Remote /\ ValidatedLocalRead /\ dirty # {} THEN  \* a read changed:
        /\ pc' = "aborted"                     \* a conflict: the attempt ends
        /\ staged' = {}                        \* and nothing stays staged
-       /\ UNCHANGED <<led, durable, registered, commitValid>>
+       /\ UNCHANGED <<led, granted, durable, registered, commitValid>>
      ELSE                                     \* MUTATION validated_local_read: commits anyway
        /\ pc' = "committed"                   \* the transaction is durable
        /\ durable' = staged                   \* its collections are durable
@@ -404,6 +466,7 @@ Commit ==
        /\ registered' = registered \cup ToRegister  \* the objects it registered
        /\ led' = [t \in Targets |->           \* each registered object is the caller's
                     IF t \in ToRegister THEN Live(Joiner) ELSE led[t]]
+       /\ granted' = granted \ ToRegister     \* the caller's new objects grant the reader nothing
        /\ UNCHANGED staged                    \* what was staged is what committed
   /\ UNCHANGED <<obs, decision, stageHome, published, dirty, retries, confirmValid>>
   /\ RequestKeeps                             \* the world is not touched
@@ -416,8 +479,9 @@ Publish ==
      \/ ~PublishAfterCommit /\ pc \in {"staged", "confirmed"}  \* MUTATION publish_after_commit
   /\ published' = staged                      \* they are visible
   /\ pc' = IF pc = "committed" THEN "published" ELSE pc  \* the request is done, or goes on
-  /\ UNCHANGED <<led, obs, decision, staged, stageHome, durable, registered,
+  /\ UNCHANGED <<obs, decision, staged, stageHome, durable, registered,
                  dirty, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Rollback: the statement of an explicit transaction is rolled back to its
@@ -430,8 +494,9 @@ Rollback ==
        /\ obs' = [t \in Targets |-> NoObs]    \* and no answer stays
      ELSE                                     \* MUTATION clean_rollback:
        UNCHANGED <<staged, obs>>              \* both stay behind
-  /\ UNCHANGED <<led, decision, stageHome, durable, published, registered,
+  /\ UNCHANGED <<decision, stageHome, durable, published, registered,
                  dirty, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* The explicit transaction then commits its other statements.
@@ -439,8 +504,9 @@ CommitRest ==
   /\ pc = "rolledback"                        \* the join's statement was undone
   /\ pc' = "done"                             \* the transaction commits
   /\ durable' = staged                        \* whatever is still staged becomes durable
-  /\ UNCHANGED <<led, obs, decision, staged, stageHome, published, registered,
+  /\ UNCHANGED <<obs, decision, staged, stageHome, published, registered,
                  dirty, retries, confirmValid, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
 \* Retry: a failed or conflicted request is tried again from the start.
@@ -454,26 +520,33 @@ Retry ==
   /\ staged' = {}                             \* nothing is staged
   /\ dirty' = {}                              \* nothing changed under a read
   /\ confirmValid' = FALSE                    \* nothing is confirmed
-  /\ UNCHANGED <<led, stageHome, durable, published, registered, commitValid>>
+  /\ UNCHANGED <<stageHome, durable, published, registered, commitValid>>
+  /\ ProviderKeeps                            \* the provider is not touched
   /\ RequestKeeps                             \* the world is not touched
 
-\* A later request reads under collection t, by somebody the owner granted.
-ServeRead(t) ==
+\* A later request reads under collection t, as the expected owner or as
+\* the reader it shared with. The join saw the object live; whether the actor
+\* may read now is the provider's answer now. An archive since refuses both
+\* actors, a transfer refuses the expected owner, and a revoked grant refuses
+\* the reader.
+ServeRead(t, actor) ==
   /\ pc = "published"                         \* the collections are in use
   /\ t \in Targets                            \* one of them
+  /\ actor \in Actors                         \* read by one of the two actors
   /\ LET allowed == IF ServeFromLive          \* who decides the read:
-                    THEN Read(t).reg = "live" \* the provider, now
+                    THEN LiveAllowed(t, actor)  \* the provider, now
                     ELSE obs[t].reg = "live"  \* MUTATION serve_from_live: the join's answer
-     IN leak' = (leak \/ (allowed /\ Read(t).reg # "live"))  \* allowed on a dead object?
-  /\ UNCHANGED <<led, home, nac, envLeft, mode, pc, obs, decision, staged,
-                 stageHome, durable, published, registered, dirty, retries,
-                 confirmValid, commitValid>>
+     IN leak' = (leak \/ (allowed /\ ~LiveAllowed(t, actor)))  \* allowed, and refused now?
+  /\ UNCHANGED <<led, granted, home, nac, envLeft, mode, pc, obs, decision,
+                 staged, stageHome, durable, published, registered, dirty,
+                 retries, confirmValid, commitValid>>
 
 Next ==                                       \* any of these, in any order:
   \/ \E t \in Targets : Archive(t)            \* an object is archived
   \/ Retire                                   \* the policy is retired
   \/ \E t \in Targets : Transfer(t)           \* an object is given away
   \/ \E t \in Targets : Certify(t)            \* a registration lands
+  \/ \E t \in Targets : GrantRevoke(t)        \* the reader's grant is taken back
   \/ NacRevoke                                \* the node permission is revoked
   \/ RouteChange                              \* the policy moves to another home
   \/ Prepare                                  \* the request starts
@@ -486,7 +559,7 @@ Next ==                                       \* any of these, in any order:
   \/ Rollback                                 \* the statement is undone
   \/ CommitRest                               \* the transaction commits without it
   \/ Retry                                    \* the request is tried again
-  \/ \E t \in Targets : ServeRead(t)          \* a later read is decided
+  \/ \E t \in Targets, a \in Actors : ServeRead(t, a)  \* a later read is decided
 
 Spec == Init /\ [][Next]_vars                 \* every behaviour
 
@@ -501,6 +574,7 @@ Answers ==
 \* about the protocol: it catches a step that writes nonsense into a variable.
 TypeOK ==                                     \* every variable holds what it should
   /\ led \in [Targets -> LedgerStates]        \* each object has one provider state
+  /\ granted \subseteq Targets                \* the objects the reader is granted on
   /\ home \in {"h1", "h2"}                    \* the policy is decided at one of two homes
   /\ nac \in BOOLEAN                          \* the caller may add collections, or may not
   /\ envLeft \in 0..MaxEnv                    \* how many outside changes are still allowed
@@ -522,7 +596,7 @@ TypeOK ==                                     \* every variable holds what it sh
   /\ retries \in 0..MaxRetries                \* how many times the request ran again
   /\ confirmValid \in BOOLEAN                 \* whether the answers were read again unchanged
   /\ commitValid \in BOOLEAN                  \* whether the commit stood on decisions that held
-  /\ leak \in BOOLEAN                         \* whether an answer outlived its statement
+  /\ leak \in BOOLEAN                         \* whether a read went through that the provider refuses
 
 \* The default mode uses an existing object only when the caller owns it.
 INV_NoForeignAdoption ==
@@ -566,6 +640,13 @@ INV_RollbackRestoresState ==
 \* Other requests see only collections that are durable.
 INV_NoPrematurePublication == published \subseteq durable
 
-\* No read is allowed on an object the provider no longer holds live.
+\* The reader holds a grant only on a live object: a grant never outlives an
+\* archive of its object, and it does outlive a transfer, which keeps the
+\* object live.
+INV_GrantNeedsLiveObject == granted \subseteq {t \in Targets : led[t].reg = "live"}
+
+\* No read is allowed that the provider refuses its actor now: not on an
+\* archived object, not by the expected owner on an object it gave away, and
+\* not by the reader after its grant was taken back.
 INV_AccessFollowsLiveAcp == ~leak
 ====

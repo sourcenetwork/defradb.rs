@@ -867,6 +867,11 @@ mod tests {
                 "{method} {path} answers 401 to an unidentified caller"
             );
         }
+        assert_eq!(
+            document["paths"]["/collections/join"]["post"]["security"],
+            json!([{ "bearerToken": [] }]),
+            "a join is refused without an identity, whatever the core decides"
+        );
     }
 
     /// Every tag an operation names is declared, not only the first one: Go's

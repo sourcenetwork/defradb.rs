@@ -36,6 +36,11 @@ pub struct AddCollection {
     /// option.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub if_missing: bool,
+    /// Join the collections as existing ones this client identity owns on the
+    /// document ACP provider, registering nothing: a Rust-only mode
+    /// (`defra.acp.branchable.join_existing`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_owner_seed: Option<u64>,
     #[serde(flatten)]
     pub common: Common,
 }
@@ -75,12 +80,14 @@ impl Op for AddCollection {
             state.scope_as_on(self.common.node(), self.txn, identity),
         );
         let sdl = self.sdl.as_str();
+        let owner = self.join_owner(state)?;
         state
             .block_on(async {
                 let scope = scope.on(&node);
-                match self.if_missing {
-                    true => scope.add_collection_if_missing(sdl).await,
-                    false => scope.add_collection(sdl).await,
+                match (&owner, self.if_missing) {
+                    (Some(owner), _) => scope.join_collections(sdl, owner, self.if_exists()).await,
+                    (None, true) => scope.add_collection_if_missing(sdl).await,
+                    (None, false) => scope.add_collection(sdl).await,
                 }
             })
             .map(|collections| json!({ "collections": collections }))
@@ -89,6 +96,38 @@ impl Op for AddCollection {
 }
 
 impl AddCollection {
+    /// The DID of the owner a join expects, when the action is a join.
+    fn join_owner(&self, state: &State) -> crate::Result<Option<identity::Did>> {
+        use identity::Identity as _;
+        match self.join_owner_seed {
+            Some(_) if state.node(self.common.node())?.is_go() => Err(Failure::unsupported(
+                format!("{} argument joinOwnerSeed on a Go node", Self::name()),
+            )),
+            Some(seed) => crate::scenario::identity::identity(seed)
+                .did()
+                .map(Some)
+                .map_err(|error| Failure::operation(error.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    /// The path below `/api/v0/collections` and the query the add posts to.
+    fn route(&self, owner: Option<&identity::Did>) -> String {
+        match (owner, self.if_missing) {
+            (Some(owner), true) => format!("/join?owner={owner}&if-missing=true"),
+            (Some(owner), false) => format!("/join?owner={owner}"),
+            (None, true) => "?if-missing=true".to_owned(),
+            (None, false) => String::new(),
+        }
+    }
+
+    fn if_exists(&self) -> schema::IfExists {
+        match self.if_missing {
+            true => schema::IfExists::KeepSame,
+            false => schema::IfExists::Refuse,
+        }
+    }
+
     /// The collections an HTTP or CLI add printed, as the in-process add
     /// returns them, when the action checks them.
     fn printed(&self, output: Value) -> crate::Result<Value> {
@@ -104,14 +143,10 @@ impl AddCollection {
     /// is checked: the client reports a refusal without one.
     fn refused_with(&self, state: &State, expected: u16) -> crate::Result<Value> {
         self.common.plain(Self::name())?;
-        let query = if self.if_missing {
-            "?if-missing=true"
-        } else {
-            ""
-        };
         let url = format!(
-            "{}/api/v0/collections{query}",
-            state.url_on(self.common.node())?
+            "{}/api/v0/collections{}",
+            state.url_on(self.common.node())?,
+            self.route(self.join_owner(state)?.as_ref())
         );
         let (sdl, txn) = (self.sdl.as_str().to_owned(), state.txn_id(self.txn));
         let (status, body) = state
@@ -186,11 +221,18 @@ impl HttpRun for AddCollection {
             let sdl = action.sdl.as_str().to_owned();
             let txn = state.txn_id(action.txn);
             let if_missing = action.if_missing;
+            let owner = action.join_owner(state)?;
             state
                 .http_as(action.common.node(), identity, |client| async move {
-                    match if_missing {
-                        true => client.schema_add_if_missing(&sdl, txn.as_deref()).await,
-                        false => client.schema_add(&sdl, txn.as_deref()).await,
+                    let txn = txn.as_deref();
+                    match (owner, if_missing) {
+                        (Some(owner), _) => {
+                            client
+                                .schema_join(&sdl, owner.as_str(), if_missing, txn)
+                                .await
+                        }
+                        (None, true) => client.schema_add_if_missing(&sdl, txn).await,
+                        (None, false) => client.schema_add(&sdl, txn).await,
                     }
                 })?
                 .map_err(|e| Failure::operation(e.to_string()).with_code(e.code()))
@@ -203,7 +245,17 @@ impl CliRun for AddCollection {
     fn execute_cli(&self, state: &mut State) {
         crate::scenario::execute_with(self, state, |action, state| {
             let identity = action.common.acting_identity(Self::name(), state)?;
-            let mut args = vec!["collection", "add", action.sdl.as_str()];
+            let owner = action.join_owner(state)?;
+            let mut args = match &owner {
+                Some(owner) => vec![
+                    "collection",
+                    "join",
+                    action.sdl.as_str(),
+                    "--owner",
+                    owner.as_str(),
+                ],
+                None => vec!["collection", "add", action.sdl.as_str()],
+            };
             if action.if_missing {
                 args.push("--if-missing");
             }

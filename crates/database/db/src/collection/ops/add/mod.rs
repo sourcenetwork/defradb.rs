@@ -196,11 +196,37 @@ impl crate::database::DB {
         context: &RequestContext,
         sdl: &str,
     ) -> std::result::Result<Vec<CollectionVersion>, AddCollectionError> {
-        // Refused early, then again in the creating transaction.
-        self.check_collection_patch(context).await?;
-        let creator = Self::creator_of(context)?;
-        self.add_collections_prepared(context, sdl, creator, schema::IfExists::Refuse)
+        let (creator, join) = self.admit_add(context).await?;
+        self.add_collections_prepared(context, sdl, creator, join, schema::IfExists::Refuse)
             .await
+    }
+
+    /// The acting identity and the join `context` asks for, before anything
+    /// is prepared. A join's own arguments are refused in the order of
+    /// `defra.acp.branchable.join_existing` (its owner, document access
+    /// control, its identity) and before the node permission, as the
+    /// explicit-transaction add refuses them. The permission is refused early
+    /// here, then again in the creating transaction.
+    async fn admit_add(
+        &self,
+        context: &RequestContext,
+    ) -> std::result::Result<(Option<Did>, Option<Arc<join::Join>>), AddCollectionError> {
+        let join = join::Join::of(context, self.document_acp())?.map(Arc::new);
+        self.check_collection_patch(context).await?;
+        Ok((Self::creator_of(context)?, join))
+    }
+
+    /// Refuse a join whose own arguments do not stand, before the caller is
+    /// admitted anywhere else: the owner, then document access control, then
+    /// the identity that asks. A request that is no join passes. For an
+    /// embedder that would otherwise give a request without an identity the
+    /// node's, so such a join is refused instead, and only once its owner and
+    /// the node's document access control were checked.
+    pub fn check_join_arguments(
+        &self,
+        context: &RequestContext,
+    ) -> std::result::Result<(), AddCollectionError> {
+        join::Join::of(context, self.document_acp()).map(drop)
     }
 
     /// [`Self::add_collection`], with `if_exists` deciding what a collection
@@ -214,13 +240,12 @@ impl crate::database::DB {
         if if_exists == schema::IfExists::Refuse {
             return self.add_collection(context, sdl).await;
         }
-        // Refused early, then again in the creating transaction, exactly as
-        // the refuse path decides it; `add_collections_prepared` offers the
-        // retrying create transaction for the second read.
-        self.check_collection_patch(context).await?;
-        let creator = Self::creator_of(context)?;
+        // Admitted exactly as the refuse path admits it;
+        // `add_collections_prepared` offers the retrying create transaction
+        // for the permission's second read.
+        let (creator, join) = self.admit_add(context).await?;
         Ok(self
-            .add_collections_prepared(context, sdl, creator, if_exists)
+            .add_collections_prepared(context, sdl, creator, join, if_exists)
             .await?)
     }
 }

@@ -6,6 +6,7 @@
 
 use crypto::Key;
 use defra_core::signing::{SigningConfig, SigningKeyType};
+use defra_core::CollectionRegistration;
 use defra_node::Node;
 use identity::{Did, Identity as _, RawIdentity};
 use schema::IfExists;
@@ -32,6 +33,9 @@ resources:
 "#;
 
 const NO_IDENTITY: &str = "joining an existing collection requires an identity";
+const MISSING_OWNER: &str = "joining an existing collection requires the DID of its owner";
+const WILDCARD_OWNER: &str =
+    "joining an existing collection requires one owner DID, not a wildcard";
 
 /// A fresh Ed25519 identity in the process-local signing registry, for the
 /// node to sign and act as.
@@ -93,6 +97,34 @@ fn an_anonymous_join_is_refused_on_a_node_that_acts_as_its_identity() {
             ),
             "{refused:?}"
         );
+
+        // The owner is checked before the identity: an anonymous join that
+        // names no owner, or every owner, reads the owner's refusal, and a
+        // well-formed one only then the identity's.
+        let joining = |owner: &str| CollectionRegistration::JoinExisting {
+            expected_owner: owner.to_owned(),
+        };
+        let txn = node.new_txn(false).await.unwrap().detach();
+        for (owner, text) in [
+            ("", MISSING_OWNER),
+            ("*", WILDCARD_OWNER),
+            (node_did.as_str(), NO_IDENTITY),
+        ] {
+            let refused = node
+                .anonymous()
+                .add_collections_with_registration(&sdl, IfExists::KeepSame, joining(owner))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), text, "autocommit, owner {owner:?}");
+            let refused = node
+                .anonymous()
+                .with_transaction(txn)
+                .add_collections_with_registration(&sdl, IfExists::KeepSame, joining(owner))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.to_string(), text, "in a transaction, owner {owner:?}");
+        }
+        node.with_transaction(txn).discard().await.unwrap();
 
         // In the node's own transaction, where a request that names nobody
         // otherwise runs as the transaction's owner.

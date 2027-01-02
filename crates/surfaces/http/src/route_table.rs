@@ -98,7 +98,7 @@ pub const ROUTES: &[Route] = &[
     row("/api/v0/collections", POST, Dynamic),
     row("/api/v0/collections", PATCH, Dynamic),
     row("/api/v0/collections", DELETE, Dynamic),
-    row("/api/v0/collections/join", POST, Dynamic),
+    row_caller("/api/v0/collections/join", POST, Dynamic),
     row("/api/v0/collections/default", POST, Dynamic),
     row("/api/v0/collections/versions", DELETE, Dynamic),
     row("/api/v0/collections/migrations", POST, Dynamic),
