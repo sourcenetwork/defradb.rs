@@ -907,6 +907,17 @@ activations (`defra.view.generation`), never on a schedule.
 
 A two-second rollup over one-second windows waits for the second child even when the clock is past the end of the window. If that series next reports a later window instead, the earlier nonempty window is complete. Progress in another series does not count. Each parent appears once in chronological order, with only its own children's values. Empty intervals do not produce rows.
 
+# `defra.downsample.window_start.range`: A downsample window must start within the timestamp range
+
+- **Parents:** ["go.view"]
+- **Scenarios:** ["downsample_windows::an_unrepresentable_window_start_refuses_the_source_write", "downsample_windows::an_unrepresentable_window_start_refuses_backfill", "downsample_windows::pre_epoch_samples_use_the_preceding_second"]
+
+Windows start at the preceding interval boundary, including before the Unix epoch.
+A timestamp exactly on a boundary belongs to the window starting there. If the
+start falls below the signed 64-bit nanosecond range, a source write or a
+backfill fails with `downsample window start is outside the signed nanosecond range`.
+For example, with a one-second interval, `1677-09-21T00:12:43.145224193Z` is
+in range but the start of its second is not. The next whole second is valid.
 # `defra.downsample.sum.integer_window`: Integer downsample sums use the completed window total
 
 - **Parents:** ["go.view"]

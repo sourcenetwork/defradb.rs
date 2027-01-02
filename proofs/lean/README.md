@@ -224,6 +224,11 @@ DAG fetch arbitration (`Arbitration`, 48 theorems):
 - `keep_mono`, `div_add_le`, `share_le`, `share_ge`, `troll_full`, `sum_shift`, `dither_mean`, `decay_step`, `decay_geometric`, `weight_full_after_silence`, `weight_zero_gap`, `bucket_keeps_order`, `inversion_within_quantum`, `rearmed_root_goes_behind`, `bucket_apart_keeps_order`, `inversion_within_bucket`: `[propext, Quot.sound]`
 - `roll_between_up`, `roll_between_down`, `roll_le_bound`, `troll_between_up`, `troll_between_down`, `troll_le_bound`, `troll_decay_up`, `troll_decay_down`, `iter_stays_below`, `iter_monotone_up`, `decay_step_up`, `decay_step_down`: `[propext, Classical.choice, Quot.sound]`
 
+Downsample window range (`WindowStartRange`): Floor a sample to its containing interval or report a start outside the signed nanosecond clock.
+See `crates/database/db/src/downsample/parse.rs`.
+
+- `contains`, `refuses`: `[propext, Classical.choice, Quot.sound]`
+
 Retained datastore views (`ViewRefusal`):
 
 - `refusal`, `released`: *(no axioms)*
