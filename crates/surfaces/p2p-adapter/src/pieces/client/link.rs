@@ -80,14 +80,9 @@ where
     S: ReplyBytes,
 {
     let whole = patience.saturating_mul(LONGEST_REPLY);
-    within(whole, read_steps(recv, limit, patience)).await
-}
-
-async fn within<F>(whole: Duration, reply: F) -> Result<PieceReply, Error>
-where
-    F: Future<Output = Result<PieceReply, Error>>,
-{
-    timeout(whole, reply).await.unwrap_or(Err(Error::TooSlow))
+    timeout(whole, read_steps(recv, limit, patience))
+        .await
+        .unwrap_or(Err(Error::TooSlow))
 }
 
 async fn read_steps<S>(recv: &mut S, limit: usize, patience: Duration) -> Result<PieceReply, Error>
@@ -135,6 +130,25 @@ mod tests {
         }
     }
 
+    const BUSY: Duration = Duration::from_millis(30);
+
+    /// Takes [`BUSY`] for each step. It blocks instead of waiting, so a step is
+    /// never late for its own limit, however slow the machine is.
+    struct Busy(std::collections::VecDeque<u8>);
+
+    #[async_trait]
+    impl ReplyBytes for Busy {
+        async fn fill(&mut self, buf: &mut [u8]) -> Result<(), defra_pinc::Error> {
+            p2p::rt::yield_now().await;
+            std::thread::sleep(BUSY);
+            let len = buf.len();
+            for (slot, byte) in buf.iter_mut().zip(self.0.drain(..len)) {
+                *slot = byte;
+            }
+            Ok(())
+        }
+    }
+
     /// A ten step reply, and a peer that sends one `share`th of it.
     fn slow(share: usize) -> (PieceReply, Slow) {
         let reply = PieceReply::Bytes(vec![7; 10 * STEP]);
@@ -160,9 +174,14 @@ mod tests {
 
     #[nuclei::test]
     async fn a_peer_that_sends_just_fast_enough_is_given_up_in_the_end() {
-        let (_, mut slow) = slow(1);
-        let reply = read_steps(&mut slow, 20 * STEP, PATIENCE);
-        let error = within(Duration::from_millis(250), reply).await.unwrap_err();
+        // Every step is in time, and together they take twice the longest reply's.
+        let body = PieceReply::Bytes(vec![7; 110 * STEP]).encode().unwrap();
+        let mut bytes = (body.len() as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(&body);
+        let mut busy = Busy(bytes.into());
+        let error = read_reply(&mut busy, 120 * STEP, BUSY * 4 / 3)
+            .await
+            .unwrap_err();
         assert!(matches!(error, Error::TooSlow), "{error}");
     }
 
