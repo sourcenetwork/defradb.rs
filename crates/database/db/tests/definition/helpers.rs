@@ -104,7 +104,7 @@ fn scalar_fields_reindex_to_native_values() {
 }
 
 #[test]
-fn blob_field_remains_hex_text_after_lens_materialization() {
+fn blob_field_reads_base64_after_lens_materialization() {
     let collection = Collection::new(
         CollectionVersion::new(
             "Files",
@@ -120,24 +120,54 @@ fn blob_field_remains_hex_text_after_lens_materialization() {
         crdt::Crdts::default(),
     );
     let mut lens_doc = LensDoc::new();
-    lens_doc.insert("data".to_string(), serde_json::json!("00ff"));
+    lens_doc.insert("data".to_string(), serde_json::json!("AP8="));
 
     let migrated = lens_doc_to_document(
         lens_doc,
         &Document::new(collection.schema_arc()),
         &collection,
     );
-    assert_eq!(
-        migrated.get("data"),
-        Some(&document::NormalValue::String("00ff".to_string()))
-    );
+    let blob = document::NormalValue::Blob(defra_core::BlobValue::inline(vec![0x00, 0xff]));
+    assert_eq!(migrated.get("data"), Some(&blob));
 
     let persisted =
         Document::from_cbor(&migrated.to_cbor().unwrap(), collection.schema_arc()).unwrap();
-    assert_eq!(
-        persisted.get("data"),
-        Some(&document::NormalValue::String("00ff".to_string()))
+    assert_eq!(persisted.get("data"), Some(&blob));
+}
+
+#[test]
+fn a_blob_survives_the_lens_round_trip_as_a_blob() {
+    let collection = Collection::new(
+        CollectionVersion::new(
+            "Files",
+            "v2",
+            "files",
+            vec![FieldDescription::new(
+                "1",
+                "data",
+                FieldKind::blob(),
+                schema::CType::LwwRegister,
+            )],
+        ),
+        crdt::Crdts::default(),
     );
+    let blob = defra_core::BlobValue::inline(vec![0x00, 0xff]);
+    let mut original = Document::new(collection.schema_arc());
+    original
+        .set("data", document::NormalValue::Blob(blob.clone()))
+        .unwrap();
+
+    let lens_doc = db::LensedDocFetcher::doc_to_lens_doc(&original).unwrap();
+    let migrated = lens_doc_to_document(lens_doc, &original, &collection);
+
+    match migrated.get("data") {
+        Some(document::NormalValue::Blob(round_tripped)) => {
+            assert_eq!(round_tripped.id(), blob.id());
+            assert_eq!(round_tripped.body(), blob.body());
+            assert_eq!(round_tripped.inline_bytes(), Some(&[0x00, 0xff][..]));
+        }
+        other => panic!("a Blob the lens did not change must come back as a Blob (got {other:?})"),
+    }
 }
 
 #[test]
@@ -290,4 +320,59 @@ fn scalar_arrays_reindex_to_native_values() {
         json_to_native_value(&serde_json::json!(["a", null]), "maybe_strings", &coll),
         document::NormalValue::NillableStringElementArray(vec![Some("a".to_string()), None])
     );
+}
+
+#[test]
+fn a_sealed_blob_keeps_its_key_through_a_lens_and_gets_no_other_documents_key() {
+    let blob = |name: &str| {
+        FieldDescription::new(name, name, FieldKind::blob(), schema::CType::LwwRegister)
+    };
+    let collection = Collection::new(
+        CollectionVersion::new(
+            "Recording",
+            "v2",
+            "recording",
+            vec![blob("audio"), blob("copy")],
+        ),
+        crdt::Crdts::default(),
+    );
+    let sealed = |bytes: u8, seal: u8| {
+        let mut list = pieces::PieceList::empty();
+        list.push(pieces::PieceHash::of(&[seal]), 1).unwrap();
+        let key = defra_core::blob::PieceKey::new([seal; 32]);
+        defra_core::BlobValue::with_body(
+            defra_core::BlobValue::inline(vec![bytes; 100_000]).id(),
+            defra_core::BlobBody::sealed(list.root(), key),
+        )
+        .unwrap()
+    };
+    let mut original = Document::new(collection.schema_arc());
+    original
+        .set("audio", document::NormalValue::Blob(sealed(1, 1)))
+        .unwrap();
+    let answered = |field: &str, blob: &defra_core::BlobValue| {
+        let answer =
+            LensDoc::from_iter([(field.to_owned(), document::encoding::blob_to_json(blob))]);
+        lens_doc_to_document(answer, &original, &collection)
+    };
+
+    // Two Blob values are equal when their bytes are, so the key is compared itself.
+    let key = |doc: &Document, field: &str| match doc.get(field) {
+        Some(document::NormalValue::Blob(blob)) => {
+            assert!(blob.is_sealed(), "{field} stays sealed");
+            blob.sealed_key().cloned()
+        }
+        other => panic!("{field} is no blob: {other:?}"),
+    };
+    let copied = answered("copy", &sealed(1, 1));
+    assert!(key(&copied, "copy") == sealed(1, 1).sealed_key().cloned());
+    assert!(copied.to_cbor().is_ok());
+
+    for (bytes, seal) in [(2, 2), (1, 2), (2, 1)] {
+        let foreign = answered("audio", &sealed(bytes, seal));
+        assert!(
+            key(&foreign, "audio").is_none(),
+            "bytes {bytes} under seal {seal} get no key"
+        );
+    }
 }

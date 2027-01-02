@@ -60,6 +60,7 @@ pub mod error;
 pub mod fetch_stats;
 pub mod identity;
 pub(crate) mod inbound_budget;
+pub mod message_signer;
 pub mod protocol_stream;
 pub mod reply_table;
 pub mod services;
@@ -92,6 +93,8 @@ mod local_link;
 #[cfg(not(target_arch = "wasm32"))]
 mod node_carrier;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod prolly_pull;
+#[cfg(not(target_arch = "wasm32"))]
 mod requests;
 mod seed;
 #[cfg(not(target_arch = "wasm32"))]
@@ -115,12 +118,13 @@ pub use config::{PincAllowlistConfig, PincEndpointConfig};
 pub use error::{Error, Result};
 pub use identity::peer_id_from_seeds;
 pub use inbound_budget::peer_share_bytes;
+pub use message_signer::{verify_signed, MessageSigner};
 pub use p2p::transport::PeerId;
 pub use protocol_stream::{
     ProtocolRecvStream, ProtocolSendStream, APP_CODE_MAX, APP_CODE_MIN, RESET_CANCELLED,
     STOP_HANDLED,
 };
-pub use services::{Priority, ALPN_MUX};
+pub use services::{Priority, ALPN_MUX, STREAM_PIECES};
 pub use stream_protocols::{
     InboundStream, ProtocolRequest, StreamHandler, StreamProtocol, StreamRegistration,
     DEFAULT_MAX_STREAMS_PER_PEER, MAX_STREAMS_PER_CONNECTION, MAX_STREAM_DEADLINE,

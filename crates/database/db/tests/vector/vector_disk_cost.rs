@@ -36,6 +36,22 @@
 //! `tools/vector-bench` holds the corpus converter, the memory-capped runner,
 //! the warm-up query generator and the usearch reference.
 //!
+//! `PHASE=catchup` merges the backlog a build left in `db-resident`, as the
+//! background sweep does: a plan on a read snapshot, then the merge on its own
+//! write transaction, one commit per merge, until nothing is pending. Build
+//! with `RESIDENT_BUILD=1 SPLIT=1 PENDING=<n>`, copy the store (`cp -R`, once
+//! per run: a catch-up writes it), then
+//!
+//! ```text
+//! PHASE=catchup DIR=/path/copy [CACHE=1] \
+//!   cargo test --release -p db --test vector -- vector_disk_cost --ignored --nocapture
+//! ```
+//!
+//! `CACHE=1` gives the merge the node's shared code cache, loaded by a plan
+//! whose merge reads enough codes to pay for it.
+//! It prints each merge's time and the entries it read from its transaction,
+//! the totals, and a digest of the graph, which `CACHE` must not change.
+//!
 //! The corpus is synthetic and clustered unless `CORPUS_DIR` holds `base.f32`
 //! and `queries.f32` (little-endian, `DIMS` floats per vector, as
 //! `ivf_real_corpus` reads them). The build writes the queries and their exact
@@ -211,6 +227,18 @@ async fn snapshot(mem: &MemoryNodeStore) -> (Vec<Node>, Aux, Vec<Vec<u8>>, Optio
     (nodes, aux, log, mem.get_meta().await.unwrap())
 }
 
+/// One round of what `build` does for a trained index, as the sweep runs it:
+/// plan, load the codes the shared cache lacks for the plan, merge. Training is
+/// `build`'s own.
+async fn merge_round(engine: &mut DiskAnn<MemoryNodeStore>) {
+    if engine.state().await.unwrap().is_none() {
+        return engine.build().await.unwrap();
+    }
+    let plan = engine.merge_plan().await.unwrap();
+    engine.load_codes(&plan).await.unwrap();
+    engine.merge(plan).await.unwrap();
+}
+
 /// Writes the graph in both layouts: records that carry their neighbours'
 /// codes into `store`, and records of ids only with every code kept once
 /// beside them into `resident_store`.
@@ -256,7 +284,7 @@ async fn build_diskann(
         if n == merged || due {
             let merge = Instant::now();
             while engine.should_build().await.unwrap() {
-                engine.build().await.unwrap();
+                merge_round(&mut engine).await;
                 merges += 1;
             }
             if trained {
@@ -703,6 +731,120 @@ async fn query(dir: &Path, engine: &str, profile: &str, effort: Option<usize>, p
     store.close().await.ok();
 }
 
+/// Every GRAPH and CODE entry and the graph state, folded into one number: two
+/// catch-ups of one backlog must end with the same graph whatever they read
+/// their codes from.
+async fn graph_digest(store: &RegolithStore) -> (u64, usize) {
+    let mut txn = store.new_txn(true).await.unwrap();
+    let kv = KvNodeStore::new(&mut txn, COLLECTION, RESIDENT, 0);
+    let (mut digest, mut entries) = (0xcbf2_9ce4_8422_2325u64, 0);
+    for kind in [codec::GRAPH, codec::CODE, codec::GRAPH_STATE] {
+        kv.iterate_aux(kind, b"", &mut |key, value| {
+            entries += 1;
+            digest = [&[kind][..], key, value]
+                .into_iter()
+                .flatten()
+                .fold(digest, |h, b| {
+                    (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+                });
+            Ok(())
+        })
+        .await
+        .unwrap();
+    }
+    drop(kv);
+    txn.discard();
+    (digest, entries)
+}
+
+async fn catchup(dir: &Path) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let store = RegolithStore::open_with_options(
+        dir.join(env("DB", "db-resident")),
+        RegolithStoreOptions::new(),
+    )
+    .unwrap();
+    let cache = std::env::var("CACHE").is_ok().then(|| {
+        let budget = std::env::var("BUDGET").map_or_else(
+            |_| MemoryBudget::unlimited(),
+            |bytes| MemoryBudget::new(bytes.parse().unwrap()),
+        );
+        Arc::new(CodeCache::with_budget(budget))
+    });
+    fn engine<S>(kv: S, cache: &Option<Arc<CodeCache>>) -> DiskAnn<S>
+    where
+        S: VectorNodeStore,
+    {
+        let engine = DiskAnn::try_new(kv, Metric::Cosine, params(true), 7).unwrap();
+        match cache {
+            Some(cache) => engine.with_codes(cache.clone()),
+            None => engine,
+        }
+    }
+
+    let reads = AtomicU64::new(0);
+    let (mut merges, mut vectors) = (0, 0);
+    let (mut planning, mut merging, mut committing) = (
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    );
+    loop {
+        let started = Instant::now();
+        let mut snapshot = store.new_txn(true).await.unwrap();
+        let plan = {
+            let planner = engine(
+                KvNodeStore::new(&mut snapshot, COLLECTION, RESIDENT, 0),
+                &cache,
+            );
+            let plan = planner.merge_plan().await.unwrap();
+            if !plan.is_empty() {
+                planner.load_codes(&plan).await.unwrap();
+            }
+            plan
+        };
+        snapshot.discard();
+        planning += started.elapsed();
+        if plan.is_empty() {
+            break;
+        }
+
+        let started = Instant::now();
+        let before = reads.load(Ordering::Relaxed);
+        let mut txn = store.new_txn(false).await.unwrap();
+        let outcome = {
+            let kv = KvNodeStore::new(&mut txn, COLLECTION, RESIDENT, 0).counting_reads(&reads);
+            engine(kv, &cache).merge(plan).await.unwrap()
+        };
+        let merged = started.elapsed();
+        merging += merged;
+        let started = Instant::now();
+        txn.commit().await.unwrap();
+        committing += started.elapsed();
+        merges += 1;
+        vectors += outcome.consumed;
+        eprintln!(
+            "MERGE {merges}: {} vectors in {merged:.1?}, {} entries read from the transaction",
+            outcome.consumed,
+            reads.load(Ordering::Relaxed) - before,
+        );
+    }
+    let total = planning + merging + committing;
+    let (digest, entries) = graph_digest(&store).await;
+    eprintln!(
+        "CATCHUP cache={} merges={merges} vectors={vectors} total={total:.1?} plan={planning:.1?} \
+         merge={merging:.1?} commit={committing:.1?} reads={} per_vector={:.0} \
+         rate={:.0}/s digest={digest:016x} entries={entries} cache_bytes={}",
+        cache.is_some(),
+        reads.load(Ordering::Relaxed),
+        reads.load(Ordering::Relaxed) as f64 / vectors.max(1) as f64,
+        vectors as f64 / total.as_secs_f64(),
+        cache.as_ref().map_or(0, |cache| cache.resident_bytes()),
+    );
+    store.close().await.ok();
+}
+
 #[test]
 #[ignore]
 fn vector_disk_cost() {
@@ -722,6 +864,7 @@ async fn run_vector_disk_cost() {
             )
             .await
         }
+        "catchup" => catchup(&dir).await,
         _ => {
             query(
                 &dir,

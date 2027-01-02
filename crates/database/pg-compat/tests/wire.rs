@@ -1367,6 +1367,81 @@ fn a_full_listener_keeps_its_clients_and_refuses_an_extra_socket() {
     .unwrap();
 }
 
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.table_route")]
+fn introspection_tables_never_reach_the_schema_manager() {
+    #[derive(Default)]
+    struct Calls(SegQueue<String>);
+
+    #[async_trait]
+    impl pg_compat::SchemaManager for Calls {
+        async fn add_collection(
+            &self,
+            _context: &defra_core::RequestContext,
+            sdl: &str,
+        ) -> pg_compat::Result<()> {
+            self.0.push(sdl.to_owned());
+            Ok(())
+        }
+    }
+
+    let edge = edge::testing::edge();
+    edge.block_on(async {
+        let scope = edge.scope();
+        let calls = Arc::new(Calls::default());
+        let (address, server) = server_with_manager(
+            &edge,
+            &scope,
+            Arc::new(GatedExecutor::released()),
+            Arc::new(users_schema()),
+            Some(calls.clone()),
+        )
+        .await;
+        let mut client = TcpStream::connect(address).await.unwrap();
+        anonymous_startup(&mut client).await;
+        for name in ["__schema", "__type", "__typename"] {
+            for spelling in [
+                name.to_owned(),
+                format!("\"{name}\""),
+                format!("public.\"{name}\""),
+            ] {
+                let sql = format!("CREATE TABLE {spelling} (k TEXT PRIMARY KEY)");
+                let (kinds, body) = statement(&mut client, &sql).await;
+                assert_eq!(kinds, b"EZ", "{sql}");
+                assert_eq!(
+                    error_fields(&body),
+                    (
+                        "42601".into(),
+                        "unsupported SQL: table name is reserved for GraphQL introspection".into()
+                    ),
+                    "{sql}"
+                );
+                assert!(calls.0.is_empty(), "{sql}");
+            }
+            let keys = format!(
+                "SELECT a.attname FROM pg_catalog.pg_index i \
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid \
+                 AND a.attnum = ANY(i.indkey) \
+                 WHERE i.indrelid = '{name}'::regclass AND i.indisprimary"
+            );
+            assert_eq!(statement(&mut client, &keys).await.0, b"TCZ");
+        }
+        for name in ["__typeExtra", "Items"] {
+            let sql = format!("CREATE TABLE {name} (k TEXT PRIMARY KEY)");
+            let (kinds, tag) = statement(&mut client, &sql).await;
+            assert_eq!(kinds, b"CZ");
+            assert_eq!(tag, b"CREATE TABLE\0");
+            assert_eq!(
+                calls.0.pop().unwrap(),
+                format!("type {name} {{\n  k: String\n}}")
+            );
+            assert!(calls.0.is_empty());
+        }
+        shut_down(scope, client, server).await;
+    })
+    .unwrap();
+}
+
 /// Runs `sql` on `client`: the kinds of the messages answering it and the
 /// body of the first.
 async fn statement(client: &mut TcpStream, sql: &str) -> (Vec<u8>, Vec<u8>) {

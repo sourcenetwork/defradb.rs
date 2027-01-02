@@ -207,6 +207,48 @@ fn select_with_limit_offset() {
 }
 
 #[test]
+#[mantra_macros::req_test("defra.pg_compat.page_range")]
+fn page_bounds_fit_a_signed_bigint_before_dispatch() {
+    const PLAIN: &str = "SELECT code FROM Items";
+    const JOIN: &str = "SELECT i.code FROM Items i JOIN Matches m ON i.code = m.code";
+    for select in [PLAIN, JOIN] {
+        for bound in ["LIMIT", "OFFSET"] {
+            for value in [
+                "9223372036854775808",
+                "18446744073709551616",
+                "'+9223372036854775808'",
+            ] {
+                let query = format!("{select} {bound} {value}");
+                assert!(
+                    matches!(sql_to_graphql(&query), Err(PgCompatError::PageOutOfRange)),
+                    "{query}"
+                );
+            }
+            let malformed = format!("{select} {bound} '18446744073709551616x'");
+            assert!(matches!(
+                sql_to_graphql(&malformed),
+                Err(PgCompatError::UnsupportedSql(_))
+            ));
+        }
+    }
+    let bounds = "LIMIT 9223372036854775807 OFFSET 9223372036854775807";
+    assert_eq!(
+        sql_to_graphql(&format!("{PLAIN} {bounds}")).unwrap(),
+        SqlStatement::Query(
+            "query { Items(limit: 9223372036854775807, offset: 9223372036854775807) { code } }"
+                .into()
+        )
+    );
+    let SqlStatement::Join(plan) = sql_to_graphql(&format!("{JOIN} {bounds}")).unwrap() else {
+        panic!("expected a join");
+    };
+    assert_eq!(
+        (plan.limit, plan.offset),
+        (i64::MAX as usize, i64::MAX as usize)
+    );
+}
+
+#[test]
 #[mantra_macros::req_test("defra.pg_compat.parameters")]
 fn ordinary_windows_interpret_the_sign_only_at_the_bound() {
     let sql = "SELECT name FROM User WHERE name = $1 LIMIT $1 OFFSET $1";
@@ -3721,6 +3763,82 @@ fn prepared_plus_prefixed_catalog_text_matches_its_literal() {
             "pg_type.typname".to_string(),
             crate::bridge::Cell::Text("+7".to_string())
         )]
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.bytea")]
+fn a_bytea_column_filters_by_content_identity() {
+    let types: FieldTypeMap = [("payload".to_string(), ScalarKind::NillableBlob)]
+        .into_iter()
+        .collect();
+    let identity = defra_core::BlobValue::inline(b"\xde\xad\xbe\xef".to_vec()).id();
+    let filter = |sql: &str| -> String {
+        let SqlStatement::Query(query) =
+            crate::bridge::sql_to_graphql_typed(sql, Some(&types)).expect("the filter translates")
+        else {
+            panic!("a SELECT is a query");
+        };
+        query
+    };
+    assert!(
+        filter("SELECT name FROM Files WHERE payload = '\\xdeadbeef'").contains(&format!(
+            "payload: {{_eq: {{hash: \"{}\", size: 4}}}}",
+            identity.to_cid()
+        )),
+        "equality compares the identity"
+    );
+    assert!(
+        filter("SELECT name FROM Files WHERE payload IN ('\\xdeadbeef', 'abc')").contains(
+            &format!("_in: [{{hash: \"{}\", size: 4}}, ", identity.to_cid())
+        ),
+        "membership compares the identity"
+    );
+    assert!(
+        filter("SELECT name FROM Files WHERE payload = NULL").contains("payload: {_eq: null}"),
+        "a NULL comparison stays null"
+    );
+    assert!(
+        matches!(
+            crate::bridge::sql_to_graphql_typed(
+                "SELECT name FROM Files WHERE payload LIKE '\\x%'",
+                Some(&types)
+            ),
+            Err(PgCompatError::OperatorDoesNotExist(reason))
+                if reason == "operator does not exist: bytea LIKE text"
+        ),
+        "LIKE on bytes is refused"
+    );
+}
+
+#[test]
+#[mantra_macros::req_test("defra.pg_compat.bytea")]
+fn a_bytea_write_takes_hex_and_escape_text() {
+    let types: FieldTypeMap = [("payload".to_string(), ScalarKind::NillableBlob)]
+        .into_iter()
+        .collect();
+    let insert = |sql: &str| {
+        let SqlStatement::Mutation { graphql, .. } =
+            crate::bridge::sql_to_graphql_typed(sql, Some(&types)).expect("the insert translates")
+        else {
+            panic!("an INSERT is a mutation");
+        };
+        graphql
+    };
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('dead', '\\xdeadbeef')")
+            .contains("payload: \"3q2+7w==\""),
+        "hex input becomes the base64 a Blob write names"
+    );
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('escaped', 'abc')")
+            .contains("payload: \"YWJj\""),
+        "escape input becomes the base64 a Blob write names"
+    );
+    assert!(
+        insert("INSERT INTO Files (name, payload) VALUES ('empty', NULL)")
+            .contains("payload: null"),
+        "NULL stays NULL"
     );
 }
 

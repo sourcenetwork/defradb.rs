@@ -90,8 +90,10 @@ impl DefraQueryHandler {
         };
         let graphql = format!("query {{ {}{} {{ {} }} }}", table_name, filter_part, field);
         debug!(graphql = %graphql, "Executing COUNT(DISTINCT) via field query");
+        let blobs = self.blob_fields_for(table_name).await;
+        let query = crate::blob::select_bytes(&graphql, &blobs);
 
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+        let mut response = self.execute_graphql(query.as_ref(), txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -100,6 +102,14 @@ impl DefraQueryHandler {
             ));
         }
 
+        if let Some(arr) = response
+            .data
+            .as_mut()
+            .and_then(|d| d.get_mut(table_name))
+            .and_then(|v| v.as_array_mut())
+        {
+            crate::blob::rows_to_bytea(arr, &blobs);
+        }
         let docs = response
             .data
             .as_ref()
@@ -174,8 +184,10 @@ impl DefraQueryHandler {
         );
 
         debug!(graphql = %graphql, "Executing GROUP BY query");
+        let blobs = self.blob_fields_for(table_name).await;
+        let query = crate::blob::select_bytes(&graphql, &blobs);
 
-        let response = self.execute_graphql(&graphql, txn_id, caller).await?;
+        let mut response = self.execute_graphql(query.as_ref(), txn_id, caller).await?;
 
         if response.has_errors() {
             return Err(super::pg_error(
@@ -184,17 +196,28 @@ impl DefraQueryHandler {
             ));
         }
 
-        let data = match &response.data {
+        let data = match &mut response.data {
             Some(d) => d,
             None => return Ok(crate::encode::encode_empty_response("SELECT 0")),
         };
 
-        let docs = match data.get(table_name) {
+        let docs = match data.get_mut(table_name) {
             Some(serde_json::Value::Array(arr)) => arr,
             _ => return Ok(crate::encode::encode_empty_response("SELECT 0")),
         };
+        crate::blob::rows_to_bytea(docs, &blobs);
 
         encode_grouped_response(docs, group_columns, aggregates, having_filter)
+    }
+
+    async fn blob_fields_for(&self, table: &str) -> Vec<String> {
+        self.collections
+            .get_collection(table)
+            .await
+            .ok()
+            .flatten()
+            .map(|col| crate::blob::blob_fields(&col))
+            .unwrap_or_default()
     }
 }
 

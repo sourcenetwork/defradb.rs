@@ -42,36 +42,57 @@ impl DefraQueryHandler {
         let right_graphql = self.translate_set_arm(right_query).await?;
         debug!(left = %left_graphql, right = %right_graphql, "Executing set operation");
 
-        // Execute both
-        let left_response = self.execute_graphql(&left_graphql, txn_id, caller).await?;
-        let right_response = self.execute_graphql(&right_graphql, txn_id, caller).await?;
-
         let left_table = super::extract_table_name_from_graphql(&left_graphql);
         let right_table = super::extract_table_name_from_graphql(&right_graphql);
-
-        let left_docs = left_response
-            .data
-            .as_ref()
-            .and_then(|d| d.get(&left_table))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        let right_docs = right_response
-            .data
-            .as_ref()
-            .and_then(|d| d.get(&right_table))
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-
-        // Get collection for encoding
         let collection = self
             .collections
             .get_collection(&left_table)
             .await
             .ok()
             .flatten();
+        let blobs = collection
+            .as_ref()
+            .map(|col| crate::blob::blob_fields(col))
+            .unwrap_or_default();
+        let right_blobs = if right_table == left_table {
+            blobs.clone()
+        } else {
+            self.collections
+                .get_collection(&right_table)
+                .await
+                .ok()
+                .flatten()
+                .map(|col| crate::blob::blob_fields(&col))
+                .unwrap_or_default()
+        };
+        let left_query = crate::blob::select_bytes(&left_graphql, &blobs);
+        let right_query = crate::blob::select_bytes(&right_graphql, &right_blobs);
+
+        // Execute both
+        let left_response = self
+            .execute_graphql(left_query.as_ref(), txn_id, caller)
+            .await?;
+        let right_response = self
+            .execute_graphql(right_query.as_ref(), txn_id, caller)
+            .await?;
+
+        let mut left_docs: Vec<serde_json::Value> = left_response
+            .data
+            .as_ref()
+            .and_then(|d| d.get(&left_table))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        crate::blob::rows_to_bytea(&mut left_docs, &blobs);
+
+        let mut right_docs: Vec<serde_json::Value> = right_response
+            .data
+            .as_ref()
+            .and_then(|d| d.get(&right_table))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        crate::blob::rows_to_bytea(&mut right_docs, &right_blobs);
 
         let left_fields_str = super::extract_fields_from_graphql(&left_graphql);
         let requested = encode::extract_requested_fields(&left_fields_str);

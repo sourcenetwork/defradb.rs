@@ -177,6 +177,7 @@ impl crate::database::DB {
                         "Set active collection version"
                     );
                     self.settle_owed_reindexes_after_commit().await;
+                    self.build_owed_views().await;
                     return Ok(());
                 }
             }
@@ -195,11 +196,13 @@ impl crate::database::DB {
     }
 
     /// An import's activation of a stored version (`defra.backup.car.import`):
-    /// as an activation, except that a generated chunk collection is restored
-    /// with its parent, as the collection that made it serves it. A user
-    /// activates no chunk collection of its own, and is refused as
+    /// as an activation, with two exceptions. A generated chunk collection is
+    /// restored with its parent, as the collection that made it serves it: a
+    /// user activates no chunk collection of its own, and is refused as
     /// `ensure_admin_changeable` refuses, but an import restores the node the
-    /// backup was taken from, chunk collections and all.
+    /// backup was taken from, chunk collections and all. And no name is refused
+    /// as reserved (`defra.collection_version.define.builtin_type_names`): an
+    /// import activates what its backup records as active.
     #[cfg(all(not(target_arch = "wasm32"), feature = "car-backup"))]
     pub(crate) async fn stage_restored_collection_version(
         &self,
@@ -396,6 +399,9 @@ impl crate::database::DB {
             // holder first so an unauthorized caller cannot probe its existence
             // or hijack its name binding.
             let name_key = CollectionNameKey::new(&name);
+            // The definition name of the concrete version `name` serves for
+            // this collection now, if it serves one.
+            let mut served_definition = None;
             if let Some(holder_bytes) = systemstore.get(&name_key.bytes()).await? {
                 // A binding holds either a version ID or, from before the
                 // binding pointed at one, the holder's serialized schema: read
@@ -430,6 +436,32 @@ impl crate::database::DB {
                         .await?;
                         return Err(Error::CollectionAlreadyExists(name));
                     }
+                    if holder_schema.is_active && !holder_schema.is_placeholder {
+                        served_definition = Some(holder_schema.name);
+                    }
+                }
+            }
+
+            // A synced version reaches here without the checks a new
+            // collection passes. It is served under two names, which a
+            // placeholder rename leaves different: `name` for lookups and its
+            // definition's for its types. Neither may put it in place of a
+            // built-in type, but a concrete collection already served under
+            // one from before this check may switch between its own versions.
+            // A restore takes no name: it gives back what the backup records.
+            if !restoring && !target_schema.is_active {
+                let newly_reserved = [name.as_str(), target_schema.name.as_str()]
+                    .into_iter()
+                    .find(|served| {
+                        schema::definition_validation::is_reserved_collection_name(served)
+                            && !served_definition
+                                .as_deref()
+                                .is_some_and(|held| *served == name || *served == held)
+                    });
+                if let Some(reserved) = newly_reserved {
+                    return Err(Error::SchemaValidation(
+                        schema::definition_validation::reserved_name_error(reserved).into(),
+                    ));
                 }
             }
 
@@ -479,6 +511,15 @@ impl crate::database::DB {
                 crate::database::action::retire_active_refresh(&systemstore, &collection_id)
                     .await?;
             }
+            let replaces_on_demand =
+                crate::view::activation::serves_on_demand(&systemstore, &name).await?;
+            self.activate_view_generation(
+                txn,
+                &target_schema,
+                target_schema.is_active,
+                replaces_on_demand,
+            )
+            .await?;
             target_schema.is_active = true;
 
             // Store the updated target schema
@@ -766,6 +807,7 @@ impl crate::database::DB {
             forbidden_collection_ids: self.forbidden_collection_ids.clone(),
             schema_heads: self.schema_heads.clone(),
             vector_codes: self.vector_codes.clone(),
+            switches: self.view_switches.clone(),
             requests: self.owed.requests.clone(),
         }
     }
@@ -807,20 +849,6 @@ impl crate::database::DB {
         version: &CollectionVersion,
     ) -> Result<()> {
         ensure_collection_empty(&txn.datastore()?, version).await
-    }
-
-    /// Dematerialization only concerns the current version's storage kind.
-    pub(crate) async fn collection_has_data_with_txn(
-        &self,
-        txn: &DbTxn,
-        version: &CollectionVersion,
-    ) -> Result<bool> {
-        let datastore = txn.datastore()?;
-        if version.query.is_some() {
-            has_view_rows(&datastore, version.root_id).await
-        } else {
-            has_document_rows(&datastore, &version.collection_id).await
-        }
     }
 }
 
@@ -902,6 +930,7 @@ pub(super) struct DeleteVersions {
     forbidden_collection_ids: Arc<HopscotchMap<String, (), RandomState>>,
     schema_heads: Arc<HopscotchMap<String, (Vec<cid::Cid>, u64), RandomState>>,
     vector_codes: Arc<CodeCaches>,
+    switches: Arc<views::switch_wait::SwitchWaits>,
     requests: crate::owed::Requests,
 }
 
@@ -1009,6 +1038,8 @@ impl DeleteVersions {
         let schema_heads = self.schema_heads.clone();
         let vector_codes = self.vector_codes.clone();
         let root_id = target_schema.resolved_root_id();
+        let switches = self.switches.clone();
+        let deleted = remove_collection.then(|| target_schema.clone());
         // A sync may have put an inactive version in the only cache slot.
         // Restore the registered survivor with this transaction's index
         // statuses, but only if the deleted version still owns that slot.
@@ -1058,6 +1089,9 @@ impl DeleteVersions {
                         }
                         cache
                     });
+                }
+                if let Some(deleted) = &deleted {
+                    switches.end_latest(deleted, views::AbandonReason::Deleted);
                 }
                 if let Some((cid, height)) = remaining_head {
                     schema_heads.insert(collection_id.clone(), (vec![cid], height));
@@ -1403,9 +1437,17 @@ async fn has_document_rows(datastore: &NamespaceView, collection_id: &str) -> Re
 }
 
 async fn has_view_rows(datastore: &NamespaceView, root_id: u32) -> Result<bool> {
-    has_rows(
+    if has_rows(
         datastore,
         storage::keys::datastore::ViewCacheKey::collection_prefix(root_id),
+    )
+    .await?
+    {
+        return Ok(true);
+    }
+    has_rows(
+        datastore,
+        storage::keys::view::ViewPositionKey::view_prefix(root_id),
     )
     .await
 }

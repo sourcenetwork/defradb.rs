@@ -35,7 +35,7 @@ fn add_view_with_two_source_selections_fails_and_creates_no_view() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         name: String
                     }
                 "#

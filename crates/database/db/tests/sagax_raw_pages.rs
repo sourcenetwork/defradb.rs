@@ -52,7 +52,7 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
         let version = db
             .add_collection(
                 &RequestContext::ambient(),
-                r#"type Blob @index(name: "grp_n", includes: [{field: "grp"}, {field: "n"}]) { grp: String n: Int body: String }"#,
+                r#"type Large @index(name: "grp_n", includes: [{field: "grp"}, {field: "n"}]) { grp: String n: Int body: String }"#,
             )
             .await
             .unwrap()
@@ -64,12 +64,12 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
             doc.set("grp", NormalValue::String("g".to_owned())).unwrap();
             doc.set("n", NormalValue::Int(n)).unwrap();
             doc.set("body", NormalValue::String("x".repeat(size))).unwrap();
-            mutator.create("Blob", doc).await.unwrap();
+            mutator.create("Large", doc).await.unwrap();
         }
         let fetcher = db::AutoCommitFetcher::new(db);
 
         let mut scan = fetcher
-            .open_raw_collection_stream("Blob", &version.version_id, false, false, None)
+            .open_raw_collection_stream("Large", &version.version_id, false, false, None)
             .await
             .unwrap()
             .unwrap();
@@ -90,7 +90,7 @@ fn raw_pages_stay_within_the_byte_limit_and_keep_every_document() {
             cursor_seek: None,
         };
         let mut index = fetcher
-            .open_raw_index_stream("Blob", &version.version_id, &params, false, false, None)
+            .open_raw_index_stream("Large", &version.version_id, &params, false, false, None)
             .await
             .unwrap()
             .unwrap();
@@ -113,7 +113,7 @@ fn raw_index_stream_reads_a_partial_exact_match_on_a_composite_index() {
         let version = db
             .add_collection(
                 &RequestContext::ambient(),
-                r#"type Blob @index(name: "grp_n", includes: [{field: "grp"}, {field: "n"}]) { grp: String n: Int }"#,
+                r#"type Row @index(name: "grp_n", includes: [{field: "grp"}, {field: "n"}]) { grp: String n: Int }"#,
             )
             .await
             .unwrap()
@@ -124,7 +124,7 @@ fn raw_index_stream_reads_a_partial_exact_match_on_a_composite_index() {
             let mut doc = Document::new(version.clone());
             doc.set("grp", NormalValue::String("g".to_owned())).unwrap();
             doc.set("n", NormalValue::Int(n)).unwrap();
-            let created_doc = mutator.create("Blob", doc).await.unwrap();
+            let created_doc = mutator.create("Row", doc).await.unwrap();
             created.push(created_doc.doc_id.to_string());
         }
         let fetcher = db::AutoCommitFetcher::new(db);
@@ -139,7 +139,7 @@ fn raw_index_stream_reads_a_partial_exact_match_on_a_composite_index() {
             cursor_seek: None,
         };
         let mut index = fetcher
-            .open_raw_index_stream("Blob", &version.version_id, &params, false, false, Some(3))
+            .open_raw_index_stream("Row", &version.version_id, &params, false, false, Some(3))
             .await
             .unwrap()
             .unwrap();

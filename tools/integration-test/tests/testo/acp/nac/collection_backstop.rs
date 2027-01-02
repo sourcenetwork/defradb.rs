@@ -18,8 +18,8 @@
 //! they tell the walk's refusal from the backstop's.
 
 use integration_test::actions::{
-    Actions, AddCollection, AddDoc, AddNACActorRelationship, AddNACCollectionRelationship, Close,
-    DeleteCollection, EmbeddingModel, GetCollections, PatchCollection, Request,
+    Actions, AddCollection, AddDoc, AddNACActorRelationship, AddNACCollectionRelationship, AddView,
+    Close, DeleteCollection, EmbeddingModel, GetCollections, PatchCollection, Request,
     SetActiveCollectionVersion, Start, TxnBegin, TxnDiscard,
 };
 use integration_test::m;
@@ -247,6 +247,171 @@ fn a_relation_selection_into_another_owners_collection_is_refused() {
                 "not authorized to perform operation. Permission: get-collection".into(),
             ),
             common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A reader of `Alpha` and its view, with no relation on `Beta`: the
+/// collections both tests query, ready for the grants each one adds.
+fn a_reader_of_alpha_and_its_view() -> Vec<ActionInstance<Actions>> {
+    let mut actions = nac_on_with_two_owners();
+    actions.extend(vec![
+        AddCollection {
+            sdl: "type Alpha { name: String beta: Beta @primary } type Beta { size: Int alphas: [Alpha] }"
+                .into(),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Beta".into(),
+            doc_map: Some(json!({ "size": 7 })),
+            common: Common {
+                capture: captures([("beta_doc", "/docID")]),
+                ..seed(2)
+            },
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Alpha".into(),
+            doc_map: Some(json!({ "name": "Anna", "_betaID": m::r("beta_doc") })),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: r#"
+                Alpha {
+                    name
+                }
+            "#
+            .into(),
+            sdl: r#"
+                type AlphaView @storage(mode: OnDemand) {
+                    name: String
+                }
+            "#
+            .into(),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+        AddNACCollectionRelationship {
+            collection: "Alpha".into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(3),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        AddNACCollectionRelationship {
+            collection: "AlphaView".into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(3),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(1),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    actions
+}
+
+/// A relation selected only by the names of a Blob's members is decided as the
+/// relation it is, so the view beside it cannot leak the other collection.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.isolation")]
+fn a_relation_read_by_the_names_of_a_blobs_members_is_refused() {
+    let mut actions = a_reader_of_alpha_and_its_view();
+    actions.extend(vec![
+        Request {
+            request: "query { Alpha { beta { size } } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Alpha { beta { size } } AlphaView { name } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        // A simple explain reads no documents, so only the walk can refuse it.
+        Request {
+            request: "query @explain { Alpha { beta { size } } }".into(),
+            expected_error: Some(
+                "not authorized to perform operation. Permission: get-collection".into(),
+            ),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        // The view itself is open to the caller, so the refusals above are the
+        // relation's.
+        Request {
+            request: "query { AlphaView { name } }".into(),
+            expected_data: json!({ "AlphaView": [{ "name": "Anna" }] }),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+    ]);
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions,
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A caller granted `reader` on both collections reads the relation by the
+/// names of a Blob's members, with the view beside it answering too.
+#[test]
+#[mantra_macros::req_test("defra.acp.nac_collection_scope.reader_permissions")]
+fn a_reader_of_both_reads_a_relation_by_the_names_of_a_blobs_members() {
+    let mut actions = a_reader_of_alpha_and_its_view();
+    actions.extend(vec![
+        AddNACCollectionRelationship {
+            collection: "Beta".into(),
+            relation: "reader".into(),
+            target_identity_seed: Some(3),
+            expected_data: json!({ "existedAlready": false }),
+            common: seed(2),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Alpha { beta { size } } }".into(),
+            expected_data: json!({ "Alpha": [{ "beta": { "size": 7 } }] }),
+            common: seed(3),
+            ..Default::default()
+        }
+        .into(),
+        Request {
+            request: "query { Alpha { beta { size } } AlphaView { name } }".into(),
+            expected_data: json!({
+                "Alpha": [{ "beta": { "size": 7 } }],
+                "AlphaView": [{ "name": "Anna" }]
+            }),
+            common: seed(3),
             ..Default::default()
         }
         .into(),

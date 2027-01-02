@@ -105,6 +105,11 @@ impl crate::database::DB {
             Some(filter) => self.truncate_matching(context, collection, filter).await,
             None => self.truncate_all(context, collection).await,
         };
+        // Before the action's record, whose failure ends the call: the
+        // truncate may have ended a switch all the same.
+        if collection.schema().query.is_some() {
+            self.settle_view_switches().await;
+        }
         let doc_count = match truncated {
             Ok(doc_count) => doc_count,
             Err(error) => {
