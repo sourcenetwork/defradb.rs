@@ -125,6 +125,11 @@ enum Phase {
 #[derive(Serialize, Deserialize)]
 struct Batch {
     ids: Vec<String>,
+    /// The subject of each of `ids`' build records, in the same order: the
+    /// view CID its build was of. A batch written before subjects were
+    /// recorded has none, and its records have the empty subject.
+    #[serde(default)]
+    subjects: Vec<String>,
     phase: Phase,
     cleanup: ViewCleanupCheckpoint,
 }
@@ -171,6 +176,18 @@ pub(super) async fn check_view_action_available(
         });
     }
     Ok(())
+}
+
+/// Whether the errored refresh record of `collection` for `subject` is one of a
+/// build that a stop ended, as recovery records it.
+pub(super) async fn was_interrupted(
+    system: &NamespaceView,
+    collection: &str,
+    subject: &str,
+) -> Result<bool> {
+    let [_, reason, _] =
+        super::action_record_keys(collection, crate::Action::REFRESH_DATASTORE, subject);
+    Ok(system.get(&reason).await?.as_deref() == Some(INTERRUPTED.as_bytes()))
 }
 
 impl DB {
@@ -287,8 +304,13 @@ impl DB {
             .iter()
             .map(|lease| lease.collection_id().to_owned())
             .collect();
+        let subjects = leases
+            .iter()
+            .map(|lease| lease.subject().to_owned())
+            .collect();
         let batch = Batch {
             ids,
+            subjects,
             phase: Phase::NoAttempt,
             cleanup: ViewCleanupCheckpoint::None,
         };
@@ -460,8 +482,9 @@ impl DB {
             }
         }
         let mut actions = Vec::new();
-        for collection in &batch.ids {
-            match self.resume_action(collection, crate::Action::REFRESH_DATASTORE, "") {
+        for (index, collection) in batch.ids.iter().enumerate() {
+            let subject = batch.subjects.get(index).map_or("", String::as_str);
+            match self.resume_action(collection, crate::Action::REFRESH_DATASTORE, subject) {
                 Ok(mut action) => {
                     action.view_batch = Some(id);
                     actions.push(action);
@@ -1049,6 +1072,7 @@ mod tests {
             let id = 7u64;
             let batch = Batch {
                 ids: vec!["view-1".into()],
+                subjects: Vec::new(),
                 phase: Phase::Attempted,
                 cleanup: ViewCleanupCheckpoint::None,
             };

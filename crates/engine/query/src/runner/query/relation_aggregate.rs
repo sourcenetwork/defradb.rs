@@ -48,11 +48,11 @@ impl QueryRunner {
     /// 2. Computes the aggregate (count, sum, avg, etc.)
     /// 3. Stores the result under the aggregate's output name
     pub(crate) fn compute_relation_aggregates(
-        &self,
         mut results: Vec<JsonValue>,
         select: &Select,
         aggregate_internal_keys: &RapidHashMap<String, (String, String)>,
         float32_targets: &RapidHashMap<String, Float32Sum>,
+        blob_targets: &RapidHashMap<String, RapidHashSet<String>>,
     ) -> Result<Vec<JsonValue>> {
         let mut aggregates_info = Vec::new();
         for requestable in &select.fields {
@@ -67,7 +67,7 @@ impl QueryRunner {
                     continue;
                 }
                 let precision = if agg.aggregate_type == AggregateType::Sum {
-                    float32_targets.get(&float32_target_key(target)).copied()
+                    float32_targets.get(&target_key(target)).copied()
                 } else {
                     None
                 };
@@ -127,6 +127,9 @@ impl QueryRunner {
                             }
                             Requestable::FullTextSearch(fts) => {
                                 fields.insert(fts.output_name().to_string());
+                            }
+                            Requestable::Blob(blob) => {
+                                fields.insert(blob.field.output_name().to_string());
                             }
                         }
                     }
@@ -205,7 +208,8 @@ impl QueryRunner {
                             });
                         if let Some(relation_data) = relation_data {
                             if let JsonValue::Array(items) = relation_data {
-                                use crate::plan::aggregate::select_target_items;
+                                use crate::plan::aggregate::select_target_items_with_blobs;
+                                let blobs = blob_targets.get(&target_key(target));
                                 // A deferred filter or a reused join can supply nulls
                                 // even though AVG normally excludes them on the scan.
                                 // They must not consume a slot in the target's page.
@@ -216,9 +220,9 @@ impl QueryRunner {
                                         let present = items.iter().filter(|row| {
                                             row.get(field).is_some_and(|v| !v.is_null())
                                         });
-                                        select_target_items(present, target)?
+                                        select_target_items_with_blobs(present, target, blobs)?
                                     }
-                                    _ => select_target_items(items, target)?,
+                                    _ => select_target_items_with_blobs(items, target, blobs)?,
                                 };
                                 match agg_type {
                                     AggregateType::Count => {
@@ -496,8 +500,9 @@ fn extract_value<'item>(
     }
 }
 
-/// The key [`float32_relation_targets`] records a target under.
-fn float32_target_key(target: &AggregateTarget) -> String {
+/// The key a per-target lookup ([`float32_relation_targets`],
+/// [`blob_relation_targets`]) records a target under.
+fn target_key(target: &AggregateTarget) -> String {
     format!(
         "{}.{}",
         target.host_name,
@@ -591,7 +596,62 @@ pub(crate) fn float32_relation_targets(
                 _ => None,
             };
             if let Some(sum) = sum {
-                targets.insert(float32_target_key(target), sum);
+                targets.insert(target_key(target), sum);
+            }
+        }
+    }
+    targets
+}
+
+/// The aggregate targets of `select` that filter a related collection holding
+/// Blobs, keyed like [`float32_relation_targets`], each mapped to the Blob field
+/// names of that collection.
+///
+/// A relation aggregate filters rendered JSON rather than the mapping, so it
+/// needs to know which of the target collection's fields are Blobs to compare
+/// them by identity, as every mapping-driven filter path already does.
+pub(crate) fn blob_relation_targets(
+    select: &Select,
+    collection: &CollectionVersion,
+    collections: &RapidHashMap<String, Arc<CollectionVersion>>,
+) -> RapidHashMap<String, RapidHashSet<String>> {
+    let by_id = |id: &str| {
+        collections
+            .values()
+            .find(|c| c.collection_id == id || c.version_id == id)
+    };
+    let mut targets = RapidHashMap::new();
+    for field in &select.fields {
+        let Requestable::Aggregate(agg) = field else {
+            continue;
+        };
+        for target in &agg.targets {
+            if target.filter.is_none() {
+                continue;
+            }
+            let Some(host) = collection.field_by_name(&target.host_name) else {
+                continue;
+            };
+            if !host.kind.is_relation() {
+                continue;
+            }
+            // An empty target id is a self-reference, as in the join planner.
+            let related = match host.kind.relation_collection_id() {
+                Some("") => Some(collection),
+                Some(id) => by_id(id).or_else(|| collections.get(id)).map(Arc::as_ref),
+                None => None,
+            };
+            let Some(related) = related else {
+                continue;
+            };
+            let blobs: RapidHashSet<String> = related
+                .fields
+                .iter()
+                .filter(|f| f.kind.is_blob())
+                .map(|f| f.name.clone())
+                .collect();
+            if !blobs.is_empty() {
+                targets.insert(target_key(target), blobs);
             }
         }
     }
@@ -701,8 +761,9 @@ mod float32_tests {
                         }
                     }"#,
                 )
-                .await
-                .unwrap();
+                .await;
+            assert!(!result.has_errors(), "{:?}", result.errors);
+            let result = result.data.unwrap();
 
             assert_eq!(
                 result,

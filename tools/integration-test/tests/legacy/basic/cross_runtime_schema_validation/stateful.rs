@@ -1,3 +1,4 @@
+use integration_test::actions::shared::{patch_for_go, sdl_for_go};
 use integration_test::{generate_identity, TestCluster};
 use serde_json::Value;
 
@@ -172,15 +173,17 @@ async fn go_schema_stateful_validation_parity() {
             .and_then(Value::as_str),
         Some("value")
     );
+    // Go refuses to dematerialize a view that holds data; defradb.rs changes
+    // it to OnDemand (`defra.view.settings.storage.change`).
     let dematerialize =
-        r#"[{"op":"replace","path":"/MaterializedView/IsMaterialized","value":false}]"#;
-    let rust_result = rust.collection_patch(dematerialize);
-    let go_result = go.collection_patch(dematerialize);
-    assert_outcome(
-        "validateDematerializedViewHasNoData",
-        false,
-        &rust_result,
-        &go_result,
+        r#"[{"op":"replace","path":"/MaterializedView/ViewStorage","value":"OnDemand"}]"#;
+    rust.collection_patch(dematerialize)
+        .expect("Rust changes a view holding data to OnDemand");
+    let go_dematerialize = patch_for_go(dematerialize).expect("OnDemand has a Go spelling");
+    let go_result = go.collection_patch(&go_dematerialize);
+    assert!(
+        go_result.is_err(),
+        "validateDematerializedViewHasNoData: Go accepted dematerializing a view with data"
     );
     purge_both(&cluster).await;
 
@@ -213,19 +216,22 @@ async fn go_schema_stateful_validation_parity() {
     go.schema_add(source_sdl)
         .expect("add Go policy view source");
     let protected_view = format!(
-        r#"type ProtectedView @policy(id: "{rust_policy_id}", resource: "records") @materialized(if: false) {{ name: String }}"#
+        r#"type ProtectedView @policy(id: "{rust_policy_id}", resource: "records") @storage(mode: OnDemand) {{ name: String }}"#
     );
     let rust_result = rust.view_add("PolicyViewSource { name }", &protected_view);
-    let go_result = go.view_add("PolicyViewSource { name }", &protected_view);
+    let go_view = sdl_for_go(&protected_view).expect("OnDemand has a Go spelling");
+    let go_result = go.view_add("PolicyViewSource { name }", &go_view);
     assert_outcome(
         "valid non-materialized view with policy",
         true,
         &rust_result,
         &go_result,
     );
-    let materialize = r#"[{"op":"replace","path":"/ProtectedView/IsMaterialized","value":true}]"#;
+    let materialize =
+        r#"[{"op":"replace","path":"/ProtectedView/ViewStorage","value":"Materialized"}]"#;
     let rust_result = rust.collection_patch(materialize);
-    let go_result = go.collection_patch(materialize);
+    let go_materialize = patch_for_go(materialize).expect("Materialized has a Go spelling");
+    let go_result = go.collection_patch(&go_materialize);
     assert_outcome(
         "validateMaterializedHasNoPolicy",
         false,

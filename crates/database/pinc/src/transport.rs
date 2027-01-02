@@ -34,6 +34,7 @@ use super::endpoint::MAX_TOPIC_MESSAGE;
 use super::fetch_stats::FetchStats;
 use super::identity::PincIdentity;
 use super::protocol_stream::{ProtocolRecvStream, ProtocolSendStream};
+use super::seed::PeerSeeds;
 use super::services;
 use super::stream_protocols::StreamProtocol;
 use super::token::PincResponseToken;
@@ -83,13 +84,13 @@ pub struct PincTransport {
 impl PincTransport {
     pub(super) fn new(
         commands: CommandSender,
-        seed: &[u8; 32],
+        seeds: &PeerSeeds,
         replicators: Arc<ReplicatorRegistry>,
         publishes: Arc<PublishCounters>,
         fetch_stats: Arc<FetchStats>,
     ) -> PincResult<Self> {
         let (commands, stopped) = commands;
-        let identity = PincIdentity::from_ed_seed(seed)?;
+        let identity = PincIdentity::from_seeds(seeds)?;
         Ok(Self {
             stopped,
             commands,
@@ -116,6 +117,20 @@ impl PincTransport {
     /// (hub or direct), were refused, or were retried.
     pub fn publish_stats(&self) -> PublishStats {
         self.publishes.snapshot()
+    }
+
+    /// Whether a topic message published now is sent to anyone: a node with
+    /// no hub and no connected peer publishes to nobody.
+    pub async fn publish_reaches(&self) -> PincResult<bool> {
+        self.send_command(|reply| Command::PublishReaches { reply })
+            .await
+            .map_err(PincError::P2p)
+    }
+
+    /// Signs messages as this node, with the identity its connections
+    /// authenticate.
+    pub fn message_signer(&self) -> crate::MessageSigner {
+        crate::MessageSigner::new(self.identity.clone())
     }
 
     /// Open a stream for `protocol` to `peer_id`, dialing `addrs` if the two

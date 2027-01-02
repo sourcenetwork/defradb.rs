@@ -21,6 +21,7 @@ impl QueryRunner {
         use crate::query_parse::parse_mutations_with_limits;
 
         let mutations = parse_mutations_with_limits(mutation_str, None, self.query_limits)?;
+        let mutations = self.settled_mutations(mutations).await?;
         let mut operation_children: Vec<JsonValue> = Vec::new();
         let mut execution_errors: Vec<String> = Vec::new();
         let mut created_ids = RapidHashMap::default();
@@ -110,6 +111,7 @@ impl QueryRunner {
                 "mutations require a mutator; call with_mutator() first",
             ));
         };
+        let mutations = &self.settled_mutations(mutations.to_vec()).await?[..];
         if self.context().txn().is_some()
             || !prepared.is_some_and(|prepared| prepared.engine_managed_retry)
         {
@@ -398,6 +400,7 @@ impl QueryRunner {
                     let mut node = crate::plan::UpsertNode::new(
                         &mutation.collection_name,
                         mutator.clone(),
+                        fetcher.clone(),
                         mapping.clone(),
                     )
                     .with_context(self.context().into_owned())

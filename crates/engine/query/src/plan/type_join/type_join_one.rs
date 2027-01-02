@@ -935,7 +935,8 @@ impl TypeJoinOne {
                     .document_mapping
                     .child_at(self.parent_side.relation_field_index())
                     .unwrap_or(self.child_plan.document_map());
-                let rendered = child_mapping.render_doc_to_json(doc);
+                let (rendered, refusals) = child_mapping.render_child_to_json(doc);
+                parent_doc.refuse(self.parent_side.relation_field_index(), refusals);
                 let doc_id = doc.doc_id().map(String::from);
                 (rendered, doc_id)
             }
@@ -966,25 +967,27 @@ impl TypeJoinOne {
                 "TypeJoinOne: merge_child for inverted join"
             );
             if let Some(doc_id) = child_doc_id {
-                // Find the _relID field index in the parent's scan mapping
-                if let Some(idx) = self
+                // Each alias of the relation ID field has an index of its own.
+                let indexes = self
                     .parent_plan
                     .document_map()
-                    .first_index_of_name(&rel_id_field_name)
-                {
+                    .indexes_of_name(&rel_id_field_name)
+                    .unwrap_or_default();
+                if indexes.is_empty() {
+                    tracing::warn!(
+                        rel_id_field_name = %rel_id_field_name,
+                        parent_doc_map_fields = ?self.parent_plan.document_map(),
+                        "TypeJoinOne: _relID field index not found in parent's document_map"
+                    );
+                }
+                for &idx in indexes {
                     tracing::debug!(
                         rel_id_field_name = %rel_id_field_name,
                         idx = idx,
                         doc_id = %doc_id,
                         "TypeJoinOne: Setting _relID field"
                     );
-                    parent_doc.set(idx, JsonValue::String(doc_id));
-                } else {
-                    tracing::warn!(
-                        rel_id_field_name = %rel_id_field_name,
-                        parent_doc_map_fields = ?self.parent_plan.document_map(),
-                        "TypeJoinOne: _relID field index not found in parent's document_map"
-                    );
+                    parent_doc.set(idx, JsonValue::String(doc_id.to_string()));
                 }
             }
         }

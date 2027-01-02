@@ -29,7 +29,7 @@ fn view_simple_with_alias() {
                 "#
                 .into(),
                 sdl: r#"
-                    type UserView @materialized(if: false) {
+                    type UserView @storage(mode: OnDemand) {
                         fullname: String
                     }
                 "#

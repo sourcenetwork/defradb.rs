@@ -22,6 +22,7 @@
 
 mod arrivals;
 pub(crate) mod atomic;
+mod blob_selections;
 mod chunk_access;
 mod commits;
 mod commits_height;
@@ -42,11 +43,13 @@ pub(crate) mod introspection;
 mod json_conflicts;
 #[cfg(test)]
 mod json_conflicts_tests;
+mod live_views;
 mod mutation;
 mod mutation_inputs;
 mod nac_scope;
 mod owner_confirmation;
 mod owners;
+mod parsed_texts;
 mod pinned;
 mod plan;
 mod plan_aggregates;
@@ -58,6 +61,8 @@ mod prepare_fetcher;
 #[cfg(test)]
 mod prepare_parse_tests;
 mod query;
+pub(crate) use plan::doc_to_json_with_refusals;
+pub(crate) use query::RelationRowFinish;
 mod remembered;
 mod remote_authority;
 mod scoped_fetcher;
@@ -74,6 +79,7 @@ mod txn_schema_reuse_tests;
 #[cfg(test)]
 mod variable_check_provider_tests;
 mod version;
+mod view_order;
 
 pub use executor::within_deadline;
 pub use se_transport::SeQueryTransport;
@@ -87,17 +93,15 @@ use schema::CollectionVersion;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 
-use crate::document::DocumentMapping;
 use crate::error::{QueryError, Result};
 use crate::fetcher::{CollectionProvider, StaticCollectionProvider};
 use crate::limits::QueryLimits;
 use crate::mutator::CollectionTruncator;
 use crate::mutator::DocMutator;
-use crate::planner::Doc;
 use crate::txn::{AcpRegistrationProjection, NoOpTransactionRegistry, TransactionRegistry};
 
 // Re-export for backwards compatibility
-pub use crate::fetcher::{DocFetcher, FetchByIdsResult, IndexScanResult};
+pub use crate::fetcher::{BlobSource, DocFetcher, FetchByIdsResult, IndexScanResult};
 
 struct NoOpDocumentAcp;
 
@@ -193,6 +197,12 @@ pub struct QueryRunner {
     pub(crate) acp_registration_projection: Option<Arc<AcpRegistrationProjection>>,
     /// Optional lens transform store for view queries with transforms
     pub(crate) lens_store: Option<Arc<dyn lens::TransformStore>>,
+    /// Whether a view's outputs carry the source document each came from as
+    /// their `_docID` ([`QueryRunner::with_view_sources`]).
+    pub(crate) view_sources: bool,
+    /// Whether the queried view keeps its query's order whatever its scope
+    /// ([`QueryRunner::with_ordered_view`]).
+    pub(crate) ordered_view: bool,
     /// Query execution timeout in seconds (0 = no timeout). Default: 30.
     pub(crate) query_timeout: u64,
     /// Pool that owns this runner's off-worker deadline timers.
@@ -213,6 +223,8 @@ pub struct QueryRunner {
     /// Cache of built introspection schemas, shared by the runners bound to
     /// requests from this one.
     pub(crate) introspection_cache: Arc<introspection::cache::IntrospectionSchemaCache>,
+    /// The request texts with variables this node parsed, shared the same way.
+    pub(crate) parsed_texts: Arc<parsed_texts::ParsedTexts>,
     /// Parent cuts keyed by text digest and splitter settings.
     pub(crate) chunk_cuts: Arc<crate::plan::ChunkCutCache>,
     /// The `@chunk` cutters this node cuts with.
@@ -272,6 +284,8 @@ impl QueryRunner {
             acp: Arc::new(NoOpDocumentAcp),
             acp_registration_projection: None,
             lens_store: None,
+            view_sources: false,
+            ordered_view: false,
             query_timeout: 30,
             deadline_pool: None,
             query_limits: QueryLimits::default(),
@@ -282,6 +296,7 @@ impl QueryRunner {
             plan_ready: None,
             se_transport: None,
             introspection_cache: Default::default(),
+            parsed_texts: Default::default(),
             chunk_cuts: Default::default(),
             cutters: Default::default(),
             backstop: None,
@@ -614,6 +629,24 @@ impl QueryRunner {
         self
     }
 
+    /// Makes each output of a view's query carry, as its `_docID`, the source
+    /// document it came from, a lens's output included: the document the lens
+    /// was last fed when it wrote that output. A view build uses it to group
+    /// a Single view's outputs by source document; every other query leaves
+    /// it off, so a view's `_docID` reads as it always has.
+    pub fn with_view_sources(mut self) -> Self {
+        self.view_sources = true;
+        self
+    }
+
+    /// Reads the queried view's documents in its query's order, docID last,
+    /// whatever its scope: for a build that stores the rows in the order they
+    /// come, and so serves them in it.
+    pub fn with_ordered_view(mut self) -> Self {
+        self.ordered_view = true;
+        self
+    }
+
     /// Set the limit on preparing a request, and on each attempt at running
     /// it, in seconds (0 = no limit).
     pub fn with_query_timeout(mut self, timeout_secs: u64) -> Self {
@@ -787,11 +820,6 @@ impl QueryRunner {
         Ok(map)
     }
 
-    /// Convert a plan Doc to JSON for output.
-    pub(crate) fn doc_to_json(&self, doc: Doc, mapping: &DocumentMapping) -> Result<JsonValue> {
-        plan::doc_to_json(doc, mapping)
-    }
-
     /// Execute an introspection query (__schema, __type).
     ///
     /// Introspection queries are executed against a dynamically generated GraphQL
@@ -867,29 +895,16 @@ impl QueryRunner {
         if request.parsed.is_some() || !request.query.contains('$') {
             return request.operation(variables, self.query_limits);
         }
-        let document = crate::query_parse::parse_document(&request.query)?;
-        use graphql_parser::query::{Definition, OperationDefinition};
-        if document
-            .definitions
-            .iter()
-            .any(|definition| match definition {
-                Definition::Operation(OperationDefinition::Query(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Mutation(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                Definition::Operation(OperationDefinition::Subscription(operation)) => {
-                    !operation.variable_definitions.is_empty()
-                }
-                _ => false,
-            })
-        {
+        let text = self.parsed_texts.parse(&request.query)?;
+        if text.declares_variables {
             let schema = self.request_schema().await?;
-            crate::query_parse::variable_positions::check(&document, &schema)?;
+            if !text.checked_against(&schema) {
+                crate::query_parse::variable_positions::check(&text.document, &schema)?;
+                text.passed(&schema);
+            }
         }
         crate::query_parse::parse_request_document(
-            document,
+            &text.document,
             &request.query,
             variables,
             request.operation_name.as_deref(),

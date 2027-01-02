@@ -43,6 +43,7 @@ thiserror = { workspace = true }
 rapidhash = { workspace = true }
 
 [dev-dependencies]
+mantra-macros = "0.9"
 multihash = { workspace = true }
 sha2 = { workspace = true }
 

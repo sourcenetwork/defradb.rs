@@ -10,20 +10,16 @@ use serde_json::Value;
 
 const SELECTION: &str = "{ _docID }";
 
-/// A GraphQL `Name`: `/[_A-Za-z][_0-9A-Za-z]*/` (GraphQL spec 2.1.9).
+/// `name`, if it is a GraphQL `Name`.
 fn name(name: &str) -> Result<&str> {
-    let mut chars = name.chars();
-    let valid = chars
-        .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric());
-    match valid {
+    match schema::is_name(name) {
         true => Ok(name),
         false => Err(Error::Request(format!("'{name}' is not a valid name"))),
     }
 }
 
-fn string(text: &str) -> String {
+/// `text` as a GraphQL string literal.
+pub fn string(text: &str) -> String {
     serde_json::to_string(text).expect("a string always serializes")
 }
 

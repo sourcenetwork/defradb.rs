@@ -137,14 +137,4 @@ impl DocumentCall {
             }
         }
     }
-
-    /// Runs the GraphQL document `query` and returns its `data`; a GraphQL
-    /// error fails the call with its message.
-    pub(crate) async fn run(&self, query: String) -> Result<serde_json::Value, String> {
-        let response = self.respond(query).await;
-        if let Some(error) = response.errors.first() {
-            return Err(error.message.clone());
-        }
-        Ok(response.data.unwrap_or_default())
-    }
 }

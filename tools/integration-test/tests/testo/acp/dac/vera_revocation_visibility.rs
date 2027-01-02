@@ -2,7 +2,6 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use acp::{DocumentACP as _, DocumentPermission, Identity};
-use defra_node::Node;
 use identity::Did;
 use integration_test::scenario::identity::{did, node_private_key};
 use integration_test::shared_vera::SharedVera;
@@ -27,7 +26,7 @@ fn revocation_is_visible_on_a_subscription_opened_after_finalization() {
     let writer_dir = tempfile::tempdir().unwrap();
     let observer_dir = tempfile::tempdir().unwrap();
     let connect = |seed, directory: &std::path::Path| {
-        Node::builder()
+        integration_test::node_builder()
             .with_edge(edge.clone())
             .with_vera(hosted.config(&node_private_key(seed), directory).unwrap())
             .build()
