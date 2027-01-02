@@ -54,6 +54,23 @@
 //! the totals, the CPU time of the merge's threads (Linux), and a digest of
 //! the graph, which neither `CACHE` nor `WORKERS` may change.
 //!
+//! `PHASE=interfere` times searches while that backlog merges, on the worker
+//! pool a node starts by default, with the store placed on it as a node's is:
+//!
+//! ```text
+//! PHASE=interfere DIR=/path/copy [CLIENTS=<n>|workers] [MERGE=<threads>] \
+//!   [PLACE=index-merge|periodic] [SECONDS=30] cargo test --release ...
+//! ```
+//!
+//! `CLIENTS` threads (default one per worker), placed as edge threads, each
+//! submit one search at a time to the least loaded worker. `MERGE=0`
+//! (default) merges nothing and measures for `SECONDS`; else the backlog is
+//! merged once on that many threads, as the sweep runs it: one thread on a
+//! worker, more on a thread of their own placed as `PLACE` says, and the
+//! searches submitted and done while it ran are measured. It prints their
+//! p50, p95, p99 and rate, the merge's wall time, and the graph's digest.
+//! `CLIENTS=0` only times the merge.
+//!
 //! `PHASE=digest DIR=/path/store [DB=<subdirectory>]` opens a store read-only,
 //! a node's or one built here, unencrypted, and prints for each vector index
 //! epoch and tag the number of entries and a digest of every key and value:
@@ -1160,6 +1177,204 @@ async fn catchup(dir: &Path) {
     store.close().await.ok();
 }
 
+/// One search as a request runs it: a read transaction on a worker, and the
+/// node's shared cache.
+async fn search_once(store: &RegolithStore, codes: &Arc<CodeCache>, query: &[f32]) {
+    let mut txn = store.new_txn(true).await.unwrap();
+    {
+        let kv = KvNodeStore::new(&mut txn, COLLECTION, RESIDENT, 0);
+        let engine = DiskAnn::try_new(kv, Metric::Cosine, params(true), 7)
+            .unwrap()
+            .with_codes(codes.clone());
+        engine.search(query, K, None).await.unwrap();
+    }
+    txn.discard();
+}
+
+/// Merges the whole backlog as the sweep does, on the worker it is called on:
+/// one thread merges there, and more on a thread of their own, placed by
+/// `class`. How many vectors it took in.
+async fn merge_backlog(
+    store: Arc<RegolithStore>,
+    codes: Arc<CodeCache>,
+    threads: usize,
+    class: workers::ThreadClass,
+    pool: workers::Pool,
+) -> usize {
+    let mut vectors = 0;
+    loop {
+        let mut snapshot = store.new_txn(true).await.unwrap();
+        let plan = {
+            let kv = KvNodeStore::new(&mut snapshot, COLLECTION, RESIDENT, 0);
+            let planner = DiskAnn::try_new(kv, Metric::Cosine, params(true), 7)
+                .unwrap()
+                .with_codes(codes.clone());
+            let plan = planner.merge_plan().await.unwrap();
+            if !plan.is_empty() {
+                planner.load_codes(&plan).await.unwrap();
+            }
+            plan
+        };
+        snapshot.discard();
+        if plan.is_empty() {
+            return vectors;
+        }
+        let merge = {
+            let (store, codes) = (store.clone(), codes.clone());
+            async move {
+                let mut txn = if threads > 1 {
+                    store.new_blocking_txn().await.unwrap()
+                } else {
+                    store.new_txn(false).await.unwrap()
+                };
+                let outcome = {
+                    let kv = KvNodeStore::new(&mut txn, COLLECTION, RESIDENT, 0);
+                    DiskAnn::try_new(kv, Metric::Cosine, params(true), 7)
+                        .unwrap()
+                        .with_codes(codes)
+                        .with_merge_crew(MergeCrew::new(threads))
+                        .merge(plan)
+                        .await
+                        .unwrap()
+                };
+                txn.commit().await.unwrap();
+                outcome.consumed
+            }
+        };
+        vectors += if threads > 1 {
+            let (report, merged) = futures::channel::oneshot::channel();
+            let pool = pool.clone();
+            let thread = std::thread::spawn(move || {
+                pool.place_current_thread(class);
+                let _ = report.send(workers::block_on(merge).unwrap());
+            });
+            let merged = merged.await.unwrap();
+            thread.join().unwrap();
+            merged
+        } else {
+            merge.await
+        };
+    }
+}
+
+fn load_average() -> String {
+    std::fs::read_to_string("/proc/loadavg").map_or_else(
+        |_| "n/a".to_string(),
+        |load| load.split(' ').take(3).collect::<Vec<_>>().join(" "),
+    )
+}
+
+async fn interfere(dir: &Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let pool = storage::start_pool(workers::Config::default(), None).unwrap();
+    let store = Arc::new(
+        RegolithStore::open_with_options(
+            dir.join(env("DB", "db-resident")),
+            RegolithStoreOptions::new().placed_on(&pool),
+        )
+        .unwrap(),
+    );
+    let dims: usize = std::fs::read_to_string(dir.join("dims"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let queries = Arc::new(read_f32(&dir.join("queries.f32"), dims));
+    let codes = Arc::new(CodeCache::default());
+    let clients = match env("CLIENTS", "workers").as_str() {
+        "workers" => pool.workers(),
+        count => count.parse().unwrap(),
+    };
+    let threads: usize = env("MERGE", "0").parse().unwrap();
+    let class = match env("PLACE", "index-merge").as_str() {
+        "index-merge" => workers::ThreadClass::IndexMerge,
+        "periodic" => workers::ThreadClass::Periodic,
+        other => panic!("unknown placement {other}"),
+    };
+    eprintln!("POOL {}", pool.report());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let running: Vec<_> = (0..clients)
+        .map(|client| {
+            let (pool, store, codes) = (pool.clone(), store.clone(), codes.clone());
+            let (queries, stop) = (queries.clone(), stop.clone());
+            std::thread::spawn(move || {
+                pool.place_current_thread(workers::ThreadClass::Edge);
+                let mut samples = Vec::new();
+                for query in (client * 7..).map(|i| i % queries.len()) {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let (store, codes, queries) = (store.clone(), codes.clone(), queries.clone());
+                    let submitted = Instant::now();
+                    let done = pool
+                        .submit_and_wait(workers::Target::LeastLoaded, move || async move {
+                            search_once(&store, &codes, &queries[query]).await;
+                            Instant::now()
+                        })
+                        .unwrap();
+                    samples.push((submitted, done));
+                }
+                samples
+            })
+        })
+        .collect();
+    if clients > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+
+    let load_before = load_average();
+    let start = Instant::now();
+    let mut merged = None;
+    if threads > 0 {
+        let (store, codes, inner) = (store.clone(), codes.clone(), pool.clone());
+        let vectors = pool
+            .submit(workers::Target::LeastLoaded, move || {
+                merge_backlog(store, codes, threads, class, inner)
+            })
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        merged = Some((vectors, start.elapsed()));
+    } else {
+        let seconds = env("SECONDS", "30").parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+    }
+    let end = Instant::now();
+    let load_after = load_average();
+    stop.store(true, Ordering::Relaxed);
+    let mut latencies: Vec<u128> = running
+        .into_iter()
+        .flat_map(|client| client.join().unwrap())
+        .filter(|(submitted, done)| *submitted >= start && *done <= end)
+        .map(|(submitted, done)| done.duration_since(submitted).as_nanos())
+        .collect();
+    latencies.sort_unstable();
+    let percentile = |percent: usize| match latencies.get(latencies.len() * percent / 100) {
+        Some(nanos) => format!("{:.2}", *nanos as f64 / 1e6),
+        None => "n/a".to_string(),
+    };
+    let (digest, entries) = graph_digest(&store).await;
+    eprintln!(
+        "INTERFERE merge={threads} place={class:?} clients={clients} searches={} rate={:.0}/s \
+         p50={} p95={} p99={} ms merge_wall={} vectors={} digest={digest:016x} entries={entries} \
+         load_before={load_before:?} load_after={load_after:?}",
+        latencies.len(),
+        latencies.len() as f64 / end.duration_since(start).as_secs_f64(),
+        percentile(50),
+        percentile(95),
+        percentile(99),
+        merged.map_or_else(
+            || "n/a".to_string(),
+            |(_, wall)| format!("{:.1}s", wall.as_secs_f64())
+        ),
+        merged.map_or(0, |(vectors, _)| vectors),
+    );
+    store.close().await.ok();
+    pool.stop().await.unwrap();
+}
+
 #[test]
 #[ignore]
 fn vector_disk_cost() {
@@ -1180,6 +1395,7 @@ async fn run_vector_disk_cost() {
             .await
         }
         "catchup" => catchup(&dir).await,
+        "interfere" => interfere(&dir).await,
         "digest" => digest(&dir.join(env("DB", ""))),
         _ => {
             query(
