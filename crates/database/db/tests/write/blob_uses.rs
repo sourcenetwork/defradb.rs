@@ -15,6 +15,7 @@ use super::blob_sweep::{
 };
 
 const MARKER: &[u8] = b"s/migration/piece-uses/v1";
+const RECORDS: [&[u8]; 2] = [b"s/blob/named/", b"s/blob/in/"];
 
 async fn open(store: &Arc<RegolithStore>) -> Arc<DB> {
     Arc::new(DB::open_from_arc(Arc::clone(store)).await.unwrap())
@@ -43,16 +44,26 @@ async fn keys_under(store: &RegolithStore, prefix: &[u8]) -> Vec<Vec<u8>> {
     keys
 }
 
+async fn records(store: &RegolithStore) -> [Vec<Vec<u8>>; 2] {
+    let [named, held] = RECORDS;
+    let found = [
+        keys_under(store, named).await,
+        keys_under(store, held).await,
+    ];
+    assert!(found.iter().all(|keys| !keys.is_empty()), "{found:?}");
+    found
+}
+
 /// Leaves the store as a build without the records would have.
 async fn forget_uses(store: &RegolithStore) {
-    let mut keys = Vec::new();
-    for prefix in [b"s/blob/named/".as_slice(), b"s/blob/in/", MARKER] {
-        let found = keys_under(store, prefix).await;
-        assert!(!found.is_empty(), "nothing under {prefix:?}");
-        keys.extend(found);
-    }
+    let mut keys = records(store).await.concat();
+    keys.push(MARKER.to_vec());
+    delete(store, &keys).await;
+}
+
+async fn delete(store: &RegolithStore, keys: &[Vec<u8>]) {
     let mut txn = store.new_txn(false).await.unwrap();
-    for key in &keys {
+    for key in keys {
         txn.delete(key).await.unwrap();
     }
     txn.commit().await.unwrap();
@@ -98,6 +109,49 @@ fn an_encrypted_value_stored_without_records_stays() {
 
         let db = open(&store).await;
         assert_eq!(sweep(&db).await.removed, 0);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.upgrade")]
+fn an_upgrade_that_stopped_part_way_is_done_again() {
+    workers::block_on(async {
+        let (store, db) = node().await;
+        create(&db, inline(&bytes(1))).await;
+        create(&db, inline(&bytes(2))).await;
+        drop(db);
+        let whole = records(&store).await;
+        let mut lost: Vec<Vec<u8>> = whole
+            .iter()
+            .filter_map(|keys| keys.last().cloned())
+            .collect();
+        lost.push(MARKER.to_vec());
+        delete(&store, &lost).await;
+        assert_ne!(records(&store).await, whole);
+
+        let db = open(&store).await;
+        assert_eq!(records(&store).await, whole);
+        assert_eq!(keys_under(&store, MARKER).await.len(), 1);
+        assert_eq!(sweep(&db).await.removed, 0);
+    })
+    .unwrap();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.piece.gc.upgrade")]
+fn a_finished_upgrade_is_not_done_again() {
+    workers::block_on(async {
+        let (store, db) = node().await;
+        create(&db, inline(&bytes(1))).await;
+        drop(db);
+        let recorded = records(&store).await.concat();
+        delete(&store, &recorded).await;
+
+        let _db = open(&store).await;
+        for prefix in RECORDS {
+            assert!(keys_under(&store, prefix).await.is_empty(), "{prefix:?}");
+        }
     })
     .unwrap();
 }
