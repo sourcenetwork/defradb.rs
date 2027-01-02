@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use crate::message::MAX_DOC_IDS;
+use crate::sync::coordinator::dag_context::DEFAULT_BLOCK_SYNC_TIMEOUT;
 
 /// Default maximum number of concurrent DAG fetch tasks.
 ///
@@ -176,6 +177,10 @@ pub struct SyncConfig {
     /// Timeout for one outbound PushLog send to a replicator peer.
     pub push_send_timeout: Duration,
 
+    /// How long a block sync (a CAR fetch) waits for a provider's blocks once
+    /// its request is written.
+    pub block_sync_timeout: Duration,
+
     /// Maximum number of pending-DAG registrations held while block sync
     /// completes missing links. Overflow is rejected with a backpressure nack.
     /// Each known source peer may occupy at most one quarter of this capacity.
@@ -254,6 +259,7 @@ impl Default for SyncConfig {
             rate_limit_rate: DEFAULT_RATE_LIMIT_RATE,
             rate_limit_backoff: default_rate_limit_backoff(),
             push_send_timeout: DEFAULT_PUSH_SEND_TIMEOUT,
+            block_sync_timeout: DEFAULT_BLOCK_SYNC_TIMEOUT,
             max_pending_dags: DEFAULT_MAX_PENDING_DAGS,
             max_pending_frontier_per_root: DEFAULT_MAX_PENDING_FRONTIER_PER_ROOT,
             pending_dag_ttl: super::pending::PENDING_DAG_TTL,

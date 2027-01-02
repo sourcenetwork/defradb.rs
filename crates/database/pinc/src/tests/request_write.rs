@@ -152,7 +152,7 @@ async fn bare_peer(
         let request = p2p::rt::time::timeout(IO_TIMEOUT, async {
             loop {
                 let (tag, send, recv) = connection.accept_bi_tagged().await.unwrap();
-                if tag == services::STREAM_BRANCHABLE {
+                if tag == services::STREAM_BRANCHABLE || tag == services::STREAM_CAR {
                     return recv;
                 }
                 held.push((send, recv));
@@ -316,5 +316,43 @@ fn an_ask_taken_and_unanswered_at_shutdown_reports_no_reply() {
             matches!(error, p2p::error::Error::NoReply { .. }),
             "a request the peer took reads as {error:?}"
         );
+    });
+}
+
+/// Progress keeps renewing the idle timeout but cannot extend the whole setup.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_trickling_car_request_still_has_a_total_setup_deadline() {
+    use multihash_codetable::{Code, MultihashDigest};
+    run(async {
+        let idle = Duration::from_secs(1);
+        let node = TestNode::with_config(node_with_write_timeout(idle)).await;
+        let (peer, _bare) = bare_peer(
+            &node.transport,
+            &node.id,
+            Reader::Slowly {
+                read: 512,
+                every: Duration::from_millis(150),
+                window: 16 * 1024,
+            },
+        )
+        .await;
+        let wanted: Vec<_> = (0..2048u32)
+            .map(|i| cid::Cid::new_v1(0x71, Code::Sha2_256.digest(&i.to_be_bytes())))
+            .collect();
+        let budget = crate::requests::OPEN_STREAM_TIMEOUT + idle;
+        let start = std::time::Instant::now();
+        p2p::rt::time::timeout(
+            budget + Duration::from_secs(3),
+            node.transport.sync_blocks(wanted[0], vec![peer], wanted),
+        )
+        .await
+        .expect("setup outlived its total deadline")
+        .unwrap();
+        assert!(
+            start.elapsed() >= budget,
+            "request ended before the setup deadline"
+        );
+        node.shutdown().await;
     });
 }

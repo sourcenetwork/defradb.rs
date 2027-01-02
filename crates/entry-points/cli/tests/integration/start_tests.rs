@@ -23,6 +23,7 @@ fn default_start_args() -> StartArgs {
         pinc_hub_ca: None,
         pinc_allowed_peers: None,
         pinc_max_connections: None,
+        p2p_block_sync_timeout: None,
         max_txn_retries: None,
         store: None,
         store_profile: None,
@@ -167,6 +168,39 @@ fn test_apply_to_config_valid_store_succeeds() {
 }
 
 #[test]
+fn zero_block_sync_timeout_uses_the_default() {
+    let mut config = Config::default();
+    let mut args = default_start_args();
+    args.p2p_block_sync_timeout = Some(0);
+
+    args.apply_to_config(&mut config).unwrap();
+
+    assert_eq!(
+        config.net.p2p_block_sync_timeout,
+        defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_secs()
+    );
+}
+
+#[test]
+fn zero_block_sync_timeout_flag_uses_the_default() {
+    let Command::Start(args) =
+        Cli::try_parse_from(["defra", "start", "--p2p-block-sync-timeout", "0"])
+            .unwrap()
+            .command
+    else {
+        panic!("expected start command");
+    };
+    let mut config = Config::default();
+
+    args.apply_to_config(&mut config).unwrap();
+
+    assert_eq!(
+        config.net.p2p_block_sync_timeout,
+        defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_secs()
+    );
+}
+
+#[test]
 fn test_apply_to_config_rejects_zero_transaction_cleanup_interval_when_enabled() {
     let mut config = Config::default();
     let mut args = default_start_args();
@@ -257,6 +291,7 @@ fn test_apply_to_config_all_flags() {
         pinc_hub_ca: Some(std::path::PathBuf::from("/path/to/hub-ca.pem")),
         pinc_allowed_peers: Some(vec!["peer1".to_string()]),
         pinc_max_connections: Some(8),
+        p2p_block_sync_timeout: Some(12),
         max_txn_retries: Some(10),
         store: Some("regolith".to_string()),
         store_profile: Some("embedded".to_string()),
@@ -341,6 +376,7 @@ fn test_apply_to_config_all_flags() {
 
     assert_eq!(config.net.p2p_rate_limit_burst, 32);
     assert_eq!(config.net.p2p_rate_limit_rate, 4.5);
+    assert_eq!(config.net.p2p_block_sync_timeout, 12);
     assert_eq!(config.net.p2p_max_doc_sync_request_doc_ids, 64);
     assert_eq!(config.net.p2p_max_pending_dags, 7);
     assert_eq!(config.net.p2p_max_concurrent_dag_fetches, 2);
@@ -575,6 +611,7 @@ const P2P_START_FLAGS: &[&str] = &[
     "pinc-hub-ca",
     "pinc-allowed-peers",
     "pinc-max-connections",
+    "p2p-block-sync-timeout",
     "no-p2p",
     "replicator-retry-intervals",
     "p2p-rate-limit-burst",
@@ -843,4 +880,31 @@ fn start_refuses_a_connection_limit_flag_pinc_cannot_run() {
         assert!(printed.contains(&refused), "{printed}");
         assert!(!root.exists(), "a refused start wrote its rootdir");
     }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn zero_block_sync_timeout_from_environment_uses_the_default() {
+    // Parse in a child so parallel tests never see this environment override.
+    if std::env::var_os("DEFRA_TEST_TIMEOUT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().expect("named test thread"))
+            .env("DEFRA_TEST_TIMEOUT_CHILD", "1")
+            .env("DEFRA_P2P_BLOCK_SYNC_TIMEOUT", "0")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let Command::Start(args) = Cli::try_parse_from(["defra", "start"]).unwrap().command else {
+        panic!("expected start command");
+    };
+    assert_eq!(args.p2p_block_sync_timeout, Some(0));
+    let mut config = Config::default();
+    args.apply_to_config(&mut config).unwrap();
+    assert_eq!(
+        config.net.p2p_block_sync_timeout,
+        defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_secs()
+    );
 }

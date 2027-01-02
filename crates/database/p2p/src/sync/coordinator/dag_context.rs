@@ -8,6 +8,12 @@ use crate::sync::manager::SyncEvent;
 use crate::transport::PeerId;
 use crate::ExplicitReplayAuthorization;
 
+pub(crate) const DEFAULT_BLOCK_SYNC_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(30);
+/// How long a transport's accepted blocks may take to land after its own
+/// timeout before the wait for them ends, on every path that waits for blocks.
+pub const BLOCK_SYNC_COMPLETION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Clone)]
 struct CollectionResolver(Arc<dyn crate::sync::head_provider::DocumentHeadProvider>);
 
@@ -49,6 +55,7 @@ pub(crate) struct DagFetchContext {
     pending_lease: Option<crate::sync::manager::PendingDagLease>,
     peer_permit: crate::sync::DagFetchPeerPermit,
     block_sync_completions: Option<crate::sync::manager::BlockSyncCompletionTracker>,
+    block_sync_timeout: std::time::Duration,
     rooted_provider_discovery: bool,
     /// How many of the alternates are connected peers discovered from the
     /// fetch's own walk; they come first.
@@ -89,6 +96,7 @@ impl DagFetchContext {
             pending_lease: None,
             peer_permit: Default::default(),
             block_sync_completions: None,
+            block_sync_timeout: DEFAULT_BLOCK_SYNC_TIMEOUT,
             rooted_provider_discovery: false,
             peer_state: None,
             discovered_prefix: 0,
@@ -334,6 +342,16 @@ impl DagFetchContext {
     ) -> Self {
         self.block_sync_completions = Some(tracker);
         self
+    }
+
+    pub(crate) fn with_block_sync_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.block_sync_timeout = timeout;
+        self
+    }
+
+    pub(crate) fn block_sync_completion_watchdog(&self) -> std::time::Duration {
+        self.block_sync_timeout
+            .saturating_add(BLOCK_SYNC_COMPLETION_GRACE)
     }
 
     pub(crate) fn with_rooted_provider_discovery(mut self) -> Self {

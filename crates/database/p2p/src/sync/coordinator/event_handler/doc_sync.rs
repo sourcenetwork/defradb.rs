@@ -585,6 +585,7 @@ impl SyncCoordinator {
             let limiter = self.runtime.dag_fetch_limiter.clone();
             let diagnostics = self.manager.diagnostics();
             let completions = self.manager.block_sync_completion_tracker();
+            let block_sync_timeout = self.block_sync_timeout();
             let head_provider = self.subscriptions.head_provider.clone();
             let source_peer = peer_id.clone();
             let explicit_replicator_collections =
@@ -645,7 +646,8 @@ impl SyncCoordinator {
                                 .with_explicit_replicator_collections(
                                     explicit_replicator_collections,
                                 )
-                                .with_block_sync_completions(completions),
+                                .with_block_sync_completions(completions)
+                                .with_block_sync_timeout(block_sync_timeout),
                             limiter,
                             diagnostics,
                         )

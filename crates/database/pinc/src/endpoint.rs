@@ -355,7 +355,11 @@ async fn run(
         stream_protocols,
         advertised,
         max_tasks: config.max_tasks,
-        block_sync_timeout: config.block_sync_timeout,
+        block_sync_timeout: if config.block_sync_timeout.is_zero() {
+            crate::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT
+        } else {
+            config.block_sync_timeout
+        },
         request_write_timeout: config.request_write_timeout,
         publishes,
         fetch_stats,
@@ -404,7 +408,7 @@ where
     pub(super) budget: Arc<InboundBudget>,
     tasks: RefCell<JoinSet<()>>,
     waiters: RefCell<Vec<(NodeId, Reply<()>)>>,
-    pub(super) syncs: RefCell<RapidHashMap<u64, nuclei::task::AbortHandle>>,
+    syncs: RefCell<RapidHashMap<u64, BlockSync>>,
     /// Topics whose messages are handed on as raw bytes, never decoded.
     pub(super) raw_topics: RefCell<RapidHashSet<String>>,
     /// The topics the engine subscribed to: the only ones whose messages it
@@ -1007,21 +1011,17 @@ where
                 let query_id = p2p::QueryId(self.next_query.get());
                 self.next_query.set(query_id.0 + 1);
                 let syncer = Rc::clone(&self);
+                let handoff = Rc::new(super::requests::BlockHandoff::new(query_id, reply));
+                let setup = Rc::clone(&handoff);
                 let handle = self.spawn(async move {
-                    syncer.block_sync(query_id, request, providers).await;
+                    syncer.block_sync(query_id, request, providers, setup).await;
                 });
-                match handle {
-                    Some(handle) => {
-                        let mut syncs = self.syncs.borrow_mut();
-                        syncs.retain(|_, sync| !sync.is_finished());
-                        syncs.insert(query_id.0, handle);
-                        let _ = reply.send(Ok(query_id));
-                    }
-                    None => {
-                        let _ = reply.send(Err(Error::Transport(
-                            "no room for another pinc block sync".to_owned(),
-                        )));
-                    }
+                if let Some(handle) = handle {
+                    let mut syncs = self.syncs.borrow_mut();
+                    syncs.retain(|_, sync| !sync.handle.is_finished());
+                    syncs.insert(query_id.0, BlockSync::new(handle, &handoff));
+                } else {
+                    handoff.reject("no room for another pinc block sync");
                 }
             }
             Command::CancelSync { query_id, reply } => {
@@ -1183,6 +1183,31 @@ fn route_path(route: Option<(SocketAddr, SocketAddr)>) -> (&'static str, Option<
         Some((_, remote)) if pinc_core::is_relay_addr(&remote) => ("relay", None),
         Some((_, remote)) => ("direct", Some(remote.to_string())),
         None => ("direct", None),
+    }
+}
+
+pub(super) struct BlockSync {
+    handle: nuclei::task::AbortHandle,
+    // Tracking cancellation must not keep the last provider's reply alive.
+    setup: std::rc::Weak<super::requests::BlockHandoff>,
+}
+
+impl BlockSync {
+    pub(super) fn new(
+        handle: nuclei::task::AbortHandle,
+        setup: &Rc<super::requests::BlockHandoff>,
+    ) -> Self {
+        Self {
+            handle,
+            setup: Rc::downgrade(setup),
+        }
+    }
+
+    pub(super) fn abort(&self) {
+        if let Some(setup) = self.setup.upgrade() {
+            setup.reject("pinc block sync stopped during setup");
+        }
+        self.handle.abort();
     }
 }
 

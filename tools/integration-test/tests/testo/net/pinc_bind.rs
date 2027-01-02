@@ -219,6 +219,8 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
         "203.0.113.7:9171",
         "--pinc-allowed-peers",
         PEER_ID,
+        "--p2p-block-sync-timeout",
+        "40",
         "--log-level",
         "error",
         // P2P on, as the pinc settings this test reads are only there for:
@@ -238,7 +240,7 @@ fn a_cli_node_reports_its_pinc_settings_in_its_options() {
             NodeOptions {
                 expected_data: m::object(json!({
                     "DisableP2P": false,
-                    "DB": m::object(json!({ "P2PBlockSyncTimeout": 30_000_000_000u64 })),
+                    "DB": m::object(json!({ "P2PBlockSyncTimeout": 40_000_000_000u64 })),
                     "P2P": {
                         "BindAddress": "<redacted>",
                         "PublicAddresses": ["<redacted>"],

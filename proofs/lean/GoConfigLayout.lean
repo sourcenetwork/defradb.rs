@@ -67,6 +67,7 @@ def apply {α : Type} : List (String × String) → Config α → Config α
 -- The table the loader runs (keys.rs KEYS, row for row).
 def table : List (String × String) := [
   ("net.p2pdisabled", "net.p2p_disabled"),
+  ("net.p2pblocksynctimeout", "net.p2p_block_sync_timeout"),
   ("api.pubkeypath", "api.pubkey_path"),
   ("api.privkeypath", "api.privkey_path"),
   ("api.allowed-origins", "api.allowed_origins"),

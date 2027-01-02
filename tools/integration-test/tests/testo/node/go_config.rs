@@ -1,11 +1,12 @@
 //! Nodes started from config files written by Go or older Rust binaries.
 
 use integration_test::actions::{
-    ActivePeers, AllowStreamPeer, ConnectPeers, NewNode, PeerInfo, Request,
+    ActivePeers, AddCollection, AllowStreamPeer, ConnectPeers, GetCollections, NewNode, PeerInfo,
+    PushCommit, Request, SyncCounters,
 };
 use integration_test::m;
 use integration_test::nodes::ProcessBinary;
-use integration_test::scenario::{Common, Eventually, DEFAULT_NODE};
+use integration_test::scenario::{captures, Common, Eventually, Text, DEFAULT_NODE};
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
 use serde_json::json;
@@ -110,6 +111,208 @@ fn a_go_config_runs_p2p_on_pinc() {
             }
             .into(),
             introspection().into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Go's block-sync timeout is a real CLI setting now, so a value above the
+/// old fixed 35-second watchdog starts the same pinc node without special
+/// handling.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.go_layout")]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_go_config_carries_a_long_block_sync_timeout() {
+    let config = go_config("/ip4/127.0.0.1/tcp/9171", false)
+        .replace("p2pblocksynctimeout: 30", "p2pblocksynctimeout: 40");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                ..Default::default()
+            }
+            .into(),
+            PeerInfo {
+                expected_data: json!({
+                    "addresses": [m::substring("@127.0.0.1:")],
+                }),
+                ..Default::default()
+            }
+            .into(),
+            SyncCounters {
+                at_most: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    40,
+                )]),
+                at_least: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    40,
+                )]),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A real pinc provider answers 36 seconds after the fetch starts. The node's
+/// 40-second setting must let that answer complete, where the old 35-second
+/// coordinator watchdog would have abandoned it.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.go_layout")]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_go_config_waits_for_a_pinc_answer_after_36_seconds_when_set_to_40() {
+    let config = go_config("/ip4/127.0.0.1/tcp/9171", false)
+        .replace("p2pblocksynctimeout: 30", "p2pblocksynctimeout: 40");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                ..Default::default()
+            }
+            .into(),
+            AddCollection {
+                sdl: "type Users { name: String }".into(),
+                ..Default::default()
+            }
+            .into(),
+            GetCollections {
+                collection_name: Some("Users".into()),
+                filtered: true,
+                common: Common {
+                    capture: captures([
+                        ("collection", "/collections/0/CollectionID"),
+                        ("version", "/collections/0/VersionID"),
+                    ]),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+            PushCommit {
+                target: "db".into(),
+                collection_id: Text::reference("collection"),
+                version_id: Text::reference("version"),
+                fields: json!({ "name": "Slow" })
+                    .as_object()
+                    .expect("the fields are an object")
+                    .clone(),
+                block_sync_delay_ms: Some(36_000),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "query { Users { name } }".into(),
+                expected_data: json!({ "Users": [{ "name": "Slow" }] }),
+                common: Common {
+                    eventually: Some(Eventually {
+                        timeout_millis: Some(55_000),
+                        interval_millis: Some(250),
+                    }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        ],
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// Go treats zero as "use the default", and so does the Rust loader.
+#[test]
+#[mantra_macros::req_test("defra.cli.config.go_layout")]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_go_config_reads_a_zero_block_sync_timeout_as_the_default() {
+    let config = go_config("/ip4/127.0.0.1/tcp/9171", false)
+        .replace("p2pblocksynctimeout: 30", "p2pblocksynctimeout: 0");
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                go_config: Some(config),
+                ..Default::default()
+            }
+            .into(),
+            SyncCounters {
+                at_most: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    30,
+                )]),
+                at_least: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    30,
+                )]),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_zero_block_sync_timeout_flag_uses_the_default() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                start_args: vec![Text::from("--p2p-block-sync-timeout"), Text::from("0")],
+                ..Default::default()
+            }
+            .into(),
+            SyncCounters {
+                at_most: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    30,
+                )]),
+                at_least: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    30,
+                )]),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+/// A non-default start flag reaches the node's pinc configuration rather than
+/// leaving the endpoint at its default.
+#[test]
+#[mantra_macros::req_test("defra.cli.pinc.block_sync_timeout")]
+fn a_block_sync_timeout_flag_reaches_the_node() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions: vec![
+            NewNode {
+                start_args: vec![Text::from("--p2p-block-sync-timeout"), Text::from("40")],
+                ..Default::default()
+            }
+            .into(),
+            SyncCounters {
+                at_most: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    40,
+                )]),
+                at_least: std::collections::BTreeMap::from([(
+                    "block_sync_timeout_secs".to_string(),
+                    40,
+                )]),
+                ..Default::default()
+            }
+            .into(),
         ],
         ..Default::default()
     }

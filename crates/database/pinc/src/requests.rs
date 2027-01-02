@@ -1,5 +1,6 @@
 //! The streams this node opens: requests and their replies, and CAR fetches.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -30,6 +31,38 @@ pub(super) const REQUEST_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 /// room, before it refuses busy; the wait outlasts all three, so a refusal
 /// reaches the sender as a stream reset and not as a timeout.
 const TELL_MARGIN: Duration = Duration::from_secs(5);
+
+/// Each provider holds a share only while setting up its stream. The last
+/// share hands the query ID back to the caller, including when a winner
+/// cancels the remaining attempts. The caller's watchdog then covers every
+/// outstanding CAR read and its landing grace.
+pub(super) struct BlockHandoff {
+    query_id: QueryId,
+    reply: Cell<Option<Reply<QueryId>>>,
+}
+
+impl BlockHandoff {
+    pub(super) fn new(query_id: QueryId, reply: Reply<QueryId>) -> Self {
+        Self {
+            query_id,
+            reply: Cell::new(Some(reply)),
+        }
+    }
+
+    pub(super) fn reject(&self, reason: &str) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err(Error::Transport(reason.to_owned())));
+        }
+    }
+}
+
+impl Drop for BlockHandoff {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Ok(self.query_id));
+        }
+    }
+}
 
 /// How one provider's CAR fetch ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,9 +378,12 @@ where
         self: &Rc<Self>,
         peer_id: &PeerId,
         request: &CarFetchRequest,
+        handoff: Rc<BlockHandoff>,
     ) -> Result<Vec<u8>> {
         let mut timer = self.fetch_stats.start(peer_id);
-        let fetched = self.fetch_car_timed(peer_id, request, &mut timer).await;
+        let fetched = self
+            .fetch_car_timed(peer_id, request, &mut timer, handoff)
+            .await;
         let outcome = match &fetched {
             Ok(car) => {
                 let outcome = CarOutcome::of(car);
@@ -370,10 +406,18 @@ where
         peer_id: &PeerId,
         request: &CarFetchRequest,
         timer: &mut FetchTimer,
+        handoff: Rc<BlockHandoff>,
     ) -> Result<Vec<u8>> {
-        let (connection, _send, mut recv) = self
-            .open_request(peer_id, services::STREAM_CAR, &wire::encode(request)?)
-            .await?;
+        // Progress renews the write idle timer. Bound setup as a whole while
+        // the caller still has no query ID with which to cancel the request.
+        let setup_budget = OPEN_STREAM_TIMEOUT.saturating_add(self.request_write_timeout);
+        let (connection, _send, mut recv) = p2p::rt::time::timeout(
+            setup_budget,
+            self.open_request(peer_id, services::STREAM_CAR, &wire::encode(request)?),
+        )
+        .await
+        .map_err(|_| Error::ResponseTimeout)??;
+        drop(handoff);
         let read = wire::read_to_end_observed(&mut recv, MAX_CAR_SIZE, |len| timer.received(len));
         let car = futures::select_biased! {
             car = p2p::rt::time::timeout(self.block_sync_timeout, read).fuse() => {
@@ -394,14 +438,16 @@ where
         query_id: QueryId,
         request: CarFetchRequest,
         providers: Vec<PeerId>,
+        handoff: Rc<BlockHandoff>,
     ) {
         let mut attempts = futures::stream::FuturesUnordered::new();
         for provider in &providers {
             let node = Rc::clone(&self);
             let request = request.clone();
             let provider = provider.clone();
+            let handoff = Rc::clone(&handoff);
             attempts.push(async move {
-                let outcome = match node.fetch_car(&provider, &request).await {
+                let outcome = match node.fetch_car(&provider, &request, handoff).await {
                     Ok(car) => {
                         let outcome = CarOutcome::of(&car);
                         if node
@@ -428,6 +474,7 @@ where
                 (provider, outcome)
             });
         }
+        drop(handoff);
         let mut failures = Vec::new();
         let mut any_success = false;
         let mut size_limited = false;

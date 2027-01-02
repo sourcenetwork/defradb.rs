@@ -144,14 +144,6 @@ impl YamlValue {
         }
     }
 
-    pub(crate) fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(i) => Some(*i),
-            Self::Uint(u) => i64::try_from(*u).ok(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn as_sequence(&self) -> Option<&[YamlValue]> {
         match self {
             Self::Seq(items) => Some(items),

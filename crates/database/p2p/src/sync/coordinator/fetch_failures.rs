@@ -1,6 +1,8 @@
 //! Why selective block fetches made no progress. Diagnostics only: rotation,
 //! stall budget and retries never read these counts.
 
+use std::time::Duration;
+
 use crate::transport::{FetchFailureCause, PeerId};
 
 /// How one provider window ended without a block.
@@ -75,6 +77,7 @@ pub(super) struct FetchFailures {
     /// Batches failed without a query because the attempt's stall budget ran out.
     pub(super) budget_exhausted: usize,
     providers: Vec<(PeerId, WindowFailure)>,
+    window: Option<Duration>,
 }
 
 impl FetchFailures {
@@ -88,9 +91,20 @@ impl FetchFailures {
             *count += other;
         }
         self.budget_exhausted += other.budget_exhausted;
+        if let Some(window) = other.window {
+            self.window = Some(window);
+        }
         for (provider, failure) in &other.providers {
             self.set_last(provider, *failure);
         }
+    }
+
+    pub(super) fn record_window(&mut self, window: Duration) {
+        self.window = Some(window);
+    }
+
+    pub(super) fn window(&self, fallback: Duration) -> Duration {
+        self.window.unwrap_or(fallback)
     }
 
     pub(super) fn count(&self, failure: WindowFailure) -> usize {

@@ -41,7 +41,14 @@ impl HostilePeer {
     /// with the blocks of `fragment`.
     pub async fn dial_giving(p2p_addrs: &[String], fragment: &Fragment) -> Self {
         let seeds = PeerSeeds::generate().expect("seeds");
-        Self::connect(p2p_addrs, seeds, Vec::new(), fragment.blocks.clone()).await
+        Self::connect(
+            p2p_addrs,
+            seeds,
+            Vec::new(),
+            fragment.blocks.clone(),
+            Duration::ZERO,
+        )
+        .await
     }
 
     /// [`dial`](Self::dial) as the peer `seeds` name, serving `protocols` to
@@ -51,7 +58,16 @@ impl HostilePeer {
         seeds: PeerSeeds,
         protocols: Vec<StreamRegistration>,
     ) -> Self {
-        Self::connect(p2p_addrs, seeds, protocols, Vec::new()).await
+        Self::connect(p2p_addrs, seeds, protocols, Vec::new(), Duration::ZERO).await
+    }
+
+    pub async fn dial_serving_blocks_after(
+        p2p_addrs: &[String],
+        fragment: Fragment,
+        delay: Duration,
+    ) -> Self {
+        let seeds = PeerSeeds::generate().expect("seeds");
+        Self::connect(p2p_addrs, seeds, Vec::new(), fragment.blocks, delay).await
     }
 
     async fn connect(
@@ -59,6 +75,7 @@ impl HostilePeer {
         seeds: PeerSeeds,
         protocols: Vec<StreamRegistration>,
         given: Vec<(cid::Cid, Vec<u8>)>,
+        delay: Duration,
     ) -> Self {
         // On loopback, where the harness binds its nodes.
         let mut config =
@@ -81,6 +98,9 @@ impl HostilePeer {
                         token: Some(token),
                         ..
                     } if !given.is_empty() => {
+                        if !delay.is_zero() {
+                            nuclei::time::sleep(delay).await;
+                        }
                         let car = car_of(request.root_cid, &given);
                         let _ = answers.send_car_response_token(token, car).await;
                         continue;
