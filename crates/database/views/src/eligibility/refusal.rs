@@ -9,6 +9,9 @@ use crate::grouping::ViewScope;
 /// `defra.view.sync.eligibility` gives.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SyncRefusal {
+    /// The view or one of its sources is private to this node.
+    #[error("collection is local-only. Name: {collection}")]
+    Local { collection: String },
     /// A source the view reads has a policy on this node
     /// (`defra.view.sync.eligibility.policy_refusal`).
     #[error(
@@ -98,7 +101,8 @@ impl SyncRefusal {
     pub fn from_definitions(&self) -> bool {
         matches!(
             self,
-            Self::Policy { .. }
+            Self::Local { .. }
+                | Self::Policy { .. }
                 | Self::Scope { .. }
                 | Self::ViewSource { .. }
                 | Self::DaglessSource { .. }

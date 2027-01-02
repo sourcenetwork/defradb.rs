@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use blockstore::{Blockstore as _, DefraBlockstore};
 use cid::Cid;
+use crypto::PrivateKey as _;
 use db::database::DB;
 use db::merge::merge_handler::DbMergeHandler;
 use defra_core::block::{
     Block, CollectionDeltaPayload, CompositeDeltaPayload, CrdtDelta, DAGLink, LwwDeltaPayload,
+    Signature, SignatureHeader, SignatureType,
 };
 use defra_core::merge::{BlockMetadata, MergeBlock, MergeHandler, MergeOutcome};
 use document::NormalValue;
@@ -105,6 +107,28 @@ async fn merge(handler: &Handler, cid: &Cid, bytes: &[u8]) -> MergeOutcome {
         .unwrap()
 }
 
+async fn signed_collection_block(
+    documents: &[Cid],
+    key: &crypto::Ed25519PrivateKey,
+    blockstore: &DefraBlockstore,
+) -> (Cid, Vec<u8>, Cid) {
+    let (_, bytes) = collection_block(documents);
+    let mut block = Block::from_dag_cbor(&bytes).unwrap();
+    let public_hex = hex::encode(key.public_key().raw());
+    let signature = Signature::new(
+        SignatureHeader::new(SignatureType::EdDSA, public_hex.into_bytes()),
+        key.sign(&block.to_dag_cbor().unwrap()).unwrap(),
+    );
+    let signature_cid = signature.generate_cid().unwrap();
+    blockstore
+        .put(&signature_cid, &signature.to_dag_cbor().unwrap())
+        .await
+        .unwrap();
+    block.signature = Some(signature_cid);
+    let bytes = block.to_dag_cbor().unwrap();
+    (block.generate_cid().unwrap(), bytes, signature_cid)
+}
+
 /// The collection's live heads, as CID text.
 async fn collection_heads(db: &Arc<DB>) -> Vec<String> {
     let collection = db.get_collection("Ledger").unwrap().unwrap();
@@ -155,6 +179,69 @@ fn a_collection_block_whose_link_is_not_held_installs_no_head() {
             collection_heads(&db).await.is_empty(),
             "no head may be installed for a history this node does not hold"
         );
+    })
+    .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.orphan_gc.signature_owner")]
+fn a_merged_collection_block_owns_its_detached_signature() {
+    workers::block_on(async {
+        for batched in [false, true] {
+            let (db, handler, blockstore) = node().await;
+            let (composite_cid, blocks) = document("first");
+            for (block_cid, block_bytes) in &blocks {
+                blockstore.put(block_cid, block_bytes).await.unwrap();
+            }
+            let key = crypto::generate_ed25519().unwrap();
+            let (cid, bytes, signature_cid) =
+                signed_collection_block(&[composite_cid], &key, &blockstore).await;
+            blockstore.put(&cid, &bytes).await.unwrap();
+            let outcome = if batched {
+                merge_batch(&handler, &cid, &bytes).await
+            } else {
+                handler
+                    .handle_block(
+                        &cid,
+                        &bytes,
+                        BlockMetadata::normal(
+                            "",
+                            &collection_id(),
+                            "peer-did",
+                            Some("peer"),
+                            false,
+                        ),
+                    )
+                    .await
+                    .unwrap()
+            };
+            assert_eq!(outcome, MergeOutcome::Merged);
+
+            let txn = db.new_txn(true).await.unwrap();
+            let owners = db::docid::map::get_doc_ids_for_block(
+                &txn.systemstore().unwrap(),
+                &signature_cid.to_string(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                owners.is_empty(),
+                "a collection merge invents no document owner"
+            );
+            assert_eq!(
+                db::block::attribution::collection_signature_version(
+                    &txn.systemstore().unwrap(),
+                    &signature_cid
+                )
+                .await
+                .unwrap(),
+                Some(collection_id()),
+            );
+            assert!(
+                blockstore.is_merged(&signature_cid).await.unwrap(),
+                "the merged signature is no longer an orphan candidate"
+            );
+        }
     })
     .unwrap()
 }

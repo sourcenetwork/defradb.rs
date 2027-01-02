@@ -455,6 +455,12 @@ pub struct CollectionDefinitionDeltaPayload {
     #[serde(rename = "branchable", default, skip_serializing_if = "is_false")]
     pub is_branchable: bool,
 
+    /// Whether this collection exists only on the node that defined it.
+    ///
+    /// Skipped when false, so every existing collection definition keeps the
+    /// bytes and CID it had before local-only collections existed.
+    #[serde(rename = "local", default, skip_serializing_if = "is_false")]
+    pub is_local: bool,
     /// Whether the collection keeps its documents' current state only, with
     /// no commits to replicate. Skipped when false.
     #[serde(rename = "dagless", default, skip_serializing_if = "is_false")]
@@ -614,6 +620,7 @@ impl CollectionDefinitionDeltaPayload {
             query_transform: None,
             governance_root: None,
             is_branchable: false,
+            is_local: false,
             is_dagless: false,
             policy_cid: None,
             chunked_fields: Vec::new(),
@@ -651,6 +658,12 @@ impl CollectionDefinitionDeltaPayload {
     /// Mark the collection's history as one verifiable entity.
     pub fn with_branchable(mut self, is_branchable: bool) -> Self {
         self.is_branchable = is_branchable;
+        self
+    }
+
+    /// Mark this collection definition as local-only.
+    pub fn with_local(mut self, is_local: bool) -> Self {
+        self.is_local = is_local;
         self
     }
 

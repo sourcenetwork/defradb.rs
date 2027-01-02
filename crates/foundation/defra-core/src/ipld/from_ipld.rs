@@ -474,6 +474,7 @@ impl TryFrom<&Ipld> for CollectionDefinitionDeltaPayload {
             query_transform: parse_optional_cid(map, "queryTransform")?,
             governance_root: parse_optional_string(map, "governance")?,
             is_branchable: parse_flag(map, "branchable")?,
+            is_local: parse_flag(map, "local")?,
             is_dagless: parse_flag(map, "dagless")?,
             policy_cid: parse_optional_cid(map, "policy")?,
             chunked_fields: match map.get("chunked") {

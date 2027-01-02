@@ -220,3 +220,48 @@ fn a_plain_parent_follows_nothing_since_a_peer_makes_its_chunks() {
     })
     .unwrap()
 }
+
+/// The chunks of an encrypted body are ones a peer can't make, so a shared
+/// parent names them; a local-only parent names nothing.
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn a_local_only_parent_follows_nothing() {
+    workers::block_on(async {
+        for (directive, local) in [("@local", true), ("", false)] {
+            let store = std::sync::Arc::new(storage::RegolithStore::in_memory().unwrap());
+            let db = std::sync::Arc::new(db::DB::from_arc(store).unwrap());
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                &format!(
+                    "type Article {directive} {{ title: String body: String @chunk(maxChars: 64) }}"
+                ),
+            )
+            .await
+            .unwrap();
+            let parent = db.get_collection("Article").unwrap().unwrap();
+            let mut doc = document::Document::new(parent.schema_arc());
+            doc.set("body", NormalValue::String(text_of(&book())))
+                .unwrap();
+            let context = defra_core::RequestContext::ambient().with_encryption(Some(
+                defra_core::encryption::EncryptionConfig {
+                    encrypt_doc: false,
+                    encrypt_fields: vec!["body".to_string()],
+                },
+            ));
+            let created = db::AutoCommitMutator::new(std::sync::Arc::clone(&db))
+                .create_as(&context, "Article", doc)
+                .await
+                .unwrap();
+            assert!(!created.derived.is_empty());
+
+            let followers = DbHeadProvider::new(db)
+                .following_doc_ids(&created.doc_id.to_string())
+                .await
+                .unwrap();
+
+            let expected = if local { 0 } else { created.derived.len() };
+            assert_eq!(followers.len(), expected, "{directive}: {followers:?}");
+        }
+    })
+    .unwrap()
+}

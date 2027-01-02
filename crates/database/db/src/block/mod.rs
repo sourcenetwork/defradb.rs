@@ -4,6 +4,7 @@ mod error;
 
 pub use error::BlockError;
 
+pub mod attribution;
 pub mod builder;
 pub mod cleanup;
 pub mod heads;

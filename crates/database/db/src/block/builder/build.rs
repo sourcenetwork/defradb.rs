@@ -143,5 +143,6 @@ async fn build_blocks_from_document_erased(
         doc_id: derive_doc_id(&composite_cid),
         field_cids,
         encryption_cids: vec![],
+        signature_cids: vec![],
     })
 }

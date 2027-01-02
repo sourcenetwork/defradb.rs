@@ -115,4 +115,10 @@ mod tests {
         let back: CollectionVersion = serde_json::from_value(version.display().unwrap()).unwrap();
         assert_eq!(back, version);
     }
+
+    #[test]
+    fn display_includes_local_only_flag() {
+        let display = version().as_local().display().unwrap();
+        assert_eq!(display["IsLocal"], Value::Bool(true));
+    }
 }

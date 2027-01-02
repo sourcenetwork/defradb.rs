@@ -360,6 +360,7 @@ impl BroadcastMutator {
                         doc_id: write.doc_id.to_string(),
                         field_cids: vec![],
                         encryption_cids: vec![],
+                        signature_cids: vec![],
                     },
                     write.collection_id.clone(),
                     write.collection_name.clone(),
@@ -453,6 +454,7 @@ impl BroadcastMutator {
             doc_id: doc_id_str,
             field_cids: vec![],
             encryption_cids: vec![],
+            signature_cids: vec![],
         };
         let creator_did = context.creator().map(str::to_owned);
         let branchable_data = if let (Some(col_cid), Some(col_block)) =
@@ -464,6 +466,7 @@ impl BroadcastMutator {
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None
@@ -788,6 +791,7 @@ impl DocMutator for BroadcastMutator {
             doc_id: doc_id_str,
             field_cids: vec![],
             encryption_cids: vec![],
+            signature_cids: vec![],
         };
 
         let creator_did = context.creator().map(str::to_owned);
@@ -802,6 +806,7 @@ impl DocMutator for BroadcastMutator {
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None
@@ -985,6 +990,7 @@ impl DocMutator for BroadcastMutator {
                 doc_id: doc_id_str,
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             };
 
             let branchable_data = if let (Some(col_cid), Some(col_block)) =
@@ -996,6 +1002,7 @@ impl DocMutator for BroadcastMutator {
                     doc_id: String::new(),
                     field_cids: vec![],
                     encryption_cids: vec![],
+                    signature_cids: vec![],
                 })
             } else {
                 None
@@ -1285,6 +1292,7 @@ impl DocMutator for BroadcastMutator {
                     doc_id: doc_id_str,
                     field_cids: vec![],
                     encryption_cids: vec![],
+                    signature_cids: vec![],
                 }
             } else {
                 match read_latest_composite_block(&self.db, &doc_id_str).await {
@@ -1321,6 +1329,7 @@ impl DocMutator for BroadcastMutator {
                 doc_id: String::new(),
                 field_cids: vec![],
                 encryption_cids: vec![],
+                signature_cids: vec![],
             })
         } else {
             None

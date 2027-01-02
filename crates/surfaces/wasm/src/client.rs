@@ -1183,6 +1183,7 @@ mod tests {
                 "ViewHeadMerge",
                 "ViewSourceRetention",
                 "IsBranchable",
+                "IsLocal",
                 "IsEmbeddedOnly",
                 "IsPlaceholder",
                 "VectorEmbeddings",

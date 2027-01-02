@@ -1,7 +1,7 @@
 //! Which views sync on this node (`defra.view.sync.eligibility`, modelled in
 //! `proofs/tla/ViewEligibility.tla` and `proofs/lean/ViewEligibilityRule.lean`).
 //!
-//! A view syncs when, by this node's own definitions, no source its query
+//! A view syncs when, neither it nor any reached source is local, no source its query
 //! reads has a policy, its active definition is Single scope and reads no
 //! other view and no `@dagless` collection, it is stored `Materialized`, and it is not truncated. The first cause that applies, in that order, is
 //! the one a refused call and the listing's `Sync` give.
@@ -93,7 +93,8 @@ fn select_of(view: &CollectionVersion) -> Result<&serde_json::Value> {
 }
 
 /// The causes the view definition `definition` gives by this node's own
-/// definitions, before the view's storage here: a source under a policy
+/// definitions, before storage: the local view, the first local source reached,
+/// then a source under a policy
 /// (`defra.view.sync.eligibility.policy_refusal`), then a scope that does not
 /// sync yet (`.scope_refusal`), then a source that is itself a view
 /// (`.view_source_refusal`) or is `@dagless` (`.dagless_source_refusal`).
@@ -109,11 +110,13 @@ pub async fn definition_refusal(
     held: &[CollectionVersion],
     lenses: &dyn TransformStore,
 ) -> Result<Option<SyncRefusal>> {
-    if let Some(collection) = first_source_under_policy(definition, held)? {
-        return Ok(Some(SyncRefusal::Policy {
-            view: definition.name.clone(),
-            collection,
+    if definition.is_local {
+        return Ok(Some(SyncRefusal::Local {
+            collection: definition.name.clone(),
         }));
+    }
+    if let Some(refusal) = source_refusal(definition, held)? {
+        return Ok(Some(refusal));
     }
     let scope = view_scope(definition, lenses).await?;
     if !scope.is_single() {
@@ -137,16 +140,16 @@ pub async fn definition_refusal(
     )
 }
 
-/// The first source in name order that `view` reads and that has a policy
+/// Refuse local sources first, then the first source in name order with a policy
 /// here (`ViewEligibilityRule.policyRefusal`): through the query's
 /// relations, filters and aggregates, and through the query of a source that
 /// is itself a view. A source is read at its active version, whose policy
 /// every version of the collection shares, so documents a migration brings
 /// up from an older version are under the same policy.
-fn first_source_under_policy(
+fn source_refusal(
     view: &CollectionVersion,
     held: &[CollectionVersion],
-) -> Result<Option<String>> {
+) -> Result<Option<SyncRefusal>> {
     let select = select_of(view)?;
     let mut pending = vec![select];
     let mut walked: Vec<&str> = vec![view.version_id.as_str()];
@@ -157,6 +160,11 @@ fn first_source_under_policy(
                 continue;
             }
             walked.push(&source.version_id);
+            if source.is_local {
+                return Ok(Some(SyncRefusal::Local {
+                    collection: source.name.clone(),
+                }));
+            }
             if source.policy.is_some() && first.is_none_or(|first| source.name.as_str() < first) {
                 first = Some(&source.name);
             }
@@ -165,7 +173,10 @@ fn first_source_under_policy(
             }
         }
     }
-    Ok(first.map(str::to_owned))
+    Ok(first.map(|collection| SyncRefusal::Policy {
+        view: view.name.clone(),
+        collection: collection.to_owned(),
+    }))
 }
 
 /// The view listing's `Sync` (`defra.view.status.listing.fields`): whether

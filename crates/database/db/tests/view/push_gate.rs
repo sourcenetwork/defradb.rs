@@ -138,3 +138,48 @@ fn a_push_goes_to_the_view_only_generation_of_a_node_changing_role() {
     })
     .unwrap();
 }
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_view_status_and_send_gate_agree() {
+    workers::block_on(async {
+        for (source, view, reason) in [
+            (
+                USERS,
+                "type UserView @local @storage(mode: Materialized) { name: String }",
+                "UserView",
+            ),
+            (
+                "type Users @local { name: String }",
+                "type UserView @storage(mode: Materialized) { name: String }",
+                "Users",
+            ),
+        ] {
+            let db = Arc::new(DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            let context = defra_core::RequestContext::ambient();
+            db.add_collection(&context, source).await.unwrap();
+            let version = db::DbTransactionRegistry::new(Arc::clone(&db))
+                .add_view(
+                    &context,
+                    "Users { name }",
+                    view,
+                    None,
+                    query::QueryLimits::default(),
+                )
+                .await
+                .unwrap()
+                .remove(0);
+            let status = db.view_sync_status("UserView").await.unwrap().unwrap();
+            assert!(!status.eligible);
+            assert_eq!(
+                status.reason,
+                format!("collection is local-only. Name: {reason}")
+            );
+            assert!(!db
+                .view_versions_send(&version.collection_id, &version.version_id)
+                .await
+                .unwrap());
+        }
+    })
+    .unwrap();
+}

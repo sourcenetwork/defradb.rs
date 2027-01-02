@@ -64,6 +64,7 @@ pub(super) struct ParsedTypeDirectives {
     pub(super) retention_max_depth: Option<u64>,
     pub(super) is_dagless: bool,
     pub(super) is_branchable: bool,
+    pub(super) is_local: bool,
     pub(super) policy: Option<PolicyConfig>,
     /// The governance root from `@governed(root:)`, a self-addressing
     /// identifier rather than a bare public key, so it survives key rotation.

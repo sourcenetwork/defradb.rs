@@ -22,6 +22,7 @@ fn unstored(content: &[u8], doc_id: Option<&str>) -> Result<BlockResult> {
         block: Bytes::new(),
         doc_id: doc_id.map_or_else(|| derive_doc_id(&cid), str::to_owned),
         field_cids: Vec::new(),
+        signature_cids: Vec::new(),
         encryption_cids: Vec::new(),
     })
 }

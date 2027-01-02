@@ -228,6 +228,37 @@ impl crate::database::DB {
             .peek(|cache| cache.by_root_id(root_id).cloned())
     }
 
+    /// Whether a collection is local-only, whether or not it is active. A
+    /// deactivated collection leaves the cache but keeps its definition and
+    /// heads, so a miss reads the stored definition.
+    pub async fn is_local_collection(&self, collection_id: &str) -> Result<bool> {
+        if let Some(collection) = self.find_collection_by_id(collection_id)? {
+            return Ok(collection.schema().is_local);
+        }
+        let txn = self.new_txn(true).await?;
+        let local =
+            crate::definition::loader::stored_is_local(&txn.systemstore()?, collection_id).await;
+        let _ = txn.discard();
+        local
+    }
+
+    /// [`Self::is_local_collection`] by the root ID its documents' refs carry.
+    pub(crate) async fn is_local_root(
+        &self,
+        systemstore: &datastore::NamespaceView,
+        root_id: u32,
+    ) -> Result<bool> {
+        if let Some(collection) = self.find_collection_by_root_id(root_id) {
+            return Ok(collection.schema().is_local);
+        }
+        match crate::collection::collection_id_of_root(systemstore, root_id).await? {
+            Some(collection_id) => {
+                crate::definition::loader::stored_is_local(systemstore, &collection_id).await
+            }
+            None => Ok(false),
+        }
+    }
+
     /// Whether any cached collection is a `@chunk` collection.
     pub fn has_chunk_collections(&self) -> bool {
         self.collections.peek(|cache| cache.has_chunk_collections())

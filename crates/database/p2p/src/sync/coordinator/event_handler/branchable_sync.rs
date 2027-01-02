@@ -47,6 +47,38 @@ impl SyncCoordinator {
         request: crate::message::BranchableSyncRequest,
         token: Option<DynResponseToken>,
     ) -> Result<()> {
+        let local = match self.collection_is_local(&request.collection_id).await {
+            Ok(local) => local,
+            Err(error) => {
+                return Err(self
+                    .reject_branchable_sync(
+                        &request.message_id,
+                        &request.collection_id,
+                        token,
+                        "collection catalog unavailable",
+                        error,
+                    )
+                    .await);
+            }
+        };
+        if local {
+            tracing::debug!(
+                peer_id = %peer_id,
+                collection_id = %request.collection_id,
+                "Refusing BranchableSync heads for local-only collection"
+            );
+            return self
+                .send_branchable_sync_reply(
+                    &peer_id,
+                    token,
+                    BranchableSyncReply::success(
+                        &request.message_id,
+                        &request.collection_id,
+                        Vec::new(),
+                    ),
+                )
+                .await;
+        }
         self.check_access_str(peer_id.as_str(), &request.collection_id)
             .await?;
 
@@ -71,12 +103,15 @@ impl SyncCoordinator {
                 heads.iter().map(|cid| cid.to_bytes()).collect()
             }
             Err(e) => {
-                tracing::warn!(
-                    collection_id = %request.collection_id,
-                    error = %e,
-                    "Failed to get collection heads"
-                );
-                Vec::new()
+                return Err(self
+                    .reject_branchable_sync(
+                        &request.message_id,
+                        &request.collection_id,
+                        token,
+                        "collection heads unavailable",
+                        e,
+                    )
+                    .await);
             }
         };
 

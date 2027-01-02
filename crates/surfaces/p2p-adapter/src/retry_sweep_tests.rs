@@ -152,6 +152,9 @@ impl TransportDocPusher for ScriptedPusher {
     fn get_collection_name(&self, _collection_id: &str) -> P2PResult<Option<String>> {
         unreachable!()
     }
+    fn collection_is_local(&self, _name: &str) -> P2PResult<bool> {
+        unreachable!()
+    }
     fn list_collections(&self) -> P2PResult<Vec<String>> {
         unreachable!()
     }

@@ -26,6 +26,11 @@ impl DbMergeHandler {
         payload: &CollectionDefinitionDeltaPayload,
         metadata: &BlockMetadata<'_>,
     ) -> Result<MergeOutcome, MergeError> {
+        if payload.is_local {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collection definitions are not replicated",
+            ));
+        }
         // The version_id is the CID of this collection definition block
         let version_id = cid.to_string();
 
@@ -87,6 +92,14 @@ impl DbMergeHandler {
                 }
             }
         };
+
+        if self.db.is_local_collection(&collection_id).await?
+            || previous.as_ref().is_some_and(|previous| previous.is_local)
+        {
+            return Ok(MergeOutcome::terminal_skip(
+                "local-only collections are not replicated",
+            ));
+        }
 
         tracing::info!(
             cid = %cid,
@@ -230,6 +243,7 @@ impl DbMergeHandler {
         // change the collection ID.
         if previous.is_none() {
             schema.is_branchable = payload.is_branchable;
+            schema.is_local = payload.is_local;
             schema.is_dagless = payload.is_dagless;
             schema.governance_root.clone_from(&payload.governance_root);
         }

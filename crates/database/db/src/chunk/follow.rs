@@ -10,7 +10,8 @@ use crate::error::Result;
 use crate::txn::DbTxn;
 
 /// The DocIDs of the current chunks of `doc_id` a peer can't make: with
-/// vectors, encrypted, or of a protected parent, whose writer signs them.
+/// vectors, encrypted, or of a protected parent, whose writer signs them. A
+/// local-only collection names none: its chunks are local-only too.
 pub(crate) async fn current_chunk_ids(db: &DB, txn: &DbTxn, doc_id: &str) -> Result<Vec<String>> {
     let systemstore = txn.systemstore()?;
     let Some(doc_ref) = crate::docid::map::get_doc_ref(&systemstore, doc_id).await? else {
@@ -19,7 +20,7 @@ pub(crate) async fn current_chunk_ids(db: &DB, txn: &DbTxn, doc_id: &str) -> Res
     let Some(parent) = db.find_collection_by_root_id(doc_ref.collection_short_id) else {
         return Ok(Vec::new());
     };
-    if parent.schema().chunked_fields.is_empty() {
+    if parent.schema().is_local || parent.schema().chunked_fields.is_empty() {
         return Ok(Vec::new());
     }
     let Some(doc) = parent
@@ -45,6 +46,9 @@ pub(crate) async fn current_chunk_ids(db: &DB, txn: &DbTxn, doc_id: &str) -> Res
         let target = ChunkCollection::open(txn, &chunked.collection(parent.name()))
             .await
             .map_err(|error| owner.name_in(error))?;
+        if target.collection.schema().is_local {
+            continue;
+        }
         // A peer's merge makes the others itself, under the same IDs.
         if parent.schema().policy.is_none()
             && target.collection.schema().vector_embeddings.is_empty()

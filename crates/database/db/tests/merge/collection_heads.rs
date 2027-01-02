@@ -18,6 +18,7 @@ use storage::corekv::{IterOptions, Store};
 use storage::RegolithStore;
 
 const BRANCHABLE_SDL: &str = "type Transcript @branchable { body: String }";
+const LOCAL_BRANCHABLE_SDL: &str = "type LocalTranscript @local @branchable { body: String }";
 
 fn branchable_schema() -> CollectionVersion {
     parsed(BRANCHABLE_SDL)
@@ -70,4 +71,96 @@ fn branchable_collection_writes_expose_collection_heads() {
         );
     })
     .unwrap()
+}
+
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn local_only_collections_have_no_collection_heads() {
+    workers::block_on(async {
+        let store = Arc::new(RegolithStore::in_memory().unwrap());
+        let db = Arc::new(DB::from_arc(store).unwrap());
+        db.add_collection(&defra_core::RequestContext::ambient(), LOCAL_BRANCHABLE_SDL)
+            .await
+            .unwrap();
+
+        let mutator = AutoCommitMutator::new(db.clone());
+        let transcript = db
+            .get_collection("LocalTranscript")
+            .unwrap()
+            .unwrap()
+            .schema_arc();
+        let mut doc = Document::new(transcript);
+        doc.set("body", "private".to_string()).unwrap();
+        mutator.create("LocalTranscript", doc).await.unwrap();
+
+        let collection = db.get_collection("LocalTranscript").unwrap().unwrap();
+        let provider = DbHeadProvider::new(db);
+        let heads = provider
+            .get_collection_heads(collection.collection_id())
+            .await
+            .unwrap();
+        assert!(heads.is_empty());
+    })
+    .unwrap()
+}
+
+/// A deactivated collection leaves the in-memory catalog while its definition
+/// and heads stay stored, so the flag has to be read from the store.
+#[test]
+#[mantra_macros::req_test("defra.net.local_only")]
+fn a_deactivated_local_only_collection_exposes_no_heads() {
+    workers::block_on(async {
+        for (sdl, name, local) in [
+            (LOCAL_BRANCHABLE_SDL, "LocalTranscript", true),
+            (BRANCHABLE_SDL, "Transcript", false),
+        ] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let db = Arc::new(DB::from_arc(store).unwrap());
+            db.add_collection(&defra_core::RequestContext::ambient(), sdl)
+                .await
+                .unwrap();
+            let collection = db.get_collection(name).unwrap().unwrap();
+            let mut doc = Document::new(collection.schema_arc());
+            doc.set("body", "private".to_string()).unwrap();
+            let created = AutoCommitMutator::new(db.clone())
+                .create(name, doc)
+                .await
+                .unwrap();
+            deactivate(&db, &collection, &created.doc_id).await;
+
+            assert_eq!(
+                db.is_local_collection(collection.collection_id())
+                    .await
+                    .unwrap(),
+                local
+            );
+            let provider = DbHeadProvider::new(db);
+            let heads = provider
+                .get_collection_heads(collection.collection_id())
+                .await
+                .unwrap();
+            assert_eq!(heads.is_empty(), local, "{name}: {heads:?}");
+        }
+    })
+    .unwrap()
+}
+
+async fn deactivate(db: &Arc<DB>, collection: &db::Collection, doc_id: &document::DocID) {
+    db.purge_by_doc_ids(collection.name(), std::slice::from_ref(doc_id), None)
+        .await
+        .unwrap();
+    db.patch_collection(
+        &defra_core::RequestContext::ambient(),
+        &format!(
+            r#"[{{"op":"replace","path":"/{}/IsActive","value":false}}]"#,
+            collection.name()
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(db
+        .find_collection_by_id(collection.collection_id())
+        .unwrap()
+        .is_none());
 }

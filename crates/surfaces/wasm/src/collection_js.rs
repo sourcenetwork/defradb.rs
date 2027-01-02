@@ -57,6 +57,8 @@ pub struct CollectionJs<'a> {
     view_source_retention: schema::ViewSourceRetention,
     #[serde(rename = "IsBranchable")]
     is_branchable: bool,
+    #[serde(rename = "IsLocal")]
+    is_local: bool,
     #[serde(rename = "IsDagless", skip_serializing_if = "std::ops::Not::not")]
     is_dagless: bool,
     #[serde(rename = "IsEmbeddedOnly")]
@@ -184,6 +186,7 @@ impl<'a> From<&'a CollectionVersion> for CollectionJs<'a> {
             view_head_merge: collection.view_head_merge,
             view_source_retention: collection.view_source_retention,
             is_branchable: collection.is_branchable,
+            is_local: collection.is_local,
             is_dagless: collection.is_dagless,
             is_embedded_only: collection.is_embedded_only,
             is_placeholder: collection.is_placeholder,

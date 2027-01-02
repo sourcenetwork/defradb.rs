@@ -12,6 +12,8 @@ use cid::Cid;
 use defra_core::merge::MergeOutcome;
 use rapidhash::RapidHashMap;
 
+use crate::error::Result;
+
 /// Where the gate reads the blocks a head links.
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -27,14 +29,16 @@ pub trait GateBlocks: defra_core::thread_bounds::MaybeSendSync {
 pub trait ReceiveGate: defra_core::thread_bounds::MaybeSendSync {
     /// Whether the document `doc_id` of the collection `collection_id`,
     /// whose head is `head`, goes on. A value the gate cannot read lets the
-    /// document go on: the next check, or the merge, judges it.
+    /// document go on: the next check, or the merge, judges it. An error
+    /// means the gate could not decide, so nothing must be stored and a push
+    /// must remain retryable.
     async fn allows(
         &self,
         collection_id: &str,
         doc_id: &str,
         head: &[u8],
         blocks: &dyn GateBlocks,
-    ) -> bool;
+    ) -> Result<bool>;
 
     /// Why the pushed head `head` of the document `doc_id` is refused for
     /// good, whatever its other blocks hold. Its sender is answered with the

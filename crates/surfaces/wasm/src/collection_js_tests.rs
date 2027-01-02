@@ -99,7 +99,7 @@ fn a_plain_collection_is_gos_js_object() {
             r#""Unique":false}],"#,
             r#""EncryptedIndexes":[],"Policy":null,"IsActive":true,"#,
             r#""ViewStorage":"Materialized","ViewHeadMerge":"Off","ViewSourceRetention":"NoHistory","#,
-            r#""IsBranchable":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
+            r#""IsBranchable":false,"IsLocal":false,"IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[]}"#,
         )
     );
@@ -188,7 +188,7 @@ fn every_optional_value_is_gos_encoding() {
             r#""EncryptedIndexes":[{"FieldName":"points","Type":"equality"}],"#,
             r#""Policy":{"ID":"policy","ResourceName":"users"},"#,
             r#""IsActive":true,"ViewStorage":"OnDemand","ViewHeadMerge":"Off","#,
-            r#""ViewSourceRetention":"NoHistory","IsBranchable":true,"#,
+            r#""ViewSourceRetention":"NoHistory","IsBranchable":true,"IsLocal":false,"#,
             r#""IsEmbeddedOnly":false,"IsPlaceholder":false,"#,
             r#""VectorEmbeddings":[{"FieldName":"points","Fields":["name"],"Model":"m","#,
             r#""Provider":"p","Template":"","URL":""}]}"#,
@@ -243,8 +243,9 @@ fn only_a_dagless_collection_says_it_is_dagless() {
 
     let mut dagless = user();
     dagless.is_dagless = true;
-    assert!(js_json(&dagless)
-        .contains(r#""IsBranchable":false,"IsDagless":true,"IsEmbeddedOnly":false"#));
+    assert!(js_json(&dagless).contains(
+        r#""IsBranchable":false,"IsLocal":false,"IsDagless":true,"IsEmbeddedOnly":false"#
+    ));
 }
 
 #[test]

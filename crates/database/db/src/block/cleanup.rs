@@ -41,8 +41,9 @@ async fn remove_leaf_owner(
                     .map_err(Error::from)?;
             }
         }
-        if can_delete && unowned {
-            if let Some(signature_cid) = block.signature {
+        if let Some(signature_cid) = block.signature {
+            let signature_unowned = remove_owner(systemstore, &signature_cid, doc_id).await?;
+            if can_delete && unowned && signature_unowned {
                 blockstore
                     .delete(&signature_cid.to_bytes())
                     .await
@@ -148,8 +149,9 @@ pub async fn delete_owned_commit(
             remove_encryption_owner(blockstore, systemstore, &encryption_cid, doc_id, unowned)
                 .await?;
         }
-        if unowned {
-            if let Some(signature_cid) = block.signature {
+        if let Some(signature_cid) = block.signature {
+            let signature_unowned = remove_owner(systemstore, &signature_cid, doc_id).await?;
+            if unowned && signature_unowned {
                 blockstore
                     .delete(&signature_cid.to_bytes())
                     .await
@@ -177,6 +179,19 @@ pub async fn delete_owned_dag(
     delete_owned_dag_for_owners(blockstore, systemstore, roots, &[doc_id.to_owned()]).await
 }
 
+/// Record negative local provenance before removing document attribution.
+pub(crate) async fn deny_dag(
+    blockstore: &NamespaceView,
+    systemstore: &NamespaceView,
+    roots: &[Cid],
+) -> Result<()> {
+    let walk = DagWalk::from_roots(blockstore, roots).await?;
+    for cid in walk.visited.iter().chain(walk.signatures.values()) {
+        super::attribution::deny(systemstore, cid).await?;
+    }
+    Ok(())
+}
+
 /// Remove several aliases' ownership from every block reachable from `roots`.
 /// Shared blocks and everything they still reference remain intact. Whether a
 /// block is still owned is decided by a validated scan, so an owner edge a
@@ -199,6 +214,9 @@ pub async fn delete_owned_dag_for_owners(
         for doc_id in doc_ids {
             crate::docid::map::delete_block_doc_id_mapping(systemstore, &key, doc_id).await?;
         }
+        if let Some(signature_cid) = signatures.get(cid) {
+            drop_owners(systemstore, signature_cid, doc_ids).await?;
+        }
         if crate::docid::map::block_has_owners(systemstore, &key).await? {
             retained.insert(*cid);
         }
@@ -217,11 +235,13 @@ pub async fn delete_owned_dag_for_owners(
 
     for cid in visited.difference(&retained) {
         if let Some(signature_cid) = signatures.get(cid) {
-            drop_owners(systemstore, signature_cid, doc_ids).await?;
-            blockstore
-                .delete(&signature_cid.to_bytes())
-                .await
-                .map_err(Error::from)?;
+            if !crate::docid::map::block_has_owners(systemstore, &signature_cid.to_string()).await?
+            {
+                blockstore
+                    .delete(&signature_cid.to_bytes())
+                    .await
+                    .map_err(Error::from)?;
+            }
         }
         blockstore
             .delete(&cid.to_bytes())
@@ -254,6 +274,30 @@ async fn drop_owners(systemstore: &NamespaceView, cid: &Cid, doc_ids: &[String])
         crate::docid::map::delete_block_doc_id_mapping(systemstore, &key, doc_id).await?;
     }
     Ok(())
+}
+
+/// Remove document attribution while retaining signatures linked by history.
+pub async fn drop_dag_signature_owners(
+    blockstore: &NamespaceView,
+    systemstore: &NamespaceView,
+    roots: &[Cid],
+    doc_ids: &[String],
+) -> Result<()> {
+    let walk = DagWalk::from_roots(blockstore, roots).await?;
+    let signatures: RapidHashSet<Cid> = walk.signatures.values().copied().collect();
+    for signature_cid in signatures {
+        drop_owners(systemstore, &signature_cid, doc_ids).await?;
+    }
+    Ok(())
+}
+
+/// Delete only unowned history, validating ownership in this transaction.
+pub async fn delete_unowned_dag(
+    blockstore: &NamespaceView,
+    systemstore: &NamespaceView,
+    roots: &[Cid],
+) -> Result<()> {
+    delete_owned_dag_for_owners(blockstore, systemstore, roots, &[]).await
 }
 
 /// The blocks reachable from some roots, with each one's links and

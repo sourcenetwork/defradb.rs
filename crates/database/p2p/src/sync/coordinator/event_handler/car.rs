@@ -215,10 +215,6 @@ impl SyncCoordinator {
         root_cid: &Cid,
         mut blocks: CarCollectOutcome,
     ) -> CarCollectOutcome {
-        if self.access.access_mode.is_open() {
-            return blocks;
-        }
-
         let peer_str = peer_id.to_string();
         let serve = self.serve_acp.get();
         let mut identity: Option<acp::Identity> = None;
@@ -265,6 +261,29 @@ impl SyncCoordinator {
                     .map(|(cid, size)| (cid, None, Some(size))),
             );
         for (cid, data, oversized) in candidates {
+            let class = match data.as_ref() {
+                Some(payload) => Some(self.classifier.classify(&cid, payload).await),
+                None => self.classifier.classify_indexed(&cid).await,
+            };
+            if matches!(class, Some(BlockClass::Local)) {
+                tracing::debug!(
+                    cid = %cid,
+                    peer_id = %peer_id,
+                    "CAR handler: dropping block from a local-only collection"
+                );
+                continue;
+            }
+            if self.access.access_mode.is_open() {
+                if let Some(size) = oversized {
+                    blocks.oversized_blocks.push((cid, size));
+                } else {
+                    blocks
+                        .blocks
+                        .push((cid, data.expect("open-mode candidate has a payload")));
+                }
+                continue;
+            }
+
             let granted = granted_cids
                 .as_ref()
                 .is_some_and(|cids| cids.contains(&cid));
@@ -281,14 +300,19 @@ impl SyncCoordinator {
                 }
                 None
             } else {
-                match data.as_ref() {
-                    Some(payload) => match self.classifier.classify(&cid, payload).await {
+                match class {
+                    Some(class) => match class {
                         BlockClass::Allow => {
-                            blocks
-                                .blocks
-                                .push((cid, data.expect("classified from its own payload")));
+                            if let Some(size) = oversized {
+                                blocks.oversized_blocks.push((cid, size));
+                            } else {
+                                blocks
+                                    .blocks
+                                    .push((cid, data.expect("classified from its own payload")));
+                            }
                             continue;
                         }
+                        BlockClass::Local => unreachable!("local blocks were dropped above"),
                         BlockClass::Deny => {
                             tracing::debug!(
                                 cid = %cid,
@@ -299,23 +323,14 @@ impl SyncCoordinator {
                         }
                         BlockClass::Data(meta) => Some(meta),
                     },
-                    None => match self.classifier.classify_indexed(&cid).await {
-                        Some(BlockClass::Data(meta)) => Some(meta),
-                        Some(BlockClass::Allow) => {
-                            blocks
-                                .oversized_blocks
-                                .push((cid, oversized.expect("oversized candidate")));
-                            continue;
-                        }
-                        _ => {
-                            tracing::debug!(
-                                cid = %cid,
-                                peer_id = %peer_id,
-                                "CAR handler: dropping oversized candidate without indexed metadata"
-                            );
-                            continue;
-                        }
-                    },
+                    None => {
+                        tracing::debug!(
+                            cid = %cid,
+                            peer_id = %peer_id,
+                            "CAR handler: dropping oversized candidate without indexed metadata"
+                        );
+                        continue;
+                    }
                 }
             };
             let allowed = match meta {
@@ -500,7 +515,7 @@ impl SyncCoordinator {
             return Ok(CarIngestDisposition::Completed);
         }
 
-        let (_roots, blocks) = decode_car(&car_data)?;
+        let (_roots, mut blocks) = decode_car(&car_data)?;
         let oversized = decode_car_oversized(&car_data)?;
 
         if blocks.is_empty() {
@@ -536,7 +551,7 @@ impl SyncCoordinator {
 
         // The receive gate judges the document on the fetched CAR before any
         // of it is imported; a refusal discharges the root as a terminal skip.
-        if !self.gate_fetched(&root_cid, &blocks).await {
+        if !self.gate_fetched(&root_cid, &mut blocks).await? {
             return Ok(CarIngestDisposition::Completed);
         }
 

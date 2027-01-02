@@ -876,6 +876,8 @@ impl P2POperations for PincP2PAdapter {
         let addr_str = addr.ok_or_else(|| P2PError::invalid_input("address is required"))?;
         let (peer_id, direct_addrs) = parse_public_peer_addr(addr_str)
             .map_err(|error| P2PError::invalid_input(error.to_string()))?;
+
+        let explicit_collections = !collections.is_empty();
         let effective_collections = if collections.is_empty() {
             if let Some(ref pusher) = self.doc_pusher {
                 let every = pusher.list_collections()?;
@@ -892,6 +894,12 @@ impl P2POperations for PincP2PAdapter {
             }
             collections
         };
+        if explicit_collections {
+            crate::reject_explicit_local_collections(
+                self.doc_pusher.as_ref(),
+                &effective_collections,
+            )?;
+        }
         let effective_collections =
             crate::with_chunk_collections(self.doc_pusher.as_ref(), effective_collections)?;
 
@@ -1211,6 +1219,7 @@ impl P2POperations for PincP2PAdapter {
             .await?;
 
         if let Some(ref coordinator) = self.sync_coordinator {
+            crate::reject_explicit_local_collections(self.doc_pusher.as_ref(), &collections)?;
             let topic_ids = crate::with_chunk_collections(self.doc_pusher.as_ref(), collections)?
                 .into_iter()
                 .map(|collection_name| {
@@ -1389,6 +1398,8 @@ impl P2POperations for PincP2PAdapter {
                     .map(|()| DocSyncOutcome::default());
             }
         }
+        let names = [collection_name.to_string()];
+        crate::reject_explicit_local_collections(self.doc_pusher.as_ref(), &names)?;
         let pusher = self
             .doc_pusher
             .as_ref()

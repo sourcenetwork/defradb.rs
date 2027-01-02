@@ -10,6 +10,7 @@ pub(crate) mod add;
 mod chunk_versions;
 mod create;
 mod delete;
+mod local_history;
 mod lookup;
 mod prune_history;
 pub(crate) mod purge;

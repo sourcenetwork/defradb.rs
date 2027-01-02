@@ -85,6 +85,36 @@ pub async fn load_persisted_collection_short_id(
     Ok(short_id_str.parse::<u32>().ok())
 }
 
+/// The collection a persisted root ID was given to. The mapping is stored by
+/// collection, so this reads every one; only a cache miss needs it.
+pub(crate) async fn collection_id_of_root(
+    systemstore: &NamespaceView,
+    root_id: u32,
+) -> Result<Option<String>> {
+    let prefix = CollectionID::short_id_prefix();
+    let mut mappings = systemstore
+        .iterator(IterOptions::new().with_prefix(prefix.clone()))
+        .await?;
+    let wanted = root_id.to_string();
+    let mut found = None;
+    while let Some(pair) = mappings.next().await.map_err(Error::Storage)? {
+        if pair.value[..] == *wanted.as_bytes() {
+            let id = pair
+                .key
+                .strip_prefix(prefix.as_slice())
+                .ok_or_else(|| Error::Other("invalid collection short ID key".into()))?;
+            found = Some(
+                std::str::from_utf8(id)
+                    .map_err(|error| Error::Other(format!("invalid collection ID: {error}")))?
+                    .to_owned(),
+            );
+            break;
+        }
+    }
+    mappings.close().await.map_err(Error::Storage)?;
+    Ok(found)
+}
+
 /// Load the persisted root ID for a collection, returning an error if the mapping is missing.
 pub async fn require_persisted_collection_short_id(
     systemstore: &NamespaceView,

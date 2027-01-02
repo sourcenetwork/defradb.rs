@@ -7,6 +7,20 @@ use cid::Cid;
 use p2p::transport::PeerId;
 use p2p::{DynTransport, P2PTransport};
 
+fn retain_replicable_collections(db: &db::DB, collections: &mut Vec<String>) -> P2PResult<()> {
+    let mut names = Vec::new();
+    for name in collections.iter() {
+        let collection = db.get_collection(name).map_err(|error| {
+            P2PError::internal(format!("failed to load collection '{name}': {error}"))
+        })?;
+        if collection.is_some_and(|c| !c.schema().is_local && !c.schema().is_dagless) {
+            names.push(name.clone());
+        }
+    }
+    *collections = names;
+    Ok(())
+}
+
 /// The durable record and incarnation left by a replicator removal, plus the
 /// row the transaction deleted when the peer itself was removed.
 #[derive(Clone, Debug)]
@@ -143,6 +157,9 @@ pub trait TransportDocPusher: defra_core::thread_bounds::MaybeSendSync {
     }
 
     fn get_collection_name(&self, collection_id: &str) -> P2PResult<Option<String>>;
+
+    /// Whether `name` is a local-only collection.
+    fn collection_is_local(&self, name: &str) -> P2PResult<bool>;
 
     /// Every collection that can replicate.
     fn list_collections(&self) -> P2PResult<Vec<String>>;
@@ -597,19 +614,21 @@ impl TransportDocPusher for DbTransportDocPusher {
     }
 
     fn list_collections(&self) -> P2PResult<Vec<String>> {
-        let failed = |error| P2PError::internal(format!("failed to list collections: {error}"));
-        let mut names = Vec::new();
-        for name in self.db.list_collections().map_err(failed)? {
-            let dagless = self
-                .db
-                .get_collection(&name)
-                .map_err(failed)?
-                .is_some_and(|collection| collection.schema().is_dagless);
-            if !dagless {
-                names.push(name);
-            }
-        }
-        Ok(names)
+        let mut collections = self
+            .db
+            .list_collections()
+            .map_err(|error| P2PError::internal(format!("failed to list collections: {error}")))?;
+        retain_replicable_collections(&self.db, &mut collections)?;
+        Ok(collections)
+    }
+
+    fn collection_is_local(&self, name: &str) -> P2PResult<bool> {
+        self.db
+            .get_collection(name)
+            .map(|collection| collection.is_some_and(|collection| collection.schema().is_local))
+            .map_err(|error| {
+                P2PError::internal(format!("failed to load collection '{name}': {error}"))
+            })
     }
 
     fn require_history(&self, name: &str, operation: &'static str) -> P2PResult<()> {
@@ -785,7 +804,12 @@ impl TransportDocPusher for DbTransportDocPusher {
     fn validate_branchable_collection(&self, collection_id: &str) -> P2PResult<()> {
         match self.db.find_collection_by_id(collection_id) {
             Ok(Some(collection)) => {
-                if !collection.schema().is_branchable {
+                if collection.schema().is_local {
+                    Err(P2PError::invalid_input(format!(
+                        "collection is local-only. Name: {}",
+                        collection.name()
+                    )))
+                } else if !collection.schema().is_branchable {
                     Err(P2PError::invalid_input("collection is not branchable"))
                 } else {
                     Ok(())
@@ -798,5 +822,37 @@ impl TransportDocPusher for DbTransportDocPusher {
                 "failed to find collection: {error}"
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use storage::RegolithStore;
+
+    use super::retain_replicable_collections;
+
+    #[test]
+    fn all_collection_replication_skips_local_only_collections() {
+        workers::block_on(async {
+            let db = Arc::new(db::DB::new(RegolithStore::in_memory().unwrap()).unwrap());
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type LocalUsers @local { name: String }",
+            )
+            .await
+            .unwrap();
+            db.add_collection(
+                &defra_core::RequestContext::ambient(),
+                "type Users { name: String }",
+            )
+            .await
+            .unwrap();
+            let mut collections = db.list_collections().unwrap();
+            retain_replicable_collections(&db, &mut collections).unwrap();
+            assert_eq!(collections, vec!["Users"]);
+        })
+        .unwrap();
     }
 }

@@ -925,25 +925,25 @@ impl DocMutator for BatchMutator {
                         "failed to write delete block for collection {collection_name}"
                     ))
                 })?;
-                crate::docid::map::set_block_doc_id_mapping(
+                super::helpers::register_block_doc_id_mappings(
                     &systemstore,
-                    &block_result.cid.to_string(),
+                    &collection,
+                    &block_result,
                     &canonical_doc_id.to_string(),
                 )
-                .await
-                .map_err(|e| query::error::QueryError::execution(e.to_string()))?;
+                .await?;
                 block_result
             };
             let composite_cid = block_result.cid;
 
             let col_block_data = write_branchable_collection_block(
-                &self.db,
+                &systemstore,
                 collection_name,
                 &collection,
                 &blockstore,
                 &headstore,
                 composite_cid,
-                doc_short_id,
+                &block_result.doc_id,
                 context,
                 self.prepared_inputs.as_ref(),
             )

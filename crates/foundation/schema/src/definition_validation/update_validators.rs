@@ -481,6 +481,33 @@ pub(super) fn validate_branchable_not_mutated(
     errs
 }
 
+/// Refuses a patch that changes a collection's local-only identity.
+pub(super) fn validate_local_not_mutated(
+    new_state: &DefinitionState,
+    old_state: &DefinitionState,
+) -> Vec<String> {
+    let mut errs = Vec::new();
+    for new_col in &new_state.collections {
+        let old_col = match old_state.collections_by_id.get(&new_col.version_id) {
+            Some(collection) => collection,
+            None => match old_state
+                .active_by_collection_id
+                .get(&new_col.collection_id)
+            {
+                Some(collection) => collection,
+                None => continue,
+            },
+        };
+        if new_col.is_local != old_col.is_local {
+            errs.push(format!(
+                "mutating IsLocal is not supported. Collection: {}",
+                new_col.name
+            ));
+        }
+    }
+    errs
+}
+
 /// `@dagless` is part of the collection ID, and stored documents have no
 /// commits to give back.
 pub(super) fn validate_dagless_not_mutated(

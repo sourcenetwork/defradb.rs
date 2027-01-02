@@ -14,8 +14,8 @@ use super::shutdown::{Consumers, PincPeerShutdown};
 use crate::manage::hooks::ManageHooksCell;
 use crate::pieces;
 use crate::{
-    DbBlockClassifier, DbBlockReadGate, DbTransportDocPusher, DbTransportVersionSyncer,
-    P2POperations, PincP2PAdapter, TransportDocPusher,
+    DbBlockClassifier, DbBlockReadGate, DbCollectionReplicationPolicy, DbTransportDocPusher,
+    DbTransportVersionSyncer, P2POperations, PincP2PAdapter, TransportDocPusher,
 };
 
 pub type PincBlockstore = blockstore::DefraBlockstore;
@@ -187,6 +187,9 @@ impl PincPeer {
             };
 
         let failure_rx = db::merge::attach_failure_channel(&mut coordinator, 1024);
+        coordinator.set_collection_replication_policy(DbCollectionReplicationPolicy::new_arc(
+            Arc::clone(&database),
+        ));
         let coordinator = Arc::new(coordinator);
         // Its durable registrations change on the database's worker pool.
         coordinator
@@ -320,12 +323,10 @@ impl PincPeer {
         // A replication filter, and Vera mode's signed-only rule, also judge
         // pushes before their blocks are fetched; the merge keeps its own
         // checks.
-        if let Some(gate) = db::receive_gate::DbReceiveGate::new(
+        coordinator.set_receive_gate(Arc::new(db::receive_gate::DbReceiveGate::new(
             Arc::clone(&database),
             strict_replicated_doc_access,
-        ) {
-            coordinator.set_receive_gate(Arc::new(gate));
-        }
+        )));
         let retry_clock_coordinator = Arc::clone(&coordinator);
         coordinator.spawn_background_task("pending_dag_retry_clock", async move {
             retry_clock_coordinator

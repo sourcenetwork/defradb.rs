@@ -192,7 +192,7 @@ CONSTANTS
   Moves            \* how many activations may change whether the view's query reads the related source
 
 \* Every constant takes one of its allowed values.
-ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Scope", "Off"}
+ASSUME W \in Nat /\ Activations \in Nat /\ Disagree \in {"On", "Scope", "Off", "LocalView", "LocalSource"}
 ASSUME ScopeCheck \in {"On", "Off"}
 ASSUME Check \in {"AsItRuns", "AtSubscribe"} /\ Sides \in {"Both", "SenderOnly"}
 ASSUME Reach \in {"All", "DirectOnly"} /\ Logging \in {"Once", "Every"} /\ Keep \in {"On", "Purge"}
@@ -284,8 +284,12 @@ TypeOK ==
 \* Whether s refuses the view on n: it has a policy there (or is a scope that is
 \* not Single), and n's active definition reads it. Only the related source can
 \* go unread.
-Refuses(n, s) == policy[n][s] /\ (s = "related" => rel[n])
-\* No source the view reads has a policy on n, the view itself included, and
+\* Locality is fixed for a collection, independently of policy changes.
+Local(n, s) == n = Last /\ ((Disagree = "LocalView" /\ s = "view") \/
+                           (Disagree = "LocalSource" /\ s = "direct"))
+\* A local view or reached local source closes both send and receive gates.
+Refuses(n, s) == (Local(n, s) \/ policy[n][s]) /\ (s = "related" => rel[n])
+\* No source the view reads is local or has a policy on n, the view itself included, and
 \* n's active definition of the view is Single scope.
 Public(n) == \A s \in Sources : ~Refuses(n, s)
 \* The truth: the view may sync on n by n's own definitions and state, every

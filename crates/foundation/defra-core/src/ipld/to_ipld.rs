@@ -377,6 +377,9 @@ impl TryFrom<&CollectionDefinitionDeltaPayload> for Ipld {
         if payload.is_branchable {
             map.insert("branchable".to_string(), Ipld::Bool(true));
         }
+        if payload.is_local {
+            map.insert("local".to_string(), Ipld::Bool(true));
+        }
         if payload.is_dagless {
             map.insert("dagless".to_string(), Ipld::Bool(true));
         }

@@ -18,6 +18,9 @@ mod doc_sync_identity;
 #[path = "../../../tests/unit/car_serving.rs"]
 mod car_serving;
 
+#[path = "../../../tests/unit/local_car_admission.rs"]
+mod local_car;
+
 #[path = "../../../tests/unit/cid_check.rs"]
 mod cid_check;
 
@@ -92,6 +95,7 @@ impl BlockClassifier for StaticDataClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -114,6 +118,7 @@ impl BlockClassifier for PayloadOnlyClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             doc_ids: vec!["doc1".to_string()],
         })
@@ -170,6 +175,7 @@ impl BlockClassifier for CollectionHeadClassifier {
         BlockClass::Data(BlockAcpMeta {
             collection_id: self.collection_id.clone(),
             is_branchable: false,
+            is_local: false,
             policy: None,
             // Collection commits are intentionally not mapped to one document.
             doc_ids: Vec::new(),
@@ -5252,8 +5258,8 @@ impl crate::sync::receive_gate::ReceiveGate for RefuseAll {
         _doc_id: &str,
         _head: &[u8],
         _blocks: &dyn crate::sync::receive_gate::GateBlocks,
-    ) -> bool {
-        false
+    ) -> crate::error::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -5286,6 +5292,30 @@ fn gated_document() -> ((Cid, Vec<u8>), (Cid, Vec<u8>)) {
     )
 }
 
+/// A block that arrives before its block-sync query is registered is stored,
+/// so registering the query can finish from the bytes already received.
+#[nuclei::test(threads = 0)]
+async fn a_block_sync_block_before_query_registration_is_stored() {
+    let (coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    let ((head_cid, head), _) = gated_document();
+
+    coordinator
+        .handle_block_sync_block_received(crate::QueryId(91), head_cid, head)
+        .await
+        .unwrap();
+
+    assert!(coordinator
+        .manager()
+        .blockstore()
+        .has(&head_cid)
+        .await
+        .unwrap());
+}
+
 /// A push the gate refuses on arrival stores nothing and asks for nothing.
 #[nuclei::test(threads = 0)]
 async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
@@ -5304,7 +5334,7 @@ async fn a_push_the_gate_refuses_on_arrival_stores_nothing() {
         bytes::Bytes::from(head),
     );
 
-    assert!(!coordinator.gate_arrival(&broadcast).await);
+    assert!(!coordinator.gate_arrival(&broadcast).await.unwrap());
     assert!(!coordinator
         .manager()
         .blockstore()
@@ -5430,4 +5460,73 @@ async fn a_two_stream_push_the_gate_refuses_stores_nothing() {
         .has(&head_cid)
         .await
         .unwrap());
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.local_only")]
+async fn branchable_sync_reports_a_catalog_failure() {
+    struct Unavailable;
+
+    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+    impl crate::sync::collection_policy::CollectionReplicationPolicy for Unavailable {
+        async fn is_local_collection(&self, _: &str) -> crate::error::Result<bool> {
+            Err(Error::ReceiveGateUnavailable("catalog offline".into()))
+        }
+
+        async fn is_local_collection_version(&self, _: &str) -> crate::error::Result<bool> {
+            Err(Error::ReceiveGateUnavailable("catalog offline".into()))
+        }
+    }
+
+    let (coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    assert!(coordinator.set_collection_replication_policy(Arc::new(Unavailable)));
+    let result = coordinator
+        .handle_transport_event(branchable_sync_event(random_peer_id(), "collection1"))
+        .await;
+    assert!(matches!(result, Err(Error::ReceiveGateUnavailable(_))));
+    let replies = test_transport(&coordinator).branchable_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].err_message.as_deref(),
+        Some("collection catalog unavailable")
+    );
+}
+
+#[nuclei::test(threads = 0)]
+#[mantra_macros::req_test("defra.net.local_only")]
+async fn branchable_sync_replies_when_heads_are_unavailable() {
+    struct FailedHeads;
+
+    #[async_trait]
+    impl DocumentHeadProvider for FailedHeads {
+        async fn get_document_heads(&self, _: &str) -> crate::Result<Vec<Cid>> {
+            Ok(Vec::new())
+        }
+
+        async fn get_collection_heads(&self, _: &str) -> crate::Result<Vec<Cid>> {
+            Err(Error::ReceiveGateUnavailable("heads offline".into()))
+        }
+    }
+
+    let (mut coordinator, _events) = create_test_coordinator(
+        AccessMode::Open,
+        Arc::new(ReplicatorRegistry::new()),
+        Arc::new(PeerStateTracker::new()),
+    );
+    coordinator.subscriptions.head_provider = Arc::new(FailedHeads);
+    let result = coordinator
+        .handle_transport_event(branchable_sync_event(random_peer_id(), "collection1"))
+        .await;
+    assert!(matches!(result, Err(Error::ReceiveGateUnavailable(_))));
+    let replies = test_transport(&coordinator).branchable_replies();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(
+        replies[0].err_message.as_deref(),
+        Some("collection heads unavailable")
+    );
 }

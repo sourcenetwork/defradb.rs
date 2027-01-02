@@ -1754,8 +1754,8 @@ mod tests {
                 _doc_id: &str,
                 _head: &[u8],
                 _blocks: &dyn crate::sync::receive_gate::GateBlocks,
-            ) -> bool {
-                false
+            ) -> crate::error::Result<bool> {
+                Ok(false)
             }
         }
 
@@ -1901,6 +1901,67 @@ mod tests {
         let records = pending_store.load_all().await.expect("load pending roots");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].0, root_cid);
+    }
+
+    #[nuclei::test(threads = 0)]
+    #[mantra_macros::req_test("defra.net.local_only")]
+    async fn a_catalog_failure_parks_both_overflow_paths() {
+        struct Unavailable;
+
+        #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+        #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+        impl crate::sync::collection_policy::CollectionReplicationPolicy for Unavailable {
+            async fn is_local_collection(&self, _: &str) -> crate::error::Result<bool> {
+                Err(crate::error::Error::ReceiveGateUnavailable(
+                    "catalog offline".into(),
+                ))
+            }
+
+            async fn is_local_collection_version(&self, _: &str) -> crate::error::Result<bool> {
+                Err(crate::error::Error::ReceiveGateUnavailable(
+                    "catalog offline".into(),
+                ))
+            }
+        }
+
+        for dropped in [false, true] {
+            let store = Arc::new(RegolithStore::in_memory().unwrap());
+            let blockstore = Arc::new(DefraBlockstore::new(store, true));
+            let (coordinator, _events) = SyncCoordinator::new(
+                TestTransport::new(),
+                blockstore,
+                crate::network::test_network(),
+                SyncConfig::default(),
+            )
+            .await
+            .expect("coordinator");
+
+            let (field_cid, _) = create_lww_block("name");
+            let (root_cid, root_block) = create_composite_block("doc123", "name", field_cid);
+            let mut message = make_broadcast("doc123", root_cid, root_block, "collection1");
+            message.source_peer_id = Some("origin-peer".to_string());
+            message.authenticate_origin_peer("origin-peer".to_string());
+            message.authenticate_source_peer("relay-peer".to_string());
+            let relay = PeerId::new("relay-peer".to_string());
+
+            assert!(coordinator.set_collection_replication_policy(Arc::new(Unavailable)));
+            coordinator
+                .handle_transport_event(TransportEvent::PeerConnected(PeerId::new(
+                    "origin-peer".into(),
+                )))
+                .await
+                .unwrap();
+            if dropped {
+                coordinator
+                    .report_dropped_gossip(relay, message, "collection1".into())
+                    .await;
+            } else {
+                coordinator
+                    .defer_refused_gossip(relay, message, "collection1".into())
+                    .await;
+            }
+            assert_eq!(coordinator.sync_status().await.gossip_hints_parked_total, 1);
+        }
     }
 
     /// A refused or dropped document-topic hint for an unfollowed document is
