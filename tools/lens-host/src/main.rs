@@ -1,7 +1,7 @@
 use std::io::{Error as IoError, ErrorKind, Read};
 use std::path::PathBuf;
 
-use lens::{LensConfig, TransformStore, WasmTransformStore};
+use lens::{LensConfig, LensModule, TransformStore, WasmTransformStore};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -15,6 +15,27 @@ enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+// Reject misspelled module lists only at this standalone input boundary.
+// The shared LensConfig remains forward-compatible with stored configurations.
+#[derive(serde::Deserialize)]
+#[serde(remote = "LensConfig", deny_unknown_fields)]
+struct HostConfig {
+    #[serde(
+        rename = "SourceCollectionVersionID",
+        alias = "SourceSchemaVersionID",
+        default
+    )]
+    source_collection_version_id: String,
+    #[serde(
+        rename = "DestinationCollectionVersionID",
+        alias = "DestinationSchemaVersionID",
+        default
+    )]
+    destination_collection_version_id: String,
+    #[serde(rename = "Lenses", alias = "Lens", alias = "lenses", default)]
+    lenses: Vec<LensModule>,
+}
+
 #[nuclei::main]
 async fn main() {
     if let Err(err) = run().await {
@@ -26,7 +47,9 @@ async fn main() {
 async fn run() -> Result<()> {
     let config_path = config_path()?;
     let config_bytes = nuclei::fs::read(config_path).await?;
-    let config: LensConfig = serde_json::from_slice(&config_bytes)?;
+    let mut json = serde_json::Deserializer::from_slice(&config_bytes);
+    let config = HostConfig::deserialize(&mut json)?;
+    json.end()?;
 
     let input = read_stdin_json_array().await?;
     validate_input_values(&input)?;

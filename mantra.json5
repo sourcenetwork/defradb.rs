@@ -10,6 +10,8 @@
             { path: "tools/integration-test/", source: "content", pattern: "*.rs" },
             // Only the FFI fixture can drain the one-slot queue before polling.
             { path: "crates/entry-points/ffi/src/query/exec/", source: "content", pattern: "*/exec/tests.rs" },
+            // The standalone lens host takes its own configuration and standard input.
+            { path: "tools/lens-host/tests/", source: "content", pattern: "*/config.rs" },
             // Only the builder fixtures can hand a write a bad memoized signature,
             // or a remote signer registered without its public key.
             { path: "crates/database/db/src/block/builder/", source: "content", pattern: "**/builder/mod.rs" },

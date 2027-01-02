@@ -260,6 +260,14 @@ A `test` op on a collection name, field, field name or kind (addressed by versio
 
 `ConfigureMigration` (`client schema migration set`) records a transform between two versions, even for unknown versions; several are returned by `GetCollections`, a second one with the same source replaces the first, a migration set in a transaction is visible inside it, and one between non-adjacent versions fails with `cannot migrate between non-adjacent collection versions`.
 
+# `defra.collection_version.migrations.host_config`: The standalone lens host recognizes module lists
+
+- **Parents:** ["go.collection_version.migrations.configure"]
+- **Scenarios:** ["the_host_never_runs_an_unrecognized_list_as_identity"]
+- **Scope:** "The binary case in `tools/lens-host/tests/config.rs` supplies the standalone lens-host configuration file and JSON standard input. Testo clients cannot invoke this tool."
+
+The standalone `lens-host` accepts `Lenses`, `Lens` and `lenses` and both the collection-version and schema-version ID fields. An unknown top-level field such as `LENSES` fails with `unknown field` and the field name, without writing an identity result. A recognized nonempty list runs its modules in order. An empty list or omitted list with no unknown fields keeps the input array, including null entries. This check does not change stored lens configurations.
+
 # `go.collection_version.migrations.query.forward`: Forward migrations across versions
 
 - **Parents:** ["go.collection_version.migrations.query"]

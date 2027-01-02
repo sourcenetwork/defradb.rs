@@ -10,9 +10,14 @@ description = "Lens host CLI backed by the Rust WASM runtime"
 
 [dependencies]
 lens = { path = "../../crates/foundation/lens", features = ["wasmtime-runtime"] }
+serde.workspace = true
 serde_json.workspace = true
 nuclei.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+mantra-macros = "0.9"
+tempfile = "3.17"
 
 [lints]
 workspace = true
