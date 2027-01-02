@@ -49,11 +49,9 @@ impl BlockHandoff {
         }
     }
 
-    pub(super) fn reject(&self) {
+    pub(super) fn reject(&self, reason: &str) {
         if let Some(reply) = self.reply.take() {
-            let _ = reply.send(Err(Error::Transport(
-                "no room for another pinc block sync".to_owned(),
-            )));
+            let _ = reply.send(Err(Error::Transport(reason.to_owned())));
         }
     }
 }

@@ -881,3 +881,28 @@ fn start_refuses_a_connection_limit_flag_pinc_cannot_run() {
         assert!(!root.exists(), "a refused start wrote its rootdir");
     }
 }
+
+#[test]
+fn zero_block_sync_timeout_from_environment_uses_the_default() {
+    // Parse in a child so parallel tests never see this environment override.
+    if std::env::var_os("DEFRA_TEST_TIMEOUT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("zero_block_sync_timeout_from_environment_uses_the_default")
+            .env("DEFRA_TEST_TIMEOUT_CHILD", "1")
+            .env("DEFRA_P2P_BLOCK_SYNC_TIMEOUT", "0")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let Command::Start(args) = Cli::try_parse_from(["defra", "start"]).unwrap().command else {
+        panic!("expected start command");
+    };
+    assert_eq!(args.p2p_block_sync_timeout, Some(0));
+    let mut config = Config::default();
+    args.apply_to_config(&mut config).unwrap();
+    assert_eq!(
+        config.net.p2p_block_sync_timeout,
+        defra_pinc::PincEndpointConfig::DEFAULT_BLOCK_SYNC_TIMEOUT.as_secs()
+    );
+}

@@ -167,7 +167,7 @@ fn a_search_finds_records_whatever_cluster_the_cache_names() {
         let (vectors, queries) = corpus();
         let index = built(&vectors).await;
         let right = records_found(&index, None, &queries).await;
-        let generation = index.state().await.unwrap().unwrap().generation;
+        let version = index.state().await.unwrap().unwrap().version();
         let mut codes = Codes::default();
         for id in 1..=CORPUS as u64 {
             let (code, cluster) = stored_code(&index, id).await;
@@ -175,7 +175,7 @@ fn a_search_finds_records_whatever_cluster_the_cache_names() {
             codes.insert(NodeId(id), &code, wrong).unwrap();
         }
         let cache = Arc::new(CodeCache::default());
-        cache.replace(generation, codes);
+        cache.replace(version, codes);
         let wrong = records_found(&index, Some(cache.clone()), &queries).await;
         assert!(right > 0, "the walks found no record");
         assert_eq!(
@@ -267,11 +267,11 @@ fn a_reclustered_node_linked_again_has_one_record() {
         assert!(linked.is_some());
         assert_ne!(linked, Some(codec::cluster_tag(NodeId(7))));
 
-        let generation = index.state().await.unwrap().unwrap().generation;
+        let version = index.state().await.unwrap().unwrap().version();
         let mut stale = Codes::default();
         stale.insert(NodeId(7), &old_code, None).unwrap();
         let cache = Arc::new(CodeCache::default());
-        cache.replace(generation, stale);
+        cache.replace(version, stale);
         index = index.with_codes(cache);
 
         let second = crate::diskann_streaming::fresh(0x51AB);

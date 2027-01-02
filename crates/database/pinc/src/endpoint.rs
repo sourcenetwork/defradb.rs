@@ -408,7 +408,7 @@ where
     pub(super) budget: Arc<InboundBudget>,
     tasks: RefCell<JoinSet<()>>,
     waiters: RefCell<Vec<(NodeId, Reply<()>)>>,
-    pub(super) syncs: RefCell<RapidHashMap<u64, nuclei::task::AbortHandle>>,
+    syncs: RefCell<RapidHashMap<u64, BlockSync>>,
     /// Topics whose messages are handed on as raw bytes, never decoded.
     pub(super) raw_topics: RefCell<RapidHashSet<String>>,
     /// The topics the engine subscribed to: the only ones whose messages it
@@ -1018,10 +1018,16 @@ where
                 });
                 if let Some(handle) = handle {
                     let mut syncs = self.syncs.borrow_mut();
-                    syncs.retain(|_, sync| !sync.is_finished());
-                    syncs.insert(query_id.0, handle);
+                    syncs.retain(|_, sync| !sync.handle.is_finished());
+                    syncs.insert(
+                        query_id.0,
+                        BlockSync {
+                            handle,
+                            setup: Rc::downgrade(&handoff),
+                        },
+                    );
                 } else {
-                    handoff.reject();
+                    handoff.reject("no room for another pinc block sync");
                 }
             }
             Command::CancelSync { query_id, reply } => {
@@ -1216,5 +1222,20 @@ mod route_path_tests {
             .to_socket(v6);
             assert_eq!(route_path(Some((local, link))), ("link", None));
         }
+    }
+}
+
+struct BlockSync {
+    handle: nuclei::task::AbortHandle,
+    // Tracking cancellation must not keep the last provider's reply alive.
+    setup: std::rc::Weak<super::requests::BlockHandoff>,
+}
+
+impl BlockSync {
+    fn abort(&self) {
+        if let Some(setup) = self.setup.upgrade() {
+            setup.reject("pinc block sync stopped during setup");
+        }
+        self.handle.abort();
     }
 }

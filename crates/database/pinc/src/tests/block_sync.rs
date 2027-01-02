@@ -66,3 +66,18 @@ fn handoff_waits_until_the_last_provider_finishes_setup() {
     drop(second);
     assert_eq!(caller.try_recv().unwrap().unwrap(), id);
 }
+
+#[test]
+fn shutdown_rejects_an_unfinished_handoff_only_once() {
+    let (reply, mut caller) = p2p::rt::oneshot::channel();
+    let setup = crate::requests::BlockHandoff::new(p2p::QueryId(7), reply);
+    setup.reject("stopped");
+    setup.reject("later");
+    drop(setup);
+    assert!(caller
+        .try_recv()
+        .unwrap()
+        .unwrap_err()
+        .to_string()
+        .contains("stopped"));
+}

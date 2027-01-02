@@ -1,4 +1,4 @@
-use integration_test::actions::{AddCollection, AddDoc, NewNode, Request};
+use integration_test::actions::{AddCollection, AddDoc, CompiledQueryReport, NewNode, Request};
 use integration_test::m;
 use integration_test::test_case::TestCase;
 use integration_test::ClientType;
@@ -7,16 +7,17 @@ use serde_json::json;
 #[test]
 #[mantra_macros::req_test("go.index.order.composite")]
 fn order_only_scans_forward_and_backward_but_sorts_a_partial_match() {
-    check_orders(TestCase {
+    order_case(TestCase {
         id: integration_test::scenario_id!(),
         ..Default::default()
-    });
+    })
+    .execute();
 }
 
 #[test]
 #[mantra_macros::req_test("go.index.order.composite")]
 fn order_only_with_compiled_queries_off() {
-    check_orders(TestCase {
+    order_case(TestCase {
         id: integration_test::scenario_id!(),
         client_types: Some(&[ClientType::InProcess, ClientType::RustHttp, ClientType::Cli]),
         actions: vec![NewNode {
@@ -25,10 +26,30 @@ fn order_only_with_compiled_queries_off() {
         }
         .into()],
         ..Default::default()
-    });
+    })
+    .execute();
 }
 
-fn check_orders(mut case: TestCase) {
+#[test]
+#[mantra_macros::req_test("go.index.order.composite")]
+fn compiled_queries_answer_all_three_orders() {
+    let mut case = order_case(TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(&[ClientType::InProcess]),
+        ..Default::default()
+    });
+    // Explain uses Volcano even when the compiled engine answers the data queries.
+    case.actions.push(
+        CompiledQueryReport {
+            expected_data: m::object(json!({ "enabled": true, "answered": 3 })),
+            ..Default::default()
+        }
+        .into(),
+    );
+    case.execute();
+}
+
+fn order_case(mut case: TestCase) -> TestCase {
     case.actions.push(
         AddCollection {
             sdl:
@@ -104,5 +125,5 @@ fn check_orders(mut case: TestCase) {
             .into(),
         );
     }
-    case.execute();
+    case
 }

@@ -5,6 +5,15 @@ pub(super) const CRATES: &str = "p2p";
 
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
+        family: "pinc reply bridge",
+        name: "INV_NoEarlyReply / INV_StoppedRejects / LIVE_Answered: block setup answers after all providers release or rejects on shutdown",
+        axis: Tla,
+        anchor: "crates/database/pinc/src/requests.rs BlockHandoff, Node::block_sync; crates/database/pinc/src/endpoint.rs BlockSync::abort, Node::handle",
+        model_ref: "MC_BlockHandoff_{Green,Red_Early,Red_Late}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/database/pinc/src/tests/block_sync.rs handoff_waits_until_the_last_provider_finishes_setup, shutdown_rejects_an_unfinished_handoff_only_once",
+    },
+    Property {
         // The pinc endpoint holds each request's `!Send` stream under the
         // `Send` id its token carries. A reply or a dropped token takes the
         // entry; a drop lost to a full queue is caught by the deadline sweep.

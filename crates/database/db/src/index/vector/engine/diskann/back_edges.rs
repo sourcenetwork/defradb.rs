@@ -110,18 +110,19 @@ where
     /// without copying one the cache holds. A code read from its key fills
     /// the cache, as `code` fills it.
     async fn presence(&self, m: usize, id: NodeId) -> Result<Option<Presence>> {
-        if self
-            .codes
-            .as_ref()
-            .is_some_and(|codes| codes.contains_at(id, self.store().epoch()))
-        {
+        if let Some(written) = self.written_code(id) {
+            return Ok(written.map(|(code, _)| Presence::Read(code.clone())));
+        }
+        let version = self.write_reads().version;
+        let cache = self.cache_for(id, version);
+        if cache.is_some_and(|codes| codes.contains_at(id, version)) {
             return Ok(Some(Presence::Cached));
         }
         let Some((code, cluster)) = self.stored_code(m, id).await? else {
             return Ok(None);
         };
-        if let Some(codes) = &self.codes {
-            codes.insert_at(id, (code.clone(), cluster), self.store().epoch(), None);
+        if let Some(codes) = cache {
+            codes.insert_at(id, (code.clone(), cluster), version);
         }
         Ok(Some(Presence::Read(code)))
     }

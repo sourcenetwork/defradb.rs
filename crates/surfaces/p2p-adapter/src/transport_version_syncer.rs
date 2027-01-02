@@ -434,6 +434,7 @@ impl DbTransportVersionSyncer {
             return None;
         }
 
+        // Start the CAR read budget only after transport setup finishes.
         let deadline = block_wait_deadline(web_time::Instant::now(), self.block_sync_timeout);
         let mut block_found = false;
         while web_time::Instant::now() < deadline {
@@ -521,7 +522,9 @@ impl DbTransportVersionSyncer {
                     continue;
                 }
 
-                let deadline = block_wait_deadline(web_time::Instant::now(), self.block_sync_timeout);
+                // Start the CAR read budget only after transport setup finishes.
+                let deadline =
+                    block_wait_deadline(web_time::Instant::now(), self.block_sync_timeout);
                 let mut link_found = false;
                 while web_time::Instant::now() < deadline {
                     match self.blockstore.get(&link_cid).await {
