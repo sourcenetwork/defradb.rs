@@ -308,7 +308,7 @@ impl CodeCache {
     /// (`proofs/tla/VectorMemoryBudget.tla` `Release`).
     ///
     /// The table is replaced even when it holds nothing, so a
-    /// [`take`](Self::take) under way cannot put the old codes back
+    /// `take` under way cannot put the old codes back
     /// (`proofs/tla/VectorCacheReclamation.tla` `MergeRelease`).
     pub fn release_superseded(&self, merged: Version) {
         let mut replaced = None;
