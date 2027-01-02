@@ -69,6 +69,22 @@ impl HttpClient {
         self.post_schema(sdl, txn_id, "?if-missing=true").await
     }
 
+    /// Join the existing branchable collections `sdl` defines, whose
+    /// collection objects `owner` owns on the document ACP provider.
+    pub async fn schema_join(
+        &self,
+        sdl: &str,
+        owner: &str,
+        if_missing: bool,
+        txn_id: Option<&str>,
+    ) -> Result<JsonValue> {
+        let mut query = format!("/join?owner={}", query_value(owner));
+        if if_missing {
+            query.push_str("&if-missing=true");
+        }
+        self.post_schema(sdl, txn_id, &query).await
+    }
+
     async fn post_schema(&self, sdl: &str, txn_id: Option<&str>, query: &str) -> Result<JsonValue> {
         let url = format!("{}/api/v0/collections{query}", self.base_url);
         let response = self.post_text(&url, sdl, txn_id).await?;
@@ -79,6 +95,21 @@ impl HttpClient {
 
         response.json().await
     }
+}
+
+/// `value` as one query-string value: everything but unreserved characters
+/// is percent-encoded.
+fn query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(char::from(byte))
+            }
+            other => encoded.push_str(&format!("%{other:02X}")),
+        }
+    }
+    encoded
 }
 
 /// Whether a GraphQL request can change data. A malformed mutation is still
@@ -93,6 +124,18 @@ fn is_write(query: &str, operation_name: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_did_is_one_query_value() {
+        assert_eq!(
+            super::query_value("did:key:z6Mk_a-b.c~"),
+            "did%3Akey%3Az6Mk_a-b.c~"
+        );
+        assert_eq!(
+            super::query_value("a&if-missing=true"),
+            "a%26if-missing%3Dtrue"
+        );
+    }
+
     #[test]
     fn an_export_mutation_is_a_write() {
         assert!(super::is_write(

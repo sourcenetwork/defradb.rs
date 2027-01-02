@@ -113,7 +113,7 @@ pub use collection::create_gate::{
     create_gate, create_gate_of, CreateGate, CreateGateError, DerivedRelationship,
 };
 pub use collection::name::CollectionName;
-pub use collection::ops::{AddCollectionError, TruncateError};
+pub use collection::ops::{AddCollectionError, JoinCollectionError, TruncateError};
 pub use collection::provider::DbCollectionProvider;
 pub use collection::retriever::{resolve_collection_from_doc_id, DocCollectionInfo};
 pub use collection::snapshot::CollectionSnapshot;

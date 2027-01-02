@@ -27,6 +27,11 @@ impl DbTransactionRegistry {
         transform: Option<&str>,
         limits: query::QueryLimits,
     ) -> crate::Result<Vec<CollectionVersion>> {
+        // A join is verified only where a collection is added. A view made
+        // under one would be neither registered nor verified, so it is refused.
+        if context.join_expected_owner().is_some() {
+            return Err(ViewError::JoinExisting.into());
+        }
         let db = self.db();
         db.check_node_access_as(context, acp::nac::NodePermission::ViewAdd)
             .await?;

@@ -69,7 +69,9 @@ pub use lens_block::{
     LensModuleBlock, LensModuleParts, LensWasmBlock,
 };
 pub use pieces::{ListRoot, PieceHash};
-pub use request_context::{RequestContext, SharedTransportSentinel, P2P_MANAGEMENT_REFUSED};
+pub use request_context::{
+    CollectionRegistration, RequestContext, SharedTransportSentinel, P2P_MANAGEMENT_REFUSED,
+};
 pub use signing::SigningKeyType;
 pub use store_backend::{parse_store_backend, StoreBackend};
 pub use text_op::{TextEdits, TextOp};

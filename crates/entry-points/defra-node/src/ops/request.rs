@@ -54,7 +54,12 @@ impl Node {
     pub(crate) fn txn_owner(&self, context: &RequestContext) -> RequestContext {
         match context.identity() {
             Some(_) => context.clone(),
-            None => self.node_context().with_txn(context.txn()),
+            // The node's context keeps how the request adds a collection:
+            // a join that lost its mode here would register instead.
+            None => self
+                .node_context()
+                .with_txn(context.txn())
+                .with_collection_registration(context.collection_registration().clone()),
         }
     }
 }

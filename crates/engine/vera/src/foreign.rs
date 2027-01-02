@@ -155,6 +155,25 @@ impl ForeignPolicies {
         self.routes.get(&key).map(|route| route.acp)
     }
 
+    /// The home `policy_id` is decided at, when another deployment owns it:
+    /// its deployment and the address it is reached at.
+    pub fn home_of(&self, policy_id: &str) -> Option<String> {
+        self.routed(policy_id).map(|(home, _)| home)
+    }
+
+    /// The home `policy_id` is decided at and the document ACP that reads it
+    /// there, from one read of the route: an answer that ACP gives is the
+    /// answer of exactly that home, whatever the routes do meanwhile.
+    pub fn routed(&self, policy_id: &str) -> Option<(String, Arc<VeraDocumentACP>)> {
+        if self.routes.is_empty() {
+            return None;
+        }
+        let key = route_key(policy_id).ok()?;
+        self.routes
+            .get(&key)
+            .map(|route| (format!("{}@{}", route.deployment, route.address), route.acp))
+    }
+
     /// Whether another deployment owns `policy_id`.
     pub fn owns_elsewhere(&self, policy_id: &str) -> bool {
         self.route(policy_id).is_some()
@@ -434,3 +453,7 @@ mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "foreign_create_tests.rs"]
 mod create_tests;
+
+#[cfg(test)]
+#[path = "foreign_observation_tests.rs"]
+mod observation_tests;

@@ -25,7 +25,7 @@ use crate::collection::snapshot::CollectionSnapshot;
 use crate::collection::{populate_collection_root_id, Collection};
 use crate::error::{Error, Result};
 use crate::txn::DbTxn;
-pub use add::AddCollectionError;
+pub use add::{AddCollectionError, JoinCollectionError};
 use datastore::NamespaceView;
 use rapidhash::HashMapExt;
 use schema::CollectionVersion;

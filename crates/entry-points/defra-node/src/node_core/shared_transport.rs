@@ -28,9 +28,11 @@ impl NodeCore<'_> {
             .state()
             .schema_ops
             .add_collection(
-                &context
-                    .clone()
-                    .with_shared_transport_sentinel(selection.clone()),
+                // The one mode of this add: a restoration keeps its own
+                // certified proof, whatever mode the caller's context had.
+                &context.clone().with_collection_registration(
+                    defra_core::CollectionRegistration::SharedTransportSentinel(selection.clone()),
+                ),
                 sdl,
                 schema::IfExists::Refuse,
             )

@@ -5,6 +5,10 @@ pub enum ViewError {
     /// The node refused the caller, or its storage failed.
     #[error(transparent)]
     Db(#[from] crate::Error),
+    /// The request joins an existing collection, which only adding a
+    /// collection verifies: a view made under it would go unregistered.
+    #[error("a view cannot join an existing collection: a join is made by adding the collection")]
+    JoinExisting,
     /// The caller's acting identity is malformed.
     #[error("malformed acting identity: {0}")]
     InvalidIdentity(#[source] identity::Error),

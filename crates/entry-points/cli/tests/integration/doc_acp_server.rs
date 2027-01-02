@@ -10,7 +10,7 @@ use cli::commands::client::http_client::{GraphQLResponse, HttpClient};
 use futures::StreamExt;
 use serde_json::Value;
 
-const POLICY: &str = r#"name: Users
+pub(crate) const POLICY: &str = r#"name: Users
 resources:
   - name: users
     relations:
@@ -22,9 +22,9 @@ resources:
       - name: delete
 "#;
 
-struct RunningNode {
+pub(crate) struct RunningNode {
     child: Child,
-    url: String,
+    pub(crate) url: String,
 }
 
 impl Drop for RunningNode {
@@ -35,7 +35,7 @@ impl Drop for RunningNode {
 }
 
 impl RunningNode {
-    async fn start(root: &Path, owner_hex: &str) -> Self {
+    pub(crate) async fn start(root: &Path, owner_hex: &str) -> Self {
         let log_path = root.join("node.log");
         let (log, output) = common::NodeLog::create(log_path.clone());
         let child = Command::new(env!("CARGO_BIN_EXE_defradb"))
@@ -94,14 +94,14 @@ impl RunningNode {
         node
     }
 
-    fn client(&self, token: &str) -> HttpClient {
+    pub(crate) fn client(&self, token: &str) -> HttpClient {
         HttpClient::new(&self.url, &edge::testing::edge())
             .expect("HTTP client")
             .with_auth_token(Some(token.to_owned()))
     }
 }
 
-fn token(key: &str, node: &RunningNode, name: &str) -> String {
+pub(crate) fn token(key: &str, node: &RunningNode, name: &str) -> String {
     cli::commands::client::generate_auth_token(key, &node.url)
         .unwrap_or_else(|error| panic!("{name} token: {error}"))
 }

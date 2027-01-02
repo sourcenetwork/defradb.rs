@@ -6,6 +6,8 @@ mod cli_surface_tests;
 mod client_reply;
 #[path = "integration/client_tests.rs"]
 mod client_tests;
+#[path = "integration/collection_join.rs"]
+mod collection_join;
 #[path = "integration/config_sections_tests.rs"]
 mod config_sections_tests;
 #[path = "integration/config_tests.rs"]

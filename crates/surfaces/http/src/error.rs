@@ -477,6 +477,9 @@ fn http_error_from_query_error(err: &QueryError) -> HttpError {
         QueryError::AccessRefused(message) | QueryError::Execution(message) => {
             http_error_from_backend_message(message.clone())
         }
+        QueryError::AcpProviderUnavailable(_) => HttpError::ServiceUnavailable(message()),
+        QueryError::Acp(source) => undecided_provider_status(source, &message())
+            .unwrap_or_else(|| HttpError::BadRequest(message())),
         QueryError::DocumentAlreadyExists(_) => HttpError::DocumentAlreadyExists(message()),
         QueryError::DocumentDeleted(_) => HttpError::DocumentDeleted(message()),
         QueryError::VectorPendingLimit(_) => HttpError::Refused {
@@ -513,6 +516,9 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
     match err {
         DbError::Transaction(source) | DbError::QueryBoundary(source) => {
             http_error_from_query_error(source)
+        }
+        DbError::AddCollection(db::AddCollectionError::Join(refused)) => {
+            join_status(refused, message)
         }
         DbError::AddCollection(source) => collection_status(source.code(), message),
         DbError::NotAuthorized { .. } => HttpError::Unauthorized(message),
@@ -597,6 +603,49 @@ impl From<std::io::Error> for HttpError {
 impl From<net::Error> for HttpError {
     fn from(source: net::Error) -> Self {
         Self::Network(std::sync::Arc::new(source))
+    }
+}
+
+/// The status a refused join answers with
+/// (`defra.acp.branchable.join_existing`): a provider that did not answer is
+/// unavailable, one that failed to decide is the node's failure, answers that
+/// kept changing are a conflict to retry, and every other refusal is the
+/// request's.
+fn join_status(refused: &db::JoinCollectionError, message: String) -> HttpError {
+    use db::JoinCollectionError as Join;
+    match refused {
+        Join::Provider(source) => {
+            undecided_provider_status(source, &message).unwrap_or(HttpError::Internal(message))
+        }
+        Join::Unbound => HttpError::Internal(message),
+        Join::Unsettled => HttpError::TransactionConflict,
+        Join::MissingOwner
+        | Join::InvalidOwner(_)
+        | Join::WildcardOwner
+        | Join::NoDocumentAcp
+        | Join::NoIdentity
+        | Join::NotEligible(_)
+        | Join::NotVerified { .. }
+        | Join::NotCertified(_) => HttpError::BadRequest(message),
+    }
+}
+
+/// The status of a document ACP provider that could not decide: 503 when it
+/// was not reached, 500 when it or its store failed. `None` for an error
+/// that is a decision.
+fn undecided_provider_status(error: &acp::Error, message: &str) -> Option<HttpError> {
+    match error {
+        acp::Error::ProviderUnavailable(_) => {
+            Some(HttpError::ServiceUnavailable(message.to_owned()))
+        }
+        acp::Error::Storage(_)
+        | acp::Error::StorageRead { .. }
+        | acp::Error::StorageWrite { .. }
+        | acp::Error::StorageTransaction { .. }
+        | acp::Error::StorageIteration { .. }
+        | acp::Error::Serialization(_)
+        | acp::Error::Json(_) => Some(HttpError::Internal(message.to_owned())),
+        _ => None,
     }
 }
 

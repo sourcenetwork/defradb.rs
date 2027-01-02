@@ -104,6 +104,11 @@ impl Scoped<'_> {
         ) -> bool;
         fn add_collection(sdl: &str) -> Vec<schema::CollectionVersion>;
         fn add_collection_if_missing(sdl: &str) -> Vec<schema::CollectionVersion>;
+        fn join_collections(
+            sdl: &str,
+            expected_owner: &identity::Did,
+            if_exists: schema::IfExists,
+        ) -> Vec<schema::CollectionVersion>;
         fn add_view(
             source_query: &str,
             target_sdl: &str,

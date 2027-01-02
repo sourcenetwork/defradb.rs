@@ -1354,6 +1354,13 @@ impl QueryRunner {
 
         let fields: Vec<Value> = serde_json::from_slice(input.exact_request())
             .map_err(|_| crate::error::QueryError::execution("invalid prepared ACP request"))?;
+        // A collection object a join observed: the same read as its first,
+        // so a commit confirms exactly what the statement was told.
+        if crate::txn::collection_evidence::is_collection_registration(&fields) {
+            return crate::txn::observe_collection_registration(&self.acp, input)
+                .await
+                .map_err(crate::error::QueryError::from_acp);
+        }
         let field = |index: usize| -> Result<&str> {
             fields
                 .get(index)

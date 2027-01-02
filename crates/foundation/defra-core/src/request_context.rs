@@ -45,6 +45,27 @@ pub struct SharedTransportSentinel {
     pub device: String,
 }
 
+/// How a request that adds a branchable collection under a policy treats the
+/// collection's object on the document access provider. A request carries
+/// exactly one mode, so a join never carries a sentinel and a restoration is
+/// never weakened to a join. `proofs/lean/BranchableCollectionRegistration.lean`
+/// proves the decision each mode makes (`RegistrationMode`).
+#[derive(Clone, Debug, Default)]
+pub enum CollectionRegistration {
+    /// The caller means to own the object: it is registered to the caller
+    /// when nobody holds it, left alone when the caller holds it, and refused
+    /// when somebody else does.
+    #[default]
+    Register,
+    /// A shared transport collection restored on its certified sentinel
+    /// proof.
+    SharedTransportSentinel(SharedTransportSentinel),
+    /// The object already belongs to `expected_owner`, a DID: the collection
+    /// is added only when the provider holds the object live under that
+    /// owner, and nothing is registered.
+    JoinExisting { expected_owner: String },
+}
+
 /// Whether a request reads past document access control.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum DacBypass {
@@ -93,7 +114,7 @@ struct Fields {
     /// hiding the row.
     strict_access_reads: bool,
     result_memory_bytes: Option<usize>,
-    shared_transport_sentinel: Option<SharedTransportSentinel>,
+    collection_registration: CollectionRegistration,
     /// The tag the client that sent this request names itself by.
     origin: Option<String>,
 }
@@ -112,14 +133,35 @@ impl RequestContext {
         self.0.result_memory_bytes
     }
 
-    pub fn with_shared_transport_sentinel(mut self, selection: SharedTransportSentinel) -> Self {
-        Arc::make_mut(&mut self.0).shared_transport_sentinel = Some(selection);
+    /// This context adding collections in `mode`, replacing the mode it had.
+    #[must_use]
+    pub fn with_collection_registration(mut self, mode: CollectionRegistration) -> Self {
+        Arc::make_mut(&mut self.0).collection_registration = mode;
         self
     }
 
-    pub fn shared_transport_sentinel(&self) -> Option<&SharedTransportSentinel> {
-        self.0.shared_transport_sentinel.as_ref()
+    /// How this request treats the object of a collection it adds.
+    pub fn collection_registration(&self) -> &CollectionRegistration {
+        &self.0.collection_registration
     }
+
+    /// The sentinel proof of a shared transport restoration, when that is
+    /// this request's mode.
+    pub fn shared_transport_sentinel(&self) -> Option<&SharedTransportSentinel> {
+        match &self.0.collection_registration {
+            CollectionRegistration::SharedTransportSentinel(selection) => Some(selection),
+            _ => None,
+        }
+    }
+
+    /// The owner a join expects, when that is this request's mode.
+    pub fn join_expected_owner(&self) -> Option<&str> {
+        match &self.0.collection_registration {
+            CollectionRegistration::JoinExisting { expected_owner } => Some(expected_owner),
+            _ => None,
+        }
+    }
+
     /// This context with strict access reads: a read that meets a document
     /// whose access check could not be answered (the ACP provider was
     /// unreachable, late, busy or stale after its waits, or the check broke)

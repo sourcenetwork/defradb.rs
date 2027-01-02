@@ -296,6 +296,11 @@ pub enum Error {
     #[error(transparent)]
     OwnerChanged(#[from] query::txn::OwnerChanged),
 
+    /// A commit that confirms nothing met a transaction a provider told
+    /// owners: it was rolled back, and nothing was committed.
+    #[error(transparent)]
+    OwnersUnconfirmed(#[from] query::txn::OwnersUnconfirmed),
+
     #[error("serialization error: {0}")]
     Serialization(String),
 

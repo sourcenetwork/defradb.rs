@@ -1227,6 +1227,23 @@ impl DocumentACP for ExternalDocumentAcp {
         self.stated(answer, policy_id, resource_name, doc_id).await
     }
 
+    fn policy_home(&self, policy_id: &str) -> String {
+        self.provider.policy_home(policy_id)
+    }
+
+    // The provider's own answer: a registration this node still owes is not
+    // the provider's, and verifies nothing.
+    async fn observe_registration(
+        &self,
+        policy_id: &str,
+        resource_name: &str,
+        object_id: &str,
+    ) -> Result<crate::RegistrationObservation> {
+        self.provider
+            .observe_registration(policy_id, resource_name, object_id)
+            .await
+    }
+
     async fn get_doc_owner(
         &self,
         policy_id: &str,

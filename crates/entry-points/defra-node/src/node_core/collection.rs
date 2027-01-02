@@ -33,12 +33,68 @@ impl NodeCore<'_> {
             .await
     }
 
+    /// [`Self::add_collection`], treating the object of each branchable
+    /// collection under a policy as `registration` says: registered to the
+    /// caller, or joined under the owner it already has. A shared transport
+    /// restoration has its own entry, which checks its device and its proof.
+    pub(crate) async fn add_collections_with_registration(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+        if_exists: schema::IfExists,
+        registration: defra_core::CollectionRegistration,
+    ) -> Result<Vec<CollectionVersion>> {
+        if let defra_core::CollectionRegistration::SharedTransportSentinel(_) = registration {
+            return Err(acp::Error::PermissionDenied(
+                "a shared transport collection is restored through restore_shared_transport_collection".into(),
+            )
+            .into());
+        }
+        self.add_collection_with(
+            &context.clone().with_collection_registration(registration),
+            sdl,
+            if_exists,
+        )
+        .await
+    }
+
+    /// Add the collections `sdl` defines, each a branchable collection whose
+    /// object `expected_owner` already owns on the document ACP provider,
+    /// without registering anything (`defra.acp.branchable.join_existing`).
+    pub(crate) async fn join_collections(
+        &self,
+        context: &RequestContext,
+        sdl: &str,
+        expected_owner: &identity::Did,
+        if_exists: schema::IfExists,
+    ) -> Result<Vec<CollectionVersion>> {
+        self.add_collections_with_registration(
+            context,
+            sdl,
+            if_exists,
+            defra_core::CollectionRegistration::JoinExisting {
+                expected_owner: expected_owner.to_string(),
+            },
+        )
+        .await
+    }
+
     async fn add_collection_with(
         &self,
         context: &RequestContext,
         sdl: &str,
         if_exists: schema::IfExists,
     ) -> Result<Vec<CollectionVersion>> {
+        // A join is verified for the identity that asks. A caller that names
+        // none is never given the node's: inside a transaction, and on the
+        // pool, a request without one otherwise runs as the node's principal.
+        // Its arguments are checked here, on the caller's own context and in
+        // the requirement's order, so the refusal for no identity comes only
+        // after the owner and document access control were checked.
+        self.node
+            .database()
+            .check_join_arguments(context)
+            .map_err(Error::AddCollection)?;
         let context = self.node.admitted_caller(context)?;
         if context.txn().is_some() {
             return self

@@ -57,6 +57,7 @@ mod dac {
         mod query_with_relation;
         mod update_by_non_creator;
     }
+    mod join_existing;
     mod link_collection {
         mod accept_basic_dri_fmts;
         mod accept_extra_permissions_on_dri;

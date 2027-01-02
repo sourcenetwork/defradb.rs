@@ -37,6 +37,10 @@ pub enum AddCollectionError {
     /// The node's own storage failed while serving the request.
     #[error("{0}")]
     Storage(String),
+    /// A join of an existing collection was refused
+    /// (`defra.acp.branchable.join_existing`).
+    #[error(transparent)]
+    Join(super::JoinCollectionError),
     /// Node access control could not decide or record in the transaction that
     /// creates the collections, so nothing was created. The typed cause is
     /// kept, as the explicit-transaction add keeps it; its text is unchanged.

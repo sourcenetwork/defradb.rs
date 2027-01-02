@@ -1169,6 +1169,11 @@ fn operation_error(error: crate::error::Error) -> query::QueryError {
         crate::error::Error::AddCollection(crate::AddCollectionError::UnsupportedFieldType(
             refusals,
         )) => TransactionError::UnsupportedFieldType(refusals),
+        // A provider that could not answer a join keeps its typed cause, so
+        // a surface tells an unavailable provider from a refusal.
+        crate::error::Error::AddCollection(crate::AddCollectionError::Join(
+            crate::JoinCollectionError::Provider(source),
+        )) => return source.into(),
         other => TransactionError::operation(other.to_string()),
     }
     .into()

@@ -241,6 +241,26 @@ pub(crate) async fn collection_to_register_acp<'a>(
         _ => return Ok(None),
     };
 
+    // Under a policy another deployment owns nothing is registered from
+    // here: the owner's home decides, on one certified read of the object.
+    // The caller owning it there is the only answer that lets the add go on.
+    if acp.is_foreign_policy(&policy.id) {
+        let observed = acp
+            .observe_registration(&policy.id, &policy.resource_name, &collection.collection_id)
+            .await?;
+        // The observation names the home that gave it. One the node's own
+        // provider gave (no home) means the policy stopped being routed
+        // elsewhere meanwhile: it is registered here, as any of the node's.
+        if !observed.home.is_empty() {
+            return match acp::decide_register(&acp.canonical_actor(did), true, &observed) {
+                acp::RegisterDecision::AcceptExisting => Ok(None),
+                _ => Err(acp::Error::ForeignCollection {
+                    policy: policy.id.clone(),
+                }),
+            };
+        }
+    }
+
     if acp
         .is_doc_registered(&policy.id, &policy.resource_name, &collection.collection_id)
         .await?
@@ -250,11 +270,21 @@ pub(crate) async fn collection_to_register_acp<'a>(
         // pre-existing object, so the owner check must live here rather than in
         // `register_object`. Same-owner => idempotent no-op; different or
         // unknown owner => fail closed so the collection is not persisted under
-        // someone else's ACP ownership.
+        // someone else's ACP ownership. Owners are compared in the provider's
+        // one spelling, so two spellings of one key name the same owner.
         let existing_owner = acp
             .get_doc_owner(&policy.id, &policy.resource_name, &collection.collection_id)
             .await?;
-        if existing_owner.as_ref() == Some(did) {
+        let observed = acp::RegistrationObservation {
+            state: acp::DocumentRegistration::Live,
+            owner: existing_owner
+                .as_ref()
+                .map(|owner| acp.canonical_actor(owner)),
+            home: String::new(),
+        };
+        if acp::decide_register(&acp.canonical_actor(did), false, &observed)
+            == acp::RegisterDecision::AcceptExisting
+        {
             return Ok(None);
         }
         return Err(acp::Error::DocumentAlreadyRegistered(format!(

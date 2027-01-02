@@ -9,7 +9,7 @@ use query::txn::TransactionRegistry;
 use schema::IfExists;
 use storage::RegolithStore;
 
-mod race;
+pub(crate) mod race;
 mod relation;
 
 fn new_db() -> Arc<DB> {
