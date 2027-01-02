@@ -404,11 +404,8 @@ pub(super) fn validate_embedding_and_kind_compatible(
 /// first document write, as an index-manager construction error naming an
 /// engine the schema author never mentioned.
 ///
-/// A field may carry several vector indexes, including several with the same
-/// metric: this used to be refused because the planner took the first vector
-/// index it found on a field, so two metrics there would make the ranking
-/// depend on index order rather than on the query. A query can now name the
-/// metric it means (sourcenetwork/defradb#5072), which is what unblocks this.
+/// A field may carry at most one vector index; a second vector index added to
+/// a field that already carries one is rejected.
 pub(super) fn validate_vector_index_metrics(
     new_state: &DefinitionState,
     old_state: &DefinitionState,
@@ -438,20 +435,34 @@ pub(super) fn vector_index_errors(
             .vector()
             .is_some_and(|vector| kept.keeps_vector_index(&col.name, &index.name, vector))
     };
-    new_state
-        .collections
-        .iter()
-        .flat_map(|col| col.indexes.iter().map(move |index| (col, index)))
-        .filter(|(col, index)| !existing(col, index))
-        .filter_map(|(_, index)| {
-            let vector = index.vector()?;
-            let mut errs = vector.creation_errors(&index.name);
-            // Declaring an index is the one moment a browser can still say no.
-            errs.extend(vector.browser_creation_errors(&index.name));
-            Some(errs)
-        })
-        .flatten()
-        .collect()
+    let mut errs = Vec::new();
+    for col in &new_state.collections {
+        let mut seen_fields: RapidHashMap<&str, &str> = RapidHashMap::new();
+        for index in &col.indexes {
+            let Some(vector) = index.vector() else {
+                continue;
+            };
+            let is_existing = existing(col, index);
+            if let Some(field) = index.fields.first() {
+                if let Some(prior_name) = seen_fields.get(field.name.as_str()) {
+                    if !is_existing {
+                        errs.push(format!(
+                            "vector index already exists on this field. Field: {}, Name: {}",
+                            field.name, prior_name
+                        ));
+                    }
+                } else {
+                    seen_fields.insert(field.name.as_str(), index.name.as_str());
+                }
+            }
+            if !is_existing {
+                errs.extend(vector.creation_errors(&index.name));
+                // Declaring an index is the one moment a browser can still say no.
+                errs.extend(vector.browser_creation_errors(&index.name));
+            }
+        }
+    }
+    errs
 }
 
 /// Matches Go's validateEmbeddingFieldsForGeneration.

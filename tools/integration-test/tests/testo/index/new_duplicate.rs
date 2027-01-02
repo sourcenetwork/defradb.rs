@@ -254,9 +254,9 @@ fn index_new_over_the_hidden_relation_index_is_created() {
 }
 
 /// A vector index the collection already has is refused too, whichever of its
-/// unset defaults the second request spells out or leaves out. A vector index
-/// repeated with a different HNSW parameter or metric is a different index
-/// and is created.
+/// unset defaults the second request spells out or leaves out. Any further
+/// vector index on the same field (with different parameters, algorithm, or
+/// metric) is also refused.
 #[test]
 #[mantra_macros::req_test("defra.index.definition.create-duplicate")]
 fn index_new_same_vector_index_twice_is_refused() {
@@ -314,26 +314,25 @@ fn index_new_same_vector_index_twice_is_refused() {
                 json!({ "Dimensions": 3, "Metric": "COSINE" }),
                 Some("index with the same definition already exists. Name: by_embedding"),
             ),
-            // A different HNSW parameter is a different index.
+            // A different HNSW parameter on the same field is refused.
             by_embedding(
                 "by_embedding_wide",
                 json!({ "Dimensions": 3, "HNSW": { "M": 32 }, "Metric": "COSINE" }),
-                None,
+                Some("vector index already exists on this field. Field: embedding, Name: by_embedding"),
             ),
-            // So is a different metric.
+            // A different algorithm on the same field is refused.
+            by_embedding(
+                "by_embedding_diskann",
+                json!({ "Algorithm": "DISKANN", "Dimensions": 3, "DISKANN": {}, "Metric": "COSINE" }),
+                Some("vector index already exists on this field. Field: embedding, Name: by_embedding"),
+            ),
+            // A different metric on the same field is refused.
             by_embedding(
                 "by_embedding_euclidean",
                 json!({ "Dimensions": 3, "HNSW": {}, "Metric": "EUCLIDEAN" }),
-                None,
+                Some("vector index already exists on this field. Field: embedding, Name: by_embedding"),
             ),
-            listed(
-                "User",
-                &[
-                    "by_embedding",
-                    "by_embedding_wide",
-                    "by_embedding_euclidean",
-                ],
-            ),
+            listed("User", &["by_embedding"]),
         ],
     );
 }

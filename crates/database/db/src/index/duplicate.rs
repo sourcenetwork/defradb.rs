@@ -75,7 +75,7 @@ pub(crate) fn refuse_duplicate_index(
         })
         .map(|index| index.name.clone())
         .or_else(|| {
-            let IndexKind::FullText(fulltext) = kind else {
+            let IndexKind::FullText(ref fulltext) = kind else {
                 return None;
             };
             version
@@ -84,10 +84,27 @@ pub(crate) fn refuse_duplicate_index(
                 .find(|existing| existing.field_name == fulltext.field_name)
                 .map(|existing| fulltext_index_description(existing).name)
         });
-    match existing_name {
-        Some(existing) => Err(Error::IndexDefinitionExists(existing)),
-        None => Ok(()),
+    if let Some(existing) = existing_name {
+        return Err(Error::IndexDefinitionExists(existing));
     }
+    if matches!(kind, IndexKind::Vector(_)) {
+        if let Some(field) = fields.first() {
+            if let Some(existing) = version.indexes.iter().find(|index| {
+                index.is_vector()
+                    && index
+                        .fields
+                        .first()
+                        .is_some_and(|existing_field| existing_field.name == field.name)
+                    && !is_hidden_relation_index(version, index)
+            }) {
+                return Err(Error::VectorIndexExists {
+                    field: field.name.clone(),
+                    existing: existing.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// An index that exists, as it runs: a DiskANN index stored without a block

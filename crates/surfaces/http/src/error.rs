@@ -560,6 +560,7 @@ fn http_status_from_db_error(err: &DbError) -> HttpError {
         error if error.is_storage_full() => HttpError::StorageFull(message),
         DbError::CollectionAlreadyExists(_)
         | DbError::IndexDefinitionExists(_)
+        | DbError::VectorIndexExists { .. }
         | DbError::EncryptedIndexExists(_) => HttpError::Conflict(message),
         DbError::Storage(source) if source.is_txn_conflict() => HttpError::TransactionConflict,
         error if error.is_unique_constraint_violation() => HttpError::UniqueViolation(message),

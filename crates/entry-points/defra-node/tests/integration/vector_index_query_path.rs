@@ -1197,111 +1197,24 @@ fn a_field_without_a_vector_index_never_warns() {
 ///
 /// This is the whole point of the `metric` argument, and it was unreachable
 /// from SDL until a repeated `@index` on a field stopped overwriting: the
-/// parser kept the last directive, so a field could never carry two indexes and
-/// there was nothing for the argument to choose between. Each metric must reach
-/// its own index, and the routed page must be the exhaustive page for that
-/// metric, not for the other one.
+/// Declaring two vector indexes on one field is refused at collection creation.
 #[test]
-fn a_named_metric_reaches_its_own_index_among_several() {
+fn two_vector_indexes_on_one_field_are_refused() {
     workers::block_on(async {
-    let node = Node::builder().build().await.unwrap();
-    node.add_collection(&format!(
-        "type Note {{ title: String  tag: String  embedding: [Float32!] \
-         @index(name: \"by_cosine\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: COSINE}}}}) \
-         @index(name: \"by_dot\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: DOT}}}}) }}"
-    ))
-    .await
-    .expect("two vector indexes on one field");
-    seed(&node).await;
-
-    let probe = vector_for(3);
-    for (metric, index_name) in [("COSINE", "Note_by_cosine"), ("DOT", "Note_by_dot")] {
-        let query = format!(
-            r#"{{ Note(order: {{ _alias: {{ sim: DESC }} }}, limit: 5) {{ title sim: SIMILARITY(embedding: {{vector: [{}], metric: {metric}}}) }} }}"#,
-            render(&probe)
-        );
-
-        let explain = query_data(
-            &node,
-            &format!("query @explain(type: execute) {query}"),
-            metric,
-        )
-        .await;
-        let served = vector_index(&explain)
-            .unwrap_or_else(|| panic!("{metric}: no vector index served the scan\n{explain:#}"));
+        let node = Node::builder().build().await.unwrap();
+        let err = node
+            .add_collection(&format!(
+                "type Note {{ title: String  tag: String  embedding: [Float32!] \
+                 @index(name: \"by_cosine\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: COSINE}}}}) \
+                 @index(name: \"by_dot\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: DOT}}}}) }}"
+            ))
+            .await
+            .expect_err("two vector indexes on one field must be refused");
         assert!(
-            served.contains(index_name) || served.contains(metric.to_lowercase().as_str()),
-            "{metric}: served by {served}, not the index built with that metric"
+            err.to_string()
+                .contains("cannot have more than one @index(vector:) directive"),
+            "{err}"
         );
-
-        let routed = query_data(&node, &query, metric).await;
-        let rows = routed["Note"].as_array().expect("Note array");
-        assert_eq!(rows.len(), 5, "{metric}");
-        let titles: Vec<&str> = rows.iter().filter_map(|r| r["title"].as_str()).collect();
-
-        // Unlimited, so nothing narrows it: the answer the routed page must
-        // reproduce, scored by the metric this query named.
-        let all = query_data(
-            &node,
-            &format!(
-                r#"{{ Note(order: {{_alias: {{sim: DESC}}}}, limit: {CORPUS}) {{ title sim: SIMILARITY(embedding: {{vector: [{}], metric: {metric}}}) }} }}"#,
-                render(&probe)
-            ),
-            metric,
-        )
-        .await;
-        let expected: Vec<&str> = all["Note"]
-            .as_array()
-            .expect("Note array")
-            .iter()
-            .filter_map(|r| r["title"].as_str())
-            .take(5)
-            .collect();
-        assert_eq!(
-            titles, expected,
-            "{metric}: routed page differs from the exhaustive one"
-        );
-    }
-})
-    .unwrap()
-}
-
-/// Naming no metric when the field carries several is ambiguous, so the query
-/// declines to route and says so rather than letting index order decide the
-/// results.
-#[test]
-fn several_indexes_without_a_metric_warn_ambiguous() {
-    workers::block_on(async {
-    let node = Node::builder().build().await.unwrap();
-    node.add_collection(&format!(
-        "type Note {{ title: String  tag: String  embedding: [Float32!] \
-         @index(name: \"by_cosine\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: COSINE}}}}) \
-         @index(name: \"by_dot\", vector: {{dimensions: {DIMENSIONS}, hnsw: {{metric: DOT}}}}) }}"
-    ))
-    .await
-    .expect("two vector indexes on one field");
-    seed(&node).await;
-
-    let query = similarity_query(&vector_for(3), 5, None);
-    let response = node.execute(&query).await;
-    assert!(!response.has_errors(), "{:?}", response.errors);
-
-    let extensions = response
-        .extensions
-        .as_ref()
-        .expect("an ambiguous metric must warn");
-    let detail = extensions.warnings[0].detail.as_ref().expect("detail");
-    assert_eq!(detail["reason"], "ambiguousMetric");
-    assert_eq!(detail["field"], "embedding");
-
-    assert_eq!(
-        response.data.as_ref().unwrap()["Note"]
-            .as_array()
-            .expect("Note array")
-            .len(),
-        5,
-        "declining to route must still fill the page"
-    );
-})
+    })
     .unwrap()
 }
