@@ -1,5 +1,6 @@
 use std::fmt::Display;
 
+use integration_test::actions::shared::{patch_for_go, sdl_for_go};
 use integration_test::{purge_node, TestCluster};
 
 #[path = "cross_runtime_schema_validation/stateful.rs"]
@@ -146,7 +147,7 @@ async fn go_schema_creation_validation_parity() {
         },
         AddCase {
             validator: "validateCollectionMaterialized",
-            sdl: "type DematerializedCollection @materialized(if: false) { name: String }",
+            sdl: "type DematerializedCollection @storage(mode: OnDemand) { name: String }",
             accepted: false,
         },
         AddCase {
@@ -187,7 +188,8 @@ async fn go_schema_creation_validation_parity() {
 
     for case in cases {
         let rust_result = rust.schema_add(case.sdl);
-        let go_result = go.schema_add(case.sdl);
+        let go_sdl = sdl_for_go(case.sdl).expect("every case has a Go spelling");
+        let go_result = go.schema_add(&go_sdl);
         assert_outcome(case.validator, case.accepted, &rust_result, &go_result);
         purge_both(&cluster).await;
     }
@@ -336,7 +338,7 @@ async fn go_schema_patch_validation_parity() {
         PatchCase {
             validator: "validateCollectionMaterialized",
             sdl: "type PatchMaterialized { name: String }",
-            patch: r#"[{"op":"replace","path":"/PatchMaterialized/IsMaterialized","value":false}]"#,
+            patch: r#"[{"op":"replace","path":"/PatchMaterialized/ViewStorage","value":"OnDemand"}]"#,
             accepted: false,
         },
         PatchCase {
@@ -378,7 +380,8 @@ async fn go_schema_patch_validation_parity() {
             .unwrap_or_else(|error| panic!("{} Go setup failed: {error}", case.validator));
 
         let rust_result = rust.collection_patch(case.patch);
-        let go_result = go.collection_patch(case.patch);
+        let go_patch = patch_for_go(case.patch).expect("every case has a Go spelling");
+        let go_result = go.collection_patch(&go_patch);
         assert_outcome(case.validator, case.accepted, &rust_result, &go_result);
         purge_both(&cluster).await;
     }

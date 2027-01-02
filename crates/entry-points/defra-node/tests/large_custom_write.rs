@@ -380,13 +380,13 @@ fn a_large_read_makes_a_bounded_number_of_whole_value_allocations() {
             .build()
             .await
             .unwrap();
-        node.add_collection("type Blob { body: String }")
+        node.add_collection("type Note { body: String }")
             .await
             .unwrap();
         let body = "b".repeat(SIZE);
         let created = execute_with(
             &node,
-            "mutation($body: String) { add_Blob(input: {body: $body}) { _docID } }",
+            "mutation($body: String) { add_Note(input: {body: $body}) { _docID } }",
             serde_json::json!({ "body": body }),
         )
         .await;
@@ -395,17 +395,17 @@ fn a_large_read_makes_a_bounded_number_of_whole_value_allocations() {
         LARGE_FROM.store(SIZE / 2, Ordering::Relaxed);
         LARGE.store(0, Ordering::Relaxed);
         COUNTING.store(true, Ordering::Relaxed);
-        let first = node.execute("{ Blob { body } }").await;
+        let first = node.execute("{ Note { body } }").await;
         COUNTING.store(false, Ordering::Relaxed);
         assert!(!first.has_errors(), "{:?}", first.errors);
         let copies = LARGE.load(Ordering::Relaxed);
         eprintln!("planner 20 MiB read: {copies} allocations of at least 10 MiB");
 
-        let second = node.execute("{ Blob { body } }").await;
+        let second = node.execute("{ Note { body } }").await;
         assert!(!second.has_errors(), "{:?}", second.errors);
         let data = first.data.as_ref().unwrap();
-        assert_eq!(data["Blob"].as_array().unwrap().len(), 1);
-        let returned = data["Blob"][0]["body"].as_str().unwrap();
+        assert_eq!(data["Note"].as_array().unwrap().len(), 1);
+        let returned = data["Note"][0]["body"].as_str().unwrap();
         assert_eq!(returned.len(), SIZE);
         assert!(returned.bytes().all(|byte| byte == b'b'));
         assert_eq!(first.data, second.data, "responses stay byte-identical");

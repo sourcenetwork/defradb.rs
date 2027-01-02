@@ -25,13 +25,13 @@ fn backward(filter: &str) {
     let order = format!("order: {{age: ASC}}{filter}");
     // Bind both endpoint tokens to independent forward pages. The extra 10
     // read before the backward page must never become either endpoint.
-    for (size, name) in [(2, "twenty"), (3, "thirty"), (4, "forty")] {
+    for (size, name) in [(2, "twenty"), (3, "thirty"), (4, "forty"), (5, "fifty")] {
         actions.push(capture_end(
             page(
                 &format!("first: {size}, order: {{age: ASC}}"),
                 None,
                 "age",
-                rows(ages(&[10, 20, 30, 40][..size]), true, false),
+                rows(ages(&[10, 20, 30, 40, 50][..size]), size < 5, false),
             ),
             name,
         ));
@@ -53,6 +53,22 @@ fn backward(filter: &str) {
             "endCursor": m::r("thirty"),
         },
     } });
+    // Four predecessors overflow the three-row window before reaching 50.
+    actions.push(
+        before(
+            "fifty",
+            json!({ "_cursor": {
+            "User": ages(&[30, 40]),
+            "_pageInfo": {
+                "hasPrev": true,
+                "hasNext": true,
+                "startCursor": m::r("thirty"),
+                "endCursor": m::r("forty"),
+            },
+        } }),
+        )
+        .into(),
+    );
     actions.push(capture_edges(before("forty", middle)));
     actions.push(before("start", rows(ages(&[10]), true, false)).into());
     actions.push(
@@ -108,6 +124,23 @@ fn descending(sdl: &str) {
                 "\") { age } _pageInfo { hasNext hasPrev startCursor endCursor } } }",
             ),
             rows(ages(&[50, 40]), true, false),
+        )
+        .into(),
+        query(
+            around(
+                "{ _cursor { User(last: 2, order: {age: DESC}, before: \"",
+                "end",
+                "\") { age } _pageInfo { hasNext hasPrev startCursor endCursor } } }",
+            ),
+            json!({ "_cursor": {
+                "User": ages(&[40, 30]),
+                "_pageInfo": {
+                    "hasPrev": true,
+                    "hasNext": true,
+                    "startCursor": m::r("forty"),
+                    "endCursor": m::r("start"),
+                },
+            } }),
         )
         .into(),
     ]);

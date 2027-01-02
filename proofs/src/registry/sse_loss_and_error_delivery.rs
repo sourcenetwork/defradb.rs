@@ -6,6 +6,24 @@ pub(super) const CRATES: &str = "events, db, http, query, ffi";
 pub(super) const PROPERTIES: &[Property] = &[
     Property {
         family: "SSE loss and error delivery",
+        name: "INV_DetectedLossEnds / LossEndsStream / INV_LossReported: a dropped update wakes the FFI service, which reports a resync instead of processing the next message or silently ending",
+        axis: Tla,
+        anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/entry-points/ffi/src/query/exec.rs subscribe, start_subscription; crates/entry-points/ffi/src/subscription/mod.rs defra_subscription_poll",
+        model_ref: "MC_SseDelivery_{Green,Red_Overflow,Red_Wakeup}.cfg; MC_DeliveryFrames_{Green,Red_Eof}.cfg",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/ffi/src/query/exec/tests.rs polling_a_gap_reports_resync_before_the_subscription_ends, polling_a_clean_end_reports_no_gap",
+    },
+    Property {
+        family: "SSE loss and error delivery",
+        name: "loss_aware_closes / loss_requires_recovery / live_reports_a_loss: the FFI GraphQL subscriber reports a lost update even at the end of the queue",
+        axis: Lean,
+        anchor: "crates/entry-points/ffi/src/query/exec.rs subscribe, start_subscription; crates/entry-points/ffi/src/subscription/mod.rs defra_subscription_poll",
+        model_ref: "SseDelivery (lake build); DeliveryFrameOrder (lake build)",
+        tiers: &[Boundary],
+        bound_by: "crates/entry-points/ffi/src/query/exec/tests.rs polling_a_gap_reports_resync_before_the_subscription_ends, polling_a_clean_end_reports_no_gap",
+    },
+    Property {
+        family: "SSE loss and error delivery",
         name: "INV_DetectedLossEnds / INV_ErrorForwarded / LossEndsStream",
         axis: Tla,
         anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs",
@@ -20,7 +38,7 @@ pub(super) const PROPERTIES: &[Property] = &[
         anchor: "crates/foundation/events/src/channel_bus.rs ChannelBus::publish_raw; crates/database/db/src/stream/delivery/graphql.rs graphql; crates/surfaces/http/src/handlers/graphql/query.rs graphql_sse; crates/engine/query/src/executor.rs QueryResponseError::from_query_error",
         model_ref: "SseDelivery (lake build)",
         tiers: &[Boundary],
-        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_loss_was_recorded, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
+        bound_by: "crates/foundation/events/tests/unit/channel_bus.rs overflow_wakes_reader_that_drained_before_close, ordinary_raw_subscription_remains_open_after_overflow; crates/surfaces/http/tests/integration/graphql_sse_recovery.rs typed_permission_refusal_keeps_its_code_in_the_graphql_stream",
     },
     Property {
         // A subscription is subscribed first and checked once through the

@@ -13,7 +13,7 @@ use sqlparser::ast::{BinaryOperator, Expr, Query, UnaryOperator, Visit, Visitor}
 use super::bind::Column;
 use super::{pg_error, Budget, JoinClause, JoinPlan, JoinType, Key, OnTypes, WorkSlice};
 use crate::bridge::expr::{bind_filter, peel_nested, Filter};
-use crate::bridge::FieldTypeMap;
+use crate::bridge::{graphql_name, FieldTypeMap};
 use crate::encode::pg_type_name;
 use crate::handler::translation_error;
 
@@ -125,14 +125,14 @@ impl PredicateScope<'_> {
             Expr::CompoundIdentifier(parts) => &parts.last().unwrap().value,
             _ => return Ok(()),
         };
+        // Before the column is looked up: a name that is not a GraphQL name is
+        // refused as such, not as a column the join does not have.
+        graphql_name(field).map_err(translation_error)?;
         let table = self.plan.predicate_table(part).map_err(translation_error)?;
         let column = Column::resolve(self.schemas, self.plan, table.as_ref(), field)?;
         let kind = column.kind.unwrap_or(ScalarKind::None);
         if let Some(operator) = pattern {
-            if !matches!(
-                kind.base_kind(),
-                ScalarKind::NillableString | ScalarKind::NillableBlob
-            ) {
+            if !matches!(kind.base_kind(), ScalarKind::NillableString) {
                 return Err(pg_error(
                     "42883",
                     format!(
@@ -247,7 +247,11 @@ pub(super) async fn key_predicate(
         };
         // A scalar _in predicate cannot express recursive JSONB equality,
         // and could exclude equal numbers with different JSON spellings.
-        if types.right == Type::JSONB || types.left == Type::JSONB {
+        if types.right == Type::JSONB
+            || types.left == Type::JSONB
+            || types.right == Type::BYTEA
+            || types.left == Type::BYTEA
+        {
             return Ok(KeyPredicate::Scan);
         }
         let key = Key::on(&types.left, &types.right, value)?;

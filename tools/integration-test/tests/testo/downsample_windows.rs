@@ -55,7 +55,7 @@ fn raw_rollup(target: &str, fields: &str) -> AddView {
 #[mantra_macros::req_test("defra.downsample.raw_measure")]
 fn value_wins_in_either_selection_order() {
     let mut actions = raw_reading();
-    for (target, fields) in [("ValueFirst", "value watts"), ("ValueLast", "watts value")] {
+    for (target, fields) in [("ValueFirst", "value amps"), ("ValueLast", "amps value")] {
         actions.push(raw_rollup(target, fields).into());
     }
     actions.push(
@@ -79,16 +79,24 @@ fn value_wins_in_either_selection_order() {
 fn a_passthrough_field_is_not_a_measure() {
     let mut actions = raw_reading();
     actions.extend([
-        raw_rollup("Power", "watts").into(),
         AddView {
-            query: "Metric { ts watts amps }".into(),
-            sdl: ROLLUP_SDL.replace("label: String", "watts: Int").into(),
+            sdl: ROLLUP_SDL
+                .replace("MetricRollup", "Power")
+                .replace("label: String", "")
+                .into(),
+            query: "Metric { ts label watts }".into(),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: "Metric { ts value amps }".into(),
+            sdl: ROLLUP_SDL.replace("label: String", "value: Int").into(),
             ..Default::default()
         }
         .into(),
         Request {
-            request: "{ Power { sum } MetricRollup { watts sum } }".into(),
-            expected_data: json!({"Power":[{"sum":11}], "MetricRollup":[{"watts":11,"sum":5}]}),
+            request: "{ Power { sum } MetricRollup { value sum } }".into(),
+            expected_data: json!({"Power":[{"sum":11}], "MetricRollup":[{"value":3,"sum":5}]}),
             ..Default::default()
         }
         .into(),
@@ -105,14 +113,22 @@ fn a_passthrough_field_is_not_a_measure() {
 #[mantra_macros::req_test("defra.downsample.raw_measure")]
 fn a_missing_or_ambiguous_measure_is_refused() {
     let mut actions = raw_reading();
-    for fields in ["", "watts amps"] {
+    for view in [
+        raw_rollup("MetricRollup", ""),
+        raw_rollup("MetricRollup", "watts amps"),
+        AddView {
+            query: "Metric { ts value }".into(),
+            sdl: ROLLUP_SDL.replace("label: String", "value: Int").into(),
+            ..Default::default()
+        },
+    ] {
         actions.push(
             AddView {
                 expected_error: Some(
                     "downsample source 'Metric' must select exactly one numeric measure field"
                         .into(),
                 ),
-                ..raw_rollup("MetricRollup", fields)
+                ..view
             }
             .into(),
         );
@@ -124,6 +140,7 @@ fn a_missing_or_ambiguous_measure_is_refused() {
     }
     .execute();
 }
+
 // Bootstrap just the first child. Even with a timestamp far in the past
 // the parent cannot decide whether another child is on its way.
 fn chain(next_time: &str) -> Vec<Actions> {
@@ -280,6 +297,176 @@ fn an_unfinished_tail_keeps_its_first_child() {
         id: integration_test::scenario_id!(),
         client_types: Some(CLIENTS),
         ..TestCase::from_actions(actions)
+    }
+    .execute();
+}
+
+const EARLIEST_SAMPLE: &str = "1677-09-21T00:12:43.145224193Z";
+const START_ERROR: &str = "downsample window start is outside the signed nanosecond range";
+
+fn reading_at(ts: &str, label: &str) -> AddDoc {
+    AddDoc {
+        collection: "Metric".into(),
+        doc_map: Some(json!({"label": label, "ts": ts, "value": 7})),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn an_unrepresentable_window_start_refuses_the_source_write() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: METRIC_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddView {
+                query: METRIC_QUERY.into(),
+                sdl: ROLLUP_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            AddDoc {
+                expected_error: Some(START_ERROR.into()),
+                ..reading_at(EARLIEST_SAMPLE, "early")
+            }
+            .into(),
+            Request {
+                request: "{ Metric { label } MetricRollup { sum } }".into(),
+                expected_data: json!({"Metric": [], "MetricRollup": []}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn an_unrepresentable_window_start_refuses_backfill() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection {
+                sdl: METRIC_SDL.into(),
+                ..Default::default()
+            }
+            .into(),
+            reading_at(EARLIEST_SAMPLE, "early").into(),
+            AddView {
+                query: METRIC_QUERY.into(),
+                sdl: ROLLUP_SDL.into(),
+                expected_error: Some(START_ERROR.into()),
+                ..Default::default()
+            }
+            .into(),
+            Request {
+                request: "{ Metric { label value } }".into(),
+                expected_data: json!({"Metric": [{"label": "early", "value": 7}]}),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }
+    .execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.window_start.range")]
+fn pre_epoch_samples_use_the_preceding_second() {
+    TestCase {
+        id: integration_test::scenario_id!(),
+        client_types: Some(CLIENTS),
+        actions: vec![
+            AddCollection { sdl: METRIC_SDL.into(), ..Default::default() }.into(),
+            reading_at("1677-09-21T00:12:44Z", "first").into(),
+            reading_at("1969-12-31T23:59:59.999999999Z", "last").into(),
+            AddView { query: METRIC_QUERY.into(), sdl: ROLLUP_SDL.into(), ..Default::default() }.into(),
+            Request {
+                request: "{ MetricRollup(order: {label: ASC}) { label window_start window_end } }".into(),
+                expected_data: json!({"MetricRollup": [
+                    {"label":"first", "window_start":"1677-09-21T00:12:44Z", "window_end":"1677-09-21T00:12:45Z"},
+                    {"label":"last", "window_start":"1969-12-31T23:59:59Z", "window_end":"1970-01-01T00:00:00Z"}
+                ]}),
+                ..Default::default()
+            }.into(),
+        ],
+        ..Default::default()
+    }.execute();
+}
+
+#[test]
+#[mantra_macros::req_test("defra.downsample.series.removal")]
+fn truncating_rollups_allows_a_new_owner_for_the_same_series() {
+    use integration_test::actions::{shared::Filter, Truncate};
+
+    let mut actions = vec![
+        AddCollection {
+            sdl: METRIC_SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+        AddDoc {
+            collection: "Metric".into(),
+            doc_map: Some(json!({"label":"cpu","ts":"2020-01-01T00:00:00.250Z","value":7})),
+            ..Default::default()
+        }
+        .into(),
+        AddView {
+            query: METRIC_QUERY.into(),
+            sdl: ROLLUP_SDL.into(),
+            ..Default::default()
+        }
+        .into(),
+    ];
+    // Changing only a passthrough field keeps the series and sample fixed
+    // but forces a different genesis when the deleted summary is rebuilt.
+    for (label, filtered) in [("second", true), ("third", false)] {
+        actions.push(
+            Request {
+                request: format!(
+                    r#"mutation {{ update_Metric(input: {{label: "{label}"}}) {{ label }} }}"#
+                )
+                .into(),
+                expected_data: json!({"update_Metric":[{"label":label}]}),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(
+            Truncate {
+                collection: "MetricRollup".into(),
+                filter: filtered.then(|| Filter {
+                    kind: "map".into(),
+                    value: Some(json!({"label":{"_eq":"cpu"}})),
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        actions.push(Request {
+            request: "query { MetricRollup { label count sum source_height } }".into(),
+            expected_data: json!({"MetricRollup":[{"label":label,"count":1,"sum":7,"source_height":1}]}),
+            common: Common {
+                eventually: Some(Eventually { timeout_millis: Some(15_000), ..Default::default() }),
+                ..Default::default()
+            },
+            ..Default::default()
+        }.into());
+    }
+    TestCase {
+        id: integration_test::scenario_id!(),
+        actions,
+        client_types: Some(CLIENTS),
+        ..Default::default()
     }
     .execute();
 }

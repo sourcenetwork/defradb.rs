@@ -30,7 +30,8 @@ fn defra_identity_stdin(
     input: &str,
 ) -> std::process::Output {
     use std::io::Write;
-    let mut child = cli_command(defra_binary())
+    let mut command = cli_command(defra_binary());
+    let mut child = command
         .arg("--keyring-backend")
         .arg("file")
         .arg("--keyring-path")

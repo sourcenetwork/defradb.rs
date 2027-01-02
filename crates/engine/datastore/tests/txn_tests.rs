@@ -562,7 +562,11 @@ fn test_basic_txn_abort_callback_panic_propagates_from_discard() {
         }));
 
         assert!(panic.is_err());
-        assert_eq!(counter.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            counter.load(Ordering::SeqCst),
+            2,
+            "the callbacks on both sides of the panic ran"
+        );
     })
     .unwrap()
 }

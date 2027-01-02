@@ -88,6 +88,7 @@ impl DefraQueryHandler {
             on,
             filters,
             projection,
+            blobs,
         } = self.bind_join(&mut plan, txn_id, caller).await?;
         if plan.limit == 0 {
             #[cfg(test)]
@@ -149,7 +150,7 @@ impl DefraQueryHandler {
                         KeyPredicate::Scan => {}
                     }
                 }
-                let fields = build_field_list(plan, idx, group);
+                let fields = build_field_list(plan, idx, group, &blobs[idx]);
                 scratch.debit(fields.capacity())?;
                 let graphql = join_request(table, &predicates, &fields, scratch)?;
                 drop(fields);
@@ -174,7 +175,7 @@ impl DefraQueryHandler {
                 let message = super::format_errors(&response.errors);
                 return Err(pg_error("XX000", format!("JOIN input {table}: {message}")));
             }
-            let rows = match response
+            let mut rows = match response
                 .data
                 .and_then(|mut data| data.get_mut(table).map(Value::take))
             {
@@ -189,6 +190,7 @@ impl DefraQueryHandler {
                 budget = Budget(self.join_memory_bytes);
                 continue;
             }
+            crate::blob::rows_to_bytea(&mut rows, &blobs[idx]);
             // Charge the final post-processed rows to subsequent join phases.
             budget.debit(rows.capacity() * size_of::<Value>())?;
             for row in &rows {
@@ -259,7 +261,12 @@ fn write_request(
     write!(out, "{suffix} {{ {fields} }} }}")
 }
 
-fn build_field_list(plan: &JoinPlan, table: usize, group: Option<&GroupedJoin<'_>>) -> String {
+fn build_field_list(
+    plan: &JoinPlan,
+    table: usize,
+    group: Option<&GroupedJoin<'_>>,
+    blobs: &[String],
+) -> String {
     let mut fields = RapidHashSet::new();
     if let Some(group) = group {
         fields.extend(group.inputs(table));
@@ -280,7 +287,11 @@ fn build_field_list(plan: &JoinPlan, table: usize, group: Option<&GroupedJoin<'_
             fields.insert(&join.right.field);
         }
     }
-    fields.into_iter().collect::<Vec<_>>().join(" ")
+    fields
+        .into_iter()
+        .map(|name| crate::blob::selection(name, blobs.iter().any(|b| b == name)).into_owned())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[derive(Default)]
@@ -1248,6 +1259,11 @@ mod walk_tests {
             assert_eq!(count[0].data.as_ref(), &[0, 0, 0, 2, b'6', b'4']);
             let reads = handler.join_reads.load(Ordering::Relaxed);
             let missing = r#"column "s.nonexistent" does not exist"#;
+            let refused = format!(
+                "unsupported SQL: {}",
+                schema::name_refusal("x } other { _docID")
+            );
+            let refused = refused.as_str();
             for (sql, code, message) in [
                 ("SELECT s.label FROM JoinNumber p LEFT JOIN JoinB s ON p.ordinal = s.label", "42883", "operator does not exist: bigint = text"),
                 ("SELECT s.label FROM JoinNumber p INNER JOIN JoinB s ON s.label = p.ordinal", "42883", "operator does not exist: text = bigint"),
@@ -1264,6 +1280,8 @@ mod walk_tests {
                 ("SELECT COUNT(*) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket GROUP BY nonexistent", "42703", "column \"nonexistent\" does not exist"),
                 ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE p.nonexistent = 1", "42703", "column \"p.nonexistent\" does not exist"),
                 ("SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE nonexistent = 1", "42703", "column \"nonexistent\" does not exist"),
+                (r#"SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE p."x } other { _docID" = 1"#, "42601", refused),
+                (r#"SELECT p.label FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket WHERE "x } other { _docID" = 1"#, "42601", refused),
                 ("SELECT SUM(JoinB.nonexistent) FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42703", "column \"JoinB.nonexistent\" does not exist"),
                 ("SELECT n.label, COUNT(*) FROM JoinA p LEFT JOIN Nope n ON p.bucket = n.bucket GROUP BY n.label", "42P01", "relation \"Nope\" does not exist"),
                 ("SELECT p.label, missing.* FROM JoinA p LEFT JOIN JoinB s ON p.bucket = s.bucket", "42P01", "relation \"missing\" does not exist"),

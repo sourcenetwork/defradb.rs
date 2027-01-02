@@ -30,25 +30,28 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         // Index scans can materialize all candidates before yielding a row.
         // Keep bounded reads on the streaming scan (including point reads).
         if self.context().result_memory_bytes().is_some() && fetcher.supports_index_queries() {
             let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
             return self
-                .execute_select_attempt(select, &unindexed, caller_identity, warnings)
+                .execute_select_attempt(select, &unindexed, caller_identity, warnings, refusals)
                 .await;
         }
         let warnings_before = warnings.len();
+        let refusals_before = refusals.len();
         match self
-            .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings)
+            .execute_select_attempt(select, fetcher, caller_identity.clone(), warnings, refusals)
             .await
         {
             Err(QueryError::IndexOwed(collection)) => {
                 tracing::debug!(%collection, "index owes a reindex since planning; scanning instead");
                 warnings.truncate(warnings_before);
+                refusals.truncate(refusals_before);
                 let unindexed = super::super::fetcher::FetcherWrapper::without_indexes(fetcher);
-                self.execute_select_attempt(select, &unindexed, caller_identity, warnings)
+                self.execute_select_attempt(select, &unindexed, caller_identity, warnings, refusals)
                     .await
             }
             outcome => outcome,
@@ -61,6 +64,7 @@ impl QueryRunner {
         fetcher: &dyn DocFetcher,
         caller_identity: Option<Did>,
         warnings: &mut Vec<GqlWarning>,
+        refusals: &mut Vec<QueryError>,
     ) -> Result<JsonValue> {
         if select.collection_name == "_documentArrivals"
             || select.collection_name == "_documentUpdates"
@@ -86,6 +90,9 @@ impl QueryRunner {
                 .await;
         }
 
+        let settled = self.settled_select(select).await?;
+        let select = settled.as_ref().unwrap_or(select);
+
         // Check if _version is selected - it needs special handling since it's commit data
         // not a schema field. Extract the _version Select for later use.
         let version_selection: Option<&Select> = select.fields.iter().find_map(|f| {
@@ -106,7 +113,13 @@ impl QueryRunner {
                 return Ok(JsonValue::Array(vec![]));
             }
             return self
-                .execute_cid_query_with_version(select, fetcher, caller_identity, version_selection)
+                .execute_cid_query_with_version(
+                    select,
+                    fetcher,
+                    caller_identity,
+                    version_selection,
+                    refusals,
+                )
                 .await;
         }
 
@@ -119,6 +132,7 @@ impl QueryRunner {
                     caller_identity,
                     version_selection,
                     warnings,
+                    refusals,
                 )
                 .await;
         }
@@ -459,11 +473,17 @@ impl QueryRunner {
 
         if needs_planner {
             // Use the Planner for queries with nested selections (joins) or relation filters.
-            self.execute_nested_select_with_planner(select, fetcher, caller_identity, warnings)
-                .await
+            self.execute_nested_select_with_planner(
+                select,
+                fetcher,
+                caller_identity,
+                warnings,
+                refusals,
+            )
+            .await
         } else {
             // Use the optimized path for simple queries
-            self.execute_simple_select(select, fetcher, &collection, caller_identity)
+            self.execute_simple_select(select, fetcher, &collection, caller_identity, refusals)
                 .await
         }
     }

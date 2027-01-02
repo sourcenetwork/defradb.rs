@@ -36,6 +36,18 @@ fn check_users(after_retry: bool) -> Actions {
     .into()
 }
 
+// A lookup can skip an index entry whose document is gone. Check the scan
+// before the retry can reclaim that entry, and again once Bob exists.
+fn bob_index_fetches(expected: u64) -> Actions {
+    Request {
+        request: r#"query @explain(type: execute) { User(filter: {name: {_eq: "Bob"}}) { name } }"#
+            .into(),
+        expected_data: m::explain_scan(json!({ "indexFetches": expected })),
+        ..Default::default()
+    }
+    .into()
+}
+
 fn rollback_and_retry(refused: Actions, retry: Actions) -> Vec<Actions> {
     vec![
         AddCollection {
@@ -55,8 +67,10 @@ fn rollback_and_retry(refused: Actions, retry: Actions) -> Vec<Actions> {
         .into(),
         check_users(false),
         refused,
+        bob_index_fetches(0),
         check_users(false),
         retry,
+        bob_index_fetches(1),
         check_users(true),
     ]
 }

@@ -6,6 +6,7 @@ mod errors;
 mod filter_index;
 mod fragment_path;
 mod in_filter;
+mod json_boundary;
 mod page_info;
 mod paging;
 mod reindex;

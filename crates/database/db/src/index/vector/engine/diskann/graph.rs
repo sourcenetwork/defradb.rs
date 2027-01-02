@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rapidhash::{HashMapExt, HashSetExt, RapidHashMap, RapidHashSet};
 
-use super::codec::{self, GraphState, Record, Trained};
+use super::codec::{self, GraphState, Record, Trained, Version};
 use super::pending_cache::{Copy, Segment, Tag, MAX_PENDING_CACHE_BYTES};
 use super::record::{ClusterSizes, CodeReads};
 use super::DiskAnn;
@@ -160,7 +160,7 @@ where
                 entry,
                 &table,
                 self.params.l_build as usize,
-                &mut CodeReads::default(),
+                &mut self.write_reads(),
             )
             .await?;
         let cluster = match linked {
@@ -250,7 +250,7 @@ where
         &self,
         pq: &ProductQuantizer,
         table: &[f32],
-        generation: u64,
+        version: Version,
         out: &mut Vec<Visit>,
     ) -> Result<()> {
         let m = pq.code_len();
@@ -266,7 +266,7 @@ where
         let mut every = |id: NodeId, code: &[u8]| {
             scanned.insert(id, pq.distance(table, code));
         };
-        self.snapshot_pending(m, generation, &mut latest, &mut every)
+        self.snapshot_pending(m, version, &mut latest, &mut every)
             .await?;
         let mut own = RapidHashMap::new();
         for entry in self.store().own_pending_log().await? {
@@ -299,7 +299,7 @@ where
     async fn snapshot_pending<L, E>(
         &self,
         m: usize,
-        generation: u64,
+        version: Version,
         latest: &mut L,
         every: &mut E,
     ) -> Result<()>
@@ -313,11 +313,11 @@ where
         let cache = &codes.pending;
         let head = self.store().pending_log_head().await?;
         let copy = cache.load();
-        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.generation >= generation) {
+        if copy.is_oversized() && copy.tag().is_some_and(|tag| tag.version.covers(version)) {
             return self.scan_pending(m, None, every).await;
         }
         let reload = match copy.tag() {
-            Some(tag) if tag.generation == generation => {
+            Some(tag) if tag.version == version => {
                 if tag.position >= head {
                     copy.for_each_latest_through(head, m, latest);
                     return Ok(());
@@ -332,7 +332,8 @@ where
                 }
                 true
             }
-            Some(tag) => tag.generation < generation,
+            // Another training's copy, or an older generation's or epoch's.
+            Some(tag) => !tag.version.covers(version),
             None => true,
         };
         if !reload {
@@ -341,7 +342,7 @@ where
         let mut segment = Segment::default();
         self.scan_pending(m, Some(&mut segment), every).await?;
         let tag = Tag {
-            generation,
+            version,
             position: head,
         };
         codes.publish_pending(Arc::new(Copy::loaded(tag, segment)));
@@ -429,9 +430,10 @@ where
             .as_ref()
             .filter(|_| self.params.resident_codes)
             .and_then(|cache| cache.search());
-        self.refresh_codes(pq.code_len(), graph.generation).await?;
+        let version = trained.version(self.store().epoch(), &graph);
+        self.refresh_codes(pq.code_len(), version).await?;
         let mut reads = CodeReads {
-            generation: Some(graph.generation),
+            version: Some(version),
             refused: 0,
         };
         let mut candidates = match graph.entry {
@@ -442,7 +444,7 @@ where
             activity.finish(reads.refused);
         }
         let walked = candidates.len();
-        self.pending_candidates(&pq, &table, graph.generation, &mut candidates)
+        self.pending_candidates(&pq, &table, version, &mut candidates)
             .await?;
         // The walk and the pending codes share one pool ranked by coarse code
         // distance. While anything is pending, re-rank twice `LSearch` live

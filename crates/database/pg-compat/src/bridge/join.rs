@@ -428,7 +428,7 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
                 "alias column list with JOIN".into(),
             ));
         }
-        let table = relation_name(name)?.value.clone();
+        let table = super::graphql_name(&relation_name(name)?.value)?.to_owned();
         explicit.push(alias.is_some());
         qualifiers.push(
             alias
@@ -477,7 +477,11 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
                     },
                     _ => None,
                 };
-                Ok((column(expr, names, false)?, folded))
+                let key = match peel_nested(expr) {
+                    Expr::Identifier(_) => unchecked_column(expr, names, false)?,
+                    _ => column(expr, names, false)?,
+                };
+                Ok((key, folded))
             })
             .collect::<crate::Result<_>>()?,
         _ => {
@@ -526,7 +530,9 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
             let (table, field) = match args.args.as_slice() {
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(arg))] => {
                     let source = column(arg, names, false).map_err(|err| match err {
-                        PgCompatError::UnsupportedSql(_) => unsupported(),
+                        PgCompatError::UnsupportedSql(_) if !super::is_name_refusal(&err) => {
+                            unsupported()
+                        }
                         other => other,
                     })?;
                     (source.table, Some(source.field))
@@ -554,6 +560,26 @@ pub(super) fn translate_join(select: &Select, query: &Query) -> crate::Result<Jo
             let alias = alias.unwrap_or_else(|| source.field.clone());
             projection.push(JoinItem::Column { source, alias });
         }
+    }
+
+    // An unqualified key that is the label of an output column is free text,
+    // and only the column it labels reaches a request. Any other is a name.
+    let is_label = |name: &str| {
+        projection.iter().any(|item| match item {
+            JoinItem::Column { alias, .. } => alias == name,
+            JoinItem::Aggregate {
+                expr,
+                explicit_alias: true,
+                ..
+            } => expr.alias == name,
+            _ => false,
+        })
+    };
+    for (key, folded) in &group_columns {
+        if key.table.is_none() && is_label(folded.as_deref().unwrap_or(&key.field)) {
+            continue;
+        }
+        super::graphql_name(&key.field)?;
     }
 
     Ok(JoinPlan {
@@ -651,6 +677,14 @@ fn qualifier(expr: &Expr, names: Names<'_>, on: bool) -> crate::Result<Option<Jo
 }
 
 fn column(expr: &Expr, names: Names<'_>, on: bool) -> crate::Result<JoinColumn> {
+    let column = unchecked_column(expr, names, on)?;
+    super::graphql_name(&column.field)?;
+    Ok(column)
+}
+
+/// A column as written, its name not yet held to be a GraphQL name: a key of
+/// a `GROUP BY` may be the label of an output column, which is free text.
+fn unchecked_column(expr: &Expr, names: Names<'_>, on: bool) -> crate::Result<JoinColumn> {
     let field = match peel_nested(expr) {
         Expr::Identifier(ident) => &ident.value,
         Expr::CompoundIdentifier(parts) if parts.len() >= 2 => &parts.last().unwrap().value,
