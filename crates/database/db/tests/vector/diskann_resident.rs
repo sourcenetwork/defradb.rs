@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::diskann_engine::{all, corpus, count, params, recall, CORPUS, K, SEED};
 use db::index::vector::engine::ann::VectorIndexEngine;
-use db::index::vector::engine::diskann::{codec, CodeCache, Coded, Codes, DiskAnn, DiskAnnParams};
+use db::index::vector::engine::diskann::{
+    codec, CodeCache, Coded, Codes, DiskAnn, DiskAnnParams, Version,
+};
 use db::index::vector::store::{MemoryNodeStore, NodeId, VectorNodeStore};
 use defra_core::vector::Metric;
 
@@ -30,6 +32,15 @@ pub async fn stored_code(index: &DiskAnn<MemoryNodeStore>, id: u64) -> Coded {
     let value = value.unwrap();
     let (code, cluster) = codec::decode_code(&value, m).unwrap();
     (code.to_vec(), cluster)
+}
+
+/// `generation` of the one training these caches stand for.
+fn version(generation: u64) -> Version {
+    Version {
+        epoch: 0,
+        training: None,
+        generation,
+    }
 }
 
 #[test]
@@ -106,10 +117,10 @@ fn an_older_reload_does_not_replace_a_newer_one() {
     };
     let cache = CodeCache::default();
 
-    cache.replace(2, codes(2));
-    cache.replace(1, codes(1));
+    cache.replace(version(2), codes(2));
+    cache.replace(version(1), codes(1));
 
-    assert!(cache.is_current(2));
+    assert!(cache.is_current(version(2)));
     assert_eq!(cache.get(NodeId(1)), Some((vec![2], None)));
 }
 
@@ -126,9 +137,9 @@ fn every_loaded_code_reads_back() {
         codes.insert(NodeId(id), &code(id), cluster(id)).unwrap();
     }
     let cache = CodeCache::default();
-    cache.replace(1, codes);
+    cache.replace(version(1), codes);
     let miss = 1001;
-    cache.insert(NodeId(miss), (code(miss).to_vec(), cluster(miss)));
+    cache.insert_at(NodeId(miss), (code(miss).to_vec(), cluster(miss)), None);
 
     for id in ids.chain([miss]) {
         let want = (code(id).to_vec(), cluster(id));

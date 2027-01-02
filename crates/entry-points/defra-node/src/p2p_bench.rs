@@ -473,10 +473,11 @@ struct PullOutcome {
     call: Duration,
 
     /// Whether `sync_documents` returned `Ok`.
-    ///
-    /// The pinc implementation ends in an unconditional `Ok(())` after its timeouts
-    /// expire, so this is recorded separately from what actually arrived.
     returned_ok: bool,
+
+    /// Number of asked documents a successful `sync_documents` outcome reported
+    /// as missing.
+    missing: Option<usize>,
 
     /// Documents readable on the receiving node the moment `sync_documents` returned.
     arrived: usize,
@@ -530,6 +531,10 @@ async fn measure_pull(doc_count: usize) -> PullOutcome {
         .expect("receiver P2P should be enabled")
         .sync_documents("User", doc_ids, None)
         .await;
+    let (returned_ok, missing) = match result {
+        Ok(outcome) => (true, Some(outcome.missing.len())),
+        Err(_) => (false, None),
+    };
     let call = start.elapsed();
 
     let arrived = user_count(&receiver).await;
@@ -545,7 +550,8 @@ async fn measure_pull(doc_count: usize) -> PullOutcome {
 
     PullOutcome {
         call,
-        returned_ok: result.is_ok(),
+        returned_ok,
+        missing,
         arrived,
         settled,
     }
@@ -554,10 +560,9 @@ async fn measure_pull(doc_count: usize) -> PullOutcome {
 /// Measures how long `sync_documents` takes to pull documents the receiving node has
 /// never seen, across [`PULL_DOC_COUNTS`].
 ///
-/// The duration is only half the result. `sync_documents` returns `P2PResult<()>` but its
-/// pinc implementation ends in an unconditional `Ok(())` once its timeouts expire, so the
-/// document count on the receiving node - not the return value - is what says whether the
-/// pull worked.
+/// The duration is only half the result. The outcome names the documents that
+/// did not merge before the call returned; the count on the receiving node
+/// shows what was readable at that moment and what arrived later.
 #[test]
 #[ignore = "benchmark: spins up two networked nodes per document count"]
 fn bench_pull_by_document_count() {
@@ -566,14 +571,18 @@ fn bench_pull_by_document_count() {
     for &doc_count in PULL_DOC_COUNTS {
         let outcome = measure_pull(doc_count).await;
         let returned = if outcome.returned_ok { "Ok" } else { "Err" };
-        let honest = if outcome.returned_ok && outcome.arrived < doc_count {
-            "  RETURNED Ok WITH DOCUMENTS MISSING"
+        let missing = outcome
+            .missing
+            .map(|count| count.to_string())
+            .unwrap_or_else(|| "-".into());
+        let late = if outcome.returned_ok && outcome.missing == Some(0) && outcome.arrived < doc_count {
+            "  REPORTED COMPLETE, DOCUMENTS ARRIVED LATER"
         } else {
             ""
         };
 
         println!(
-            "docs={doc_count:<4} call={:>9.2?}  returned={returned:<3}  arrived={:>4}/{doc_count:<4} settled={:>4}/{doc_count:<4}{honest}",
+            "docs={doc_count:<4} call={:>9.2?}  returned={returned:<3}  missing={missing:<4}  arrived={:>4}/{doc_count:<4} settled={:>4}/{doc_count:<4}{late}",
             outcome.call, outcome.arrived, outcome.settled
         );
     }

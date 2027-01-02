@@ -38,6 +38,8 @@ mod request_bearer_scope;
 mod request_scope;
 #[path = "integration/request_timeout.rs"]
 mod request_timeout;
+#[path = "integration/reserved_type_names.rs"]
+mod reserved_type_names;
 #[path = "integration/route_permission_matching.rs"]
 mod route_permission_matching;
 #[path = "integration/route_permissions.rs"]
